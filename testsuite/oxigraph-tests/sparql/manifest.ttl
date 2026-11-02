@@ -28,6 +28,7 @@
     :nested_path
     :nested_expression
     :order_terms
+    :cast_string_whitespace
     :nested_anonymous
     :unbound_variable_in_subquery
     :one_or_more_shared
@@ -247,3 +248,8 @@
     mf:name "Ordered comparisons between xsd:boolean values (op:boolean-less-than and op:boolean-greater-than)" ;
     mf:action [ qt:query <boolean_comparison.rq> ] ;
     mf:result <true.srx> .
+
+:cast_string_whitespace rdf:type mf:QueryEvaluationTest ;
+    mf:name "Casting a string ignores leading and trailing whitespace" ;
+    mf:action [ qt:query <cast_string_whitespace.rq> ] ;
+    mf:result <cast_string_whitespace.srx> .
