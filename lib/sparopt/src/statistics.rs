@@ -52,6 +52,16 @@ pub trait Statistics {
     ) -> Precision<u64> {
         Precision::Absent
     }
+
+    /// The number of distinct predicates.
+    fn distinct_predicate_count(&self, _graph_name: Option<&GraphName>) -> Precision<u64> {
+        Precision::Absent
+    }
+
+    /// The number of named graphs.
+    fn named_graph_count(&self) -> Precision<u64> {
+        Precision::Absent
+    }
 }
 
 pub(crate) struct NoStatistics;

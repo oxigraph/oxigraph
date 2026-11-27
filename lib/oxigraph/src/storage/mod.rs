@@ -1,4 +1,4 @@
-use crate::model::{GraphName, NamedOrBlankNode, Quad};
+use crate::model::{GraphName, NamedNode, NamedOrBlankNode, Quad, Term};
 pub use crate::storage::error::{CorruptionError, LoaderError, SerializerError, StorageError};
 use crate::storage::memory::{
     MemoryDecodingGraphIterator, MemoryStorage, MemoryStorageBulkLoader, MemoryStorageReader,
@@ -335,6 +335,37 @@ impl<'a> StorageReader<'a> {
             #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
             StorageReaderKind::RocksDb(reader) => reader.validate(),
             StorageReaderKind::Memory(reader) => reader.validate(),
+        }
+    }
+
+    pub fn has_statistics(&self) -> bool {
+        matches!(self.kind, StorageReaderKind::Memory(_))
+    }
+
+    pub fn quad_count_upper_bound(
+        &self,
+        subject: Option<&Term>,
+        predicate: Option<&NamedNode>,
+        object: Option<&Term>,
+        graph_name: Option<&GraphName>,
+    ) -> Option<u64> {
+        match &self.kind {
+            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+            StorageReaderKind::RocksDb(_) => None,
+            StorageReaderKind::Memory(reader) => Some(reader.quad_count_upper_bound(
+                subject.map(EncodedTerm::from).as_ref(),
+                predicate.map(EncodedTerm::from).as_ref(),
+                object.map(EncodedTerm::from).as_ref(),
+                graph_name.map(EncodedTerm::from).as_ref(),
+            )),
+        }
+    }
+
+    pub fn named_graph_count_upper_bound(&self) -> Option<u64> {
+        match &self.kind {
+            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+            StorageReaderKind::RocksDb(_) => None,
+            StorageReaderKind::Memory(reader) => Some(reader.named_graph_count_upper_bound()),
         }
     }
 }

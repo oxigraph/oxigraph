@@ -1,0 +1,13 @@
+@prefix ex: <http://example.com/> .
+
+ex:g1 ex:source ex:s1 .
+ex:g2 ex:source ex:s2 .
+ex:g3 ex:source ex:s3 .
+ex:g4 ex:source ex:s4 .
+ex:s1 ex:r ex:w1, ex:w2, ex:w3, ex:w4 .
+ex:s2 ex:r ex:w1, ex:w2, ex:w3, ex:w4 .
+
+ex:g1 { ex:x1 ex:p ex:o1, ex:o2, ex:o3 . }
+ex:g2 { ex:x2 ex:p ex:o1, ex:o2, ex:o3 . }
+ex:g3 { ex:x3 ex:p ex:o1, ex:o2, ex:o3 . }
+ex:g4 { ex:x4 ex:p ex:o1, ex:o2, ex:o3 . }

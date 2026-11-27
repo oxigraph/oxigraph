@@ -227,6 +227,43 @@ impl<'a> MemoryStorageReader<'a> {
         self.storage.id2str.contains_key(key)
     }
 
+    pub fn quad_count_upper_bound(
+        &self,
+        subject: Option<&EncodedTerm>,
+        predicate: Option<&EncodedTerm>,
+        object: Option<&EncodedTerm>,
+        graph_name: Option<&EncodedTerm>,
+    ) -> u64 {
+        fn list_length(
+            map: &DashMap<EncodedTerm, (Weak<QuadListNode>, u64), BuildHasherDefault<FxHasher>>,
+            term: Option<&EncodedTerm>,
+        ) -> u64 {
+            term.map_or(u64::MAX, |term| {
+                map.view(term, |_, (_, count)| *count).unwrap_or(0)
+            })
+        }
+
+        let content = &self.storage.content;
+        let length = list_length(&content.last_quad_by_subject, subject)
+            .min(list_length(&content.last_quad_by_predicate, predicate))
+            .min(list_length(&content.last_quad_by_object, object))
+            .min(list_length(&content.last_quad_by_graph_name, graph_name));
+        if length == u64::MAX {
+            content.quad_set.len().try_into().unwrap_or(u64::MAX)
+        } else {
+            length
+        }
+    }
+
+    pub fn named_graph_count_upper_bound(&self) -> u64 {
+        self.storage
+            .content
+            .graphs
+            .len()
+            .try_into()
+            .unwrap_or(u64::MAX)
+    }
+
     /// Validate that all the storage invariants held in the data
     #[expect(clippy::unwrap_in_result)]
     pub fn validate(&self) -> Result<(), StorageError> {

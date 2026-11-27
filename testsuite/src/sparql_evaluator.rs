@@ -847,4 +847,26 @@ impl Statistics for DatasetStatistics<'_> {
                 .unwrap(),
         )
     }
+
+    fn distinct_predicate_count(&self, graph_name: Option<&GraphName>) -> Precision<u64> {
+        Precision::Exact(
+            self.quads(None, None, None, graph_name)
+                .map(|quad| quad.predicate)
+                .collect::<HashSet<_>>()
+                .len()
+                .try_into()
+                .unwrap(),
+        )
+    }
+
+    fn named_graph_count(&self) -> Precision<u64> {
+        Precision::Exact(
+            self.quads(None, None, None, None)
+                .map(|quad| quad.graph_name)
+                .collect::<HashSet<_>>()
+                .len()
+                .try_into()
+                .unwrap(),
+        )
+    }
 }
