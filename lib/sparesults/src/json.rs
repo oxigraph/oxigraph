@@ -1,5 +1,7 @@
 //! Implementation of [SPARQL Query Results JSON Format](https://www.w3.org/TR/sparql11-results-json/)
 
+#[cfg(feature = "sparql-12")]
+use crate::MAX_NUMBER_OF_NESTED_TRIPLES;
 use crate::error::{QueryResultsParseError, QueryResultsSyntaxError};
 use json_event_parser::{JsonEvent, ReaderJsonParser, SliceJsonParser, WriterJsonSerializer};
 #[cfg(feature = "async-tokio")]
@@ -256,7 +258,7 @@ impl<R: Read> ReaderJsonQueryResultsParserOutput<R> {
         let mut json_parser = ReaderJsonParser::new(reader);
         let mut inner = JsonInnerReader::new();
         loop {
-            if let Some(result) = inner.read_event(json_parser.parse_next()?)? {
+            if let Some(result) = inner.read_event(json_parser.parse_next().transpose()?)? {
                 return match result {
                     JsonInnerQueryResults::Solutions {
                         variables,
@@ -284,10 +286,9 @@ impl<R: Read> ReaderJsonSolutionsParser<R> {
     pub fn parse_next(&mut self) -> Result<Option<Vec<Option<Term>>>, QueryResultsParseError> {
         match &mut self.inner {
             JsonInnerSolutions::Reader(reader) => loop {
-                let event = self.json_parser.parse_next()?;
-                if event == JsonEvent::Eof {
+                let Some(event) = self.json_parser.parse_next().transpose()? else {
                     return Ok(None);
-                }
+                };
                 if let Some(result) = reader.parse_event(event)? {
                     return Ok(Some(result));
                 }
@@ -313,7 +314,7 @@ impl<R: AsyncRead + Unpin> TokioAsyncReaderJsonQueryResultsParserOutput<R> {
         let mut json_parser = TokioAsyncReaderJsonParser::new(reader);
         let mut inner = JsonInnerReader::new();
         loop {
-            if let Some(result) = inner.read_event(json_parser.parse_next().await?)? {
+            if let Some(result) = inner.read_event(json_parser.parse_next().await.transpose()?)? {
                 return match result {
                     JsonInnerQueryResults::Solutions {
                         variables,
@@ -345,10 +346,9 @@ impl<R: AsyncRead + Unpin> TokioAsyncReaderJsonSolutionsParser<R> {
     ) -> Result<Option<Vec<Option<Term>>>, QueryResultsParseError> {
         match &mut self.inner {
             JsonInnerSolutions::Reader(reader) => loop {
-                let event = self.json_parser.parse_next().await?;
-                if event == JsonEvent::Eof {
+                let Some(event) = self.json_parser.parse_next().await.transpose()? else {
                     return Ok(None);
-                }
+                };
                 if let Some(result) = reader.parse_event(event)? {
                     return Ok(Some(result));
                 }
@@ -373,7 +373,7 @@ impl<'a> SliceJsonQueryResultsParserOutput<'a> {
         let mut json_parser = SliceJsonParser::new(slice);
         let mut inner = JsonInnerReader::new();
         loop {
-            if let Some(result) = inner.read_event(json_parser.parse_next()?)? {
+            if let Some(result) = inner.read_event(json_parser.next().transpose()?)? {
                 return match result {
                     JsonInnerQueryResults::Solutions {
                         variables,
@@ -401,10 +401,9 @@ impl SliceJsonSolutionsParser<'_> {
     pub fn parse_next(&mut self) -> Result<Option<Vec<Option<Term>>>, QueryResultsSyntaxError> {
         match &mut self.inner {
             JsonInnerSolutions::Reader(reader) => loop {
-                let event = self.json_parser.parse_next()?;
-                if event == JsonEvent::Eof {
+                let Some(event) = self.json_parser.next().transpose()? else {
                     return Ok(None);
-                }
+                };
                 if let Some(result) = reader.parse_event(event)? {
                     return Ok(Some(result));
                 }
@@ -464,7 +463,7 @@ enum JsonInnerReaderState {
     },
     AfterBindings,
     BeforeBoolean,
-    AfterRoot,
+    AfterRoot(bool),
     Ignore {
         level: usize,
         after: JsonInnerReaderStateAfterIgnore,
@@ -495,8 +494,16 @@ impl JsonInnerReader {
 
     fn read_event(
         &mut self,
-        event: JsonEvent<'_>,
+        event: Option<JsonEvent<'_>>,
     ) -> Result<Option<JsonInnerQueryResults>, QueryResultsSyntaxError> {
+        let Some(event) = event else {
+            if let JsonInnerReaderState::AfterRoot(value) = self.state {
+                return Ok(Some(JsonInnerQueryResults::Boolean(value)));
+            }
+            return Err(QueryResultsSyntaxError::msg(
+                "Unexpected end of SPARQL JSON results",
+            ));
+        };
         match &mut self.state {
             JsonInnerReaderState::Start => {
                 if event == JsonEvent::StartObject {
@@ -537,8 +544,8 @@ impl JsonInnerReader {
                     }
                 },
                 JsonEvent::EndObject => {
-                    if self.boolean.is_some() {
-                        self.state = JsonInnerReaderState::AfterRoot;
+                    if let Some(value) = self.boolean.take() {
+                        self.state = JsonInnerReaderState::AfterRoot(value);
                         Ok(None)
                     } else {
                         Err(QueryResultsSyntaxError::msg(
@@ -769,20 +776,9 @@ impl JsonInnerReader {
                     Err(QueryResultsSyntaxError::msg("Unexpected boolean value"))
                 }
             }
-            JsonInnerReaderState::AfterRoot => {
-                if event == JsonEvent::Eof {
-                    let value = self.boolean.ok_or_else(|| {
-                        QueryResultsSyntaxError::msg(
-                            "SPARQL JSON results must contain a 'boolean' key",
-                        )
-                    })?;
-                    Ok(Some(JsonInnerQueryResults::Boolean(value)))
-                } else {
-                    Err(QueryResultsSyntaxError::msg(
-                        "Extra JSON is not allowed at the end of the document",
-                    ))
-                }
-            }
+            JsonInnerReaderState::AfterRoot(_) => Err(QueryResultsSyntaxError::msg(
+                "Extra JSON is not allowed at the end of the document",
+            )),
             #[expect(clippy::ref_patterns)]
             &mut JsonInnerReaderState::Ignore {
                 ref mut level,
@@ -795,8 +791,7 @@ impl JsonInnerReader {
                     | JsonEvent::Number(_)
                     | JsonEvent::Boolean(_)
                     | JsonEvent::Null
-                    | JsonEvent::ObjectKey(_)
-                    | JsonEvent::Eof => *level,
+                    | JsonEvent::ObjectKey(_) => *level,
                 };
                 self.state = if level == 0 {
                     match after {
@@ -916,6 +911,8 @@ struct JsonInnerTermReader {
     predicate: Option<Term>,
     #[cfg(feature = "sparql-12")]
     object: Option<Term>,
+    #[cfg(feature = "sparql-12")]
+    depth: usize,
 }
 
 #[derive(Default)]
@@ -1018,7 +1015,7 @@ impl JsonInnerTermReader {
                                 #[cfg(feature = "sparql-12")]
                                 if let Some(direction) = self.direction.take() {
                                     if let Some(datatype) = &self.datatype {
-                                        if datatype.as_ref() != rdf::DIR_LANG_STRING {
+                                        if *datatype != rdf::DIR_LANG_STRING {
                                             return Err(QueryResultsSyntaxError::msg(format!(
                                                 "xml:lang value '{lang}' and its:dir value '{direction}' provided with the datatype {datatype}"
                                             )));
@@ -1035,7 +1032,7 @@ impl JsonInnerTermReader {
                                     })?.into()))
                                 }
                                 if let Some(datatype) = &self.datatype {
-                                    if datatype.as_ref() != rdf::LANG_STRING {
+                                    if *datatype != rdf::LANG_STRING {
                                         return Err(QueryResultsSyntaxError::msg(format!(
                                             "xml:lang value '{lang}' provided with the datatype {datatype}"
                                         )));
@@ -1198,10 +1195,19 @@ impl JsonInnerTermReader {
             #[cfg(feature = "sparql-12")]
             JsonInnerTermReaderState::InValue => match event {
                 JsonEvent::ObjectKey(object_key) => {
+                    if self.depth >= MAX_NUMBER_OF_NESTED_TRIPLES {
+                        return Err(QueryResultsSyntaxError::msg(
+                            "Too many nested triple terms. The parser fails here to avoid a stack overflow.",
+                        ));
+                    }
+                    let inner = Box::new(Self {
+                        depth: self.depth + 1,
+                        ..Self::default()
+                    });
                     self.state = match object_key.as_ref() {
-                        "subject" => JsonInnerTermReaderState::Subject(Box::default()),
-                        "predicate" => JsonInnerTermReaderState::Predicate(Box::default()),
-                        "object" => JsonInnerTermReaderState::Object(Box::default()),
+                        "subject" => JsonInnerTermReaderState::Subject(inner),
+                        "predicate" => JsonInnerTermReaderState::Predicate(inner),
+                        "object" => JsonInnerTermReaderState::Object(inner),
                         _ => {
                             return Err(QueryResultsSyntaxError::msg(format!(
                                 "Unsupported value key: {object_key}"

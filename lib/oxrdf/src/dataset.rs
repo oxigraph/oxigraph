@@ -12,11 +12,13 @@
 //! dataset.insert(quad.clone());
 //!
 //! // simple filter
-//! let results: Vec<_> = dataset.quads_for_subject(&ex).collect();
+//! let results = dataset
+//!     .quads_for_subject(&ex.clone().into())
+//!     .collect::<Vec<_>>();
 //! assert_eq!(vec![quad], results);
 //!
 //! // direct access to a dataset graph
-//! let results: Vec<_> = dataset.graph(&ex).iter().collect();
+//! let results = dataset.graph(&ex.clone().into()).iter().collect::<Vec<_>>();
 //! assert_eq!(vec![Triple::new(ex.clone(), ex.clone(), ex)], results);
 //!
 //! // Print
@@ -27,25 +29,41 @@
 //! # Result::<_, Box<dyn std::error::Error>>::Ok(())
 //! ```
 //!
-//! See also [`Graph`] if you only care about plain triples.
+//! See also [`Graph`](crate::Graph) if you only care about plain triples.
 
-use crate::interning::*;
-use crate::*;
+use crate::{BlankNode, GraphName, NamedNode, NamedOrBlankNode, Quad, Term, Triple};
 use oxstr::{OxString, oxformat};
 #[cfg(feature = "rdfc-10")]
 use sha2::{Digest, Sha256, Sha384};
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_set};
 use std::fmt;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher};
 use std::mem::take;
+use std::num::NonZeroUsize;
+use std::ops::RangeInclusive;
+
+// Component numbers are S, P, O, G. Every binding mask has an index prefix.
+const ORDERS: [[usize; 4]; 6] = [
+    [3, 0, 1, 2],
+    [3, 1, 2, 0],
+    [3, 2, 0, 1],
+    [0, 1, 2, 3],
+    [1, 2, 0, 3],
+    [2, 0, 1, 3],
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+struct TermId(u32);
+
+impl TermId {
+    const MIN: Self = Self(0); // Also the default graph; never a dictionary ID.
+    const MAX: Self = Self(u32::MAX); // Reserved exclusively for range bounds.
+}
 
 /// An in-memory [RDF dataset](https://www.w3.org/TR/rdf11-concepts/#dfn-rdf-dataset).
 ///
 /// It can accommodate a fairly large number of quads (in the few millions).
-///
-/// <div class="warning">It interns the strings and does not do any garbage collection yet:
-/// if you insert and remove a lot of different terms, memory will grow without any reduction.</div>
 ///
 /// Usage example:
 /// ```
@@ -59,53 +77,18 @@ use std::mem::take;
 /// dataset.insert(quad.clone());
 ///
 /// // simple filter
-/// let results: Vec<_> = dataset.quads_for_subject(&ex).collect();
+/// let results: Vec<_> = dataset.quads_for_subject(&ex.clone().into()).collect();
 /// assert_eq!(vec![quad], results);
 ///
 /// // direct access to a dataset graph
-/// let results: Vec<_> = dataset.graph(&ex).iter().collect();
+/// let results: Vec<_> = dataset.graph(&ex.clone().into()).iter().collect();
 /// assert_eq!(vec![Triple::new(ex.clone(), ex.clone(), ex)], results);
 /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
 /// ```
-#[derive(Debug, Default, Clone)]
+#[derive(Clone, Debug, Default)]
 pub struct Dataset {
-    interner: Interner,
-    gspo: BTreeSet<(
-        InternedGraphName,
-        InternedNamedOrBlankNode,
-        InternedNamedNode,
-        InternedTerm,
-    )>,
-    gpos: BTreeSet<(
-        InternedGraphName,
-        InternedNamedNode,
-        InternedTerm,
-        InternedNamedOrBlankNode,
-    )>,
-    gosp: BTreeSet<(
-        InternedGraphName,
-        InternedTerm,
-        InternedNamedOrBlankNode,
-        InternedNamedNode,
-    )>,
-    spog: BTreeSet<(
-        InternedNamedOrBlankNode,
-        InternedNamedNode,
-        InternedTerm,
-        InternedGraphName,
-    )>,
-    posg: BTreeSet<(
-        InternedNamedNode,
-        InternedTerm,
-        InternedNamedOrBlankNode,
-        InternedGraphName,
-    )>,
-    ospg: BTreeSet<(
-        InternedTerm,
-        InternedNamedOrBlankNode,
-        InternedNamedNode,
-        InternedGraphName,
-    )>,
+    dictionary: Dictionary,
+    indexes: [BTreeSet<[TermId; 4]>; 6],
 }
 
 impl Dataset {
@@ -123,17 +106,14 @@ impl Dataset {
     /// let ex = NamedNode::new("http://example.com")?;
     /// dataset.insert(Quad::new(ex.clone(), ex.clone(), ex.clone(), ex.clone()));
     ///
-    /// let results: Vec<_> = dataset.graph(&ex).iter().collect();
+    /// let results: Vec<_> = dataset.graph(&ex.clone().into()).iter().collect();
     /// assert_eq!(vec![Triple::new(ex.clone(), ex.clone(), ex)], results);
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
-    pub fn graph<'a, 'b>(&'a self, graph_name: impl Into<GraphNameRef<'b>>) -> GraphView<'a> {
-        let graph_name = self
-            .encoded_graph_name(graph_name)
-            .unwrap_or_else(InternedGraphName::impossible);
+    pub fn graph(&self, graph_name: &GraphName) -> GraphView<'_> {
         GraphView {
             dataset: self,
-            graph_name,
+            graph_name: self.graph_id(graph_name),
         }
     }
 
@@ -165,385 +145,220 @@ impl Dataset {
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
     pub fn graph_mut(&mut self, graph_name: impl Into<GraphName>) -> GraphViewMut<'_> {
-        let graph_name = InternedGraphName::encoded_into(graph_name.into(), &mut self.interner);
         GraphViewMut {
             dataset: self,
-            graph_name,
+            graph_name: graph_name.into(),
         }
     }
 
     /// Returns all the quads contained by the dataset.
     pub fn iter(&self) -> Iter<'_> {
-        let iter = self.spog.iter();
         Iter {
             dataset: self,
-            inner: iter,
+            inner: self.indexes[3].iter(),
         }
     }
 
-    pub fn quads_for_subject<'a, 'b>(
+    pub fn quads_for_subject<'a>(
         &'a self,
-        subject: impl Into<NamedOrBlankNodeRef<'b>>,
-    ) -> impl Iterator<Item = Quad> + 'a {
-        let subject = self
-            .encoded_named_or_blank_node(subject)
-            .unwrap_or_else(InternedNamedOrBlankNode::impossible);
-        self.interned_quads_for_subject(&subject)
-            .map(move |q| self.decode_spog(q))
+        subject: &NamedOrBlankNode,
+    ) -> impl Iterator<Item = Quad> + use<'a> {
+        self.quads_for_pattern(Some(subject), None, None, None)
     }
 
-    fn interned_quads_for_subject<'a>(
+    pub fn quads_for_predicate<'a>(
         &'a self,
-        subject: &InternedNamedOrBlankNode,
-    ) -> impl Iterator<
-        Item = (
-            &'a InternedNamedOrBlankNode,
-            &'a InternedNamedNode,
-            &'a InternedTerm,
-            &'a InternedGraphName,
-        ),
-    > + use<'a> {
-        self.spog
-            .range(
-                &(
-                    *subject,
-                    InternedNamedNode::first(),
-                    InternedTerm::first(),
-                    InternedGraphName::first(),
-                )
-                    ..&(
-                        subject.next(),
-                        InternedNamedNode::first(),
-                        InternedTerm::first(),
-                        InternedGraphName::first(),
-                    ),
-            )
-            .map(|(s, p, o, g)| (s, p, o, g))
+        predicate: &NamedNode,
+    ) -> impl Iterator<Item = Quad> + use<'a> {
+        self.quads_for_pattern(None, Some(predicate), None, None)
     }
 
-    pub fn quads_for_predicate<'a, 'b>(
-        &'a self,
-        predicate: impl Into<NamedNodeRef<'b>>,
-    ) -> impl Iterator<Item = Quad> + 'a {
-        let predicate = self
-            .encoded_named_node(predicate)
-            .unwrap_or_else(InternedNamedNode::impossible);
-        self.interned_quads_for_predicate(predicate)
-            .map(move |q| self.decode_spog(q))
+    pub fn quads_for_object<'a>(&'a self, object: &Term) -> impl Iterator<Item = Quad> + use<'a> {
+        self.quads_for_pattern(None, None, Some(object), None)
     }
 
-    fn interned_quads_for_predicate(
-        &self,
-        predicate: InternedNamedNode,
-    ) -> impl Iterator<
-        Item = (
-            &InternedNamedOrBlankNode,
-            &InternedNamedNode,
-            &InternedTerm,
-            &InternedGraphName,
-        ),
-    > + '_ {
-        self.posg
-            .range(
-                &(
-                    predicate,
-                    InternedTerm::first(),
-                    InternedNamedOrBlankNode::first(),
-                    InternedGraphName::first(),
-                )
-                    ..&(
-                        predicate.next(),
-                        InternedTerm::first(),
-                        InternedNamedOrBlankNode::first(),
-                        InternedGraphName::first(),
-                    ),
-            )
-            .map(|(p, o, s, g)| (s, p, o, g))
-    }
-
-    pub fn quads_for_object<'a, 'b>(
+    pub fn quads_for_graph_name<'a>(
         &'a self,
-        object: impl Into<TermRef<'b>>,
-    ) -> impl Iterator<Item = Quad> + 'a {
-        let object = self
-            .encoded_term(object)
-            .unwrap_or_else(InternedTerm::impossible);
-
-        self.interned_quads_for_object(&object)
-            .map(move |q| self.decode_spog(q))
-    }
-
-    fn interned_quads_for_object<'a>(
-        &'a self,
-        object: &InternedTerm,
-    ) -> impl Iterator<
-        Item = (
-            &'a InternedNamedOrBlankNode,
-            &'a InternedNamedNode,
-            &'a InternedTerm,
-            &'a InternedGraphName,
-        ),
-    > + use<'a> {
-        self.ospg
-            .range(
-                &(
-                    object.clone(),
-                    InternedNamedOrBlankNode::first(),
-                    InternedNamedNode::first(),
-                    InternedGraphName::first(),
-                )
-                    ..&(
-                        object.next(),
-                        InternedNamedOrBlankNode::first(),
-                        InternedNamedNode::first(),
-                        InternedGraphName::first(),
-                    ),
-            )
-            .map(|(o, s, p, g)| (s, p, o, g))
-    }
-
-    pub fn quads_for_graph_name<'a, 'b>(
-        &'a self,
-        graph_name: impl Into<GraphNameRef<'b>>,
-    ) -> impl Iterator<Item = Quad> + 'a {
-        let graph_name = self
-            .encoded_graph_name(graph_name)
-            .unwrap_or_else(InternedGraphName::impossible);
-
-        self.interned_quads_for_graph_name(&graph_name)
-            .map(move |q| self.decode_spog(q))
-    }
-
-    fn interned_quads_for_graph_name<'a>(
-        &'a self,
-        graph_name: &InternedGraphName,
-    ) -> impl Iterator<
-        Item = (
-            &'a InternedNamedOrBlankNode,
-            &'a InternedNamedNode,
-            &'a InternedTerm,
-            &'a InternedGraphName,
-        ),
-    > + use<'a> {
-        self.gspo
-            .range(
-                &(
-                    *graph_name,
-                    InternedNamedOrBlankNode::first(),
-                    InternedNamedNode::first(),
-                    InternedTerm::first(),
-                )
-                    ..&(
-                        graph_name.next(),
-                        InternedNamedOrBlankNode::first(),
-                        InternedNamedNode::first(),
-                        InternedTerm::first(),
-                    ),
-            )
-            .map(|(g, s, p, o)| (s, p, o, g))
+        graph_name: &GraphName,
+    ) -> impl Iterator<Item = Quad> + use<'a> {
+        self.quads_for_pattern(None, None, None, Some(graph_name))
     }
 
     /// Retrieves quads with a filter on each quad component
     pub fn quads_for_pattern<'a>(
         &'a self,
-        subject: Option<NamedOrBlankNodeRef<'a>>,
-        predicate: Option<NamedNodeRef<'a>>,
-        object: Option<TermRef<'a>>,
-        graph_name: Option<GraphNameRef<'a>>,
-    ) -> impl Iterator<Item = Quad> + 'a {
-        let iter: Box<dyn Iterator<Item = _>> = if let Some(subject) = subject {
-            Box::new(self.quads_for_subject(subject).filter(move |q| {
-                predicate.as_ref().is_none_or(|p| *p == q.predicate)
-                    && object.as_ref().is_none_or(|o| *o == q.object.as_ref())
-                    && graph_name
-                        .as_ref()
-                        .is_none_or(|g| *g == q.graph_name.as_ref())
-            }))
-        } else if let Some(object) = object {
-            Box::new(self.quads_for_object(object).filter(move |q| {
-                predicate.as_ref().is_none_or(|p| *p == q.predicate)
-                    && graph_name
-                        .as_ref()
-                        .is_none_or(|g| *g == q.graph_name.as_ref())
-            }))
-        } else if let Some(predicate) = predicate {
-            Box::new(self.quads_for_predicate(predicate).filter(move |q| {
-                graph_name
-                    .as_ref()
-                    .is_none_or(|g| *g == q.graph_name.as_ref())
-            }))
-        } else if let Some(graph_name) = graph_name {
-            Box::new(self.quads_for_graph_name(graph_name))
-        } else {
-            Box::new(self.iter())
+        subject: Option<&NamedOrBlankNode>,
+        predicate: Option<&NamedNode>,
+        object: Option<&Term>,
+        graph_name: Option<&GraphName>,
+    ) -> impl Iterator<Item = Quad> + use<'a> {
+        self.matching_ids(self.encode_pattern(subject, predicate, object, graph_name))
+            .map(|ids| self.decode(ids))
+    }
+
+    fn matching_ids(&self, ids: Option<[Option<TermId>; 4]>) -> Matches<'_> {
+        let mut result = Matches {
+            order: 3,
+            inner: None,
         };
-        iter
+        let Some(ids) = ids else {
+            return result;
+        };
+        let bound = ids.iter().filter(|id| id.is_some()).count();
+        let order = ORDERS
+            .iter()
+            .position(|order| {
+                order[..bound]
+                    .iter()
+                    .all(|component| ids[*component].is_some())
+            })
+            .unwrap();
+        let prefix = ORDERS[order].map(|component| ids[component].unwrap_or(TermId::MIN));
+        result.order = order;
+        result.inner = Some(self.indexes[order].range(prefix_range(&prefix[..bound])));
+        result
     }
 
     /// Checks if the dataset contains the given quad
-    pub fn contains<'a>(&self, quad: impl Into<QuadRef<'a>>) -> bool {
-        if let Some(q) = self.encoded_quad(quad.into()) {
-            self.spog.contains(&q)
-        } else {
-            false
-        }
+    pub fn contains(&self, quad: &Quad) -> bool {
+        self.encode_quad(quad.as_triple(), &quad.graph_name)
+            .is_some_and(|q| self.indexes[3].contains(&q))
     }
 
     /// Returns the number of quads in this dataset.
     pub fn len(&self) -> usize {
-        self.gspo.len()
+        self.indexes[3].len()
     }
 
     /// Checks if this dataset contains a quad.
     pub fn is_empty(&self) -> bool {
-        self.gspo.is_empty()
+        self.indexes[3].is_empty()
     }
 
     /// Adds a quad to the dataset.
+    ///
+    /// Panics if more than `u32::MAX - 1` distinct term are in the dataset.
     pub fn insert(&mut self, quad: impl Into<Quad>) -> bool {
-        let quad = self.encode_quad(quad.into());
-        self.insert_encoded(quad)
-    }
-
-    fn insert_encoded(
-        &mut self,
-        quad: (
-            InternedNamedOrBlankNode,
-            InternedNamedNode,
-            InternedTerm,
-            InternedGraphName,
-        ),
-    ) -> bool {
-        let (s, p, o, g) = quad;
-        self.gspo.insert((g, s, p, o.clone()));
-        self.gpos.insert((g, p, o.clone(), s));
-        self.gosp.insert((g, o.clone(), s, p));
-        self.spog.insert((s, p, o.clone(), g));
-        self.posg.insert((p, o.clone(), s, g));
-        self.ospg.insert((o, s, p, g))
+        let quad = quad.into();
+        let ids = [
+            self.dictionary.acquire(quad.subject.into()),
+            self.dictionary.acquire(quad.predicate.into()),
+            self.dictionary.acquire(quad.object),
+            match quad.graph_name {
+                GraphName::DefaultGraph => TermId::MIN,
+                GraphName::NamedNode(n) => self.dictionary.acquire(n.into()),
+                GraphName::BlankNode(n) => self.dictionary.acquire(n.into()),
+            },
+        ];
+        if !self.indexes[3].insert(ids) {
+            for id in ids {
+                self.dictionary.release(id);
+            }
+            return false;
+        }
+        for (order, index) in self.indexes.iter_mut().enumerate() {
+            index.insert(reorder(ids, order));
+        }
+        true
     }
 
     /// Removes a concrete quad from the dataset.
-    pub fn remove<'a>(&mut self, quad: impl Into<QuadRef<'a>>) -> bool {
-        if let Some(quad) = self.encoded_quad(quad.into()) {
-            self.remove_encoded(quad)
-        } else {
-            false
-        }
+    pub fn remove(&mut self, quad: &Quad) -> bool {
+        let Some(ids) = self.encode_quad(quad.as_triple(), &quad.graph_name) else {
+            return false;
+        };
+        self.remove_ids(ids)
     }
 
-    fn remove_encoded(
-        &mut self,
-        quad: (
-            InternedNamedOrBlankNode,
-            InternedNamedNode,
-            InternedTerm,
-            InternedGraphName,
-        ),
-    ) -> bool {
-        let (s, p, o, g) = quad;
-        self.gspo.remove(&(g, s, p, o.clone()));
-        self.gpos.remove(&(g, p, o.clone(), s));
-        self.gosp.remove(&(g, o.clone(), s, p));
-        self.spog.remove(&(s, p, o.clone(), g));
-        self.posg.remove(&(p, o.clone(), s, g));
-        self.ospg.remove(&(o, s, p, g))
+    fn remove_ids(&mut self, ids: [TermId; 4]) -> bool {
+        if !self.indexes[3].remove(&ids) {
+            return false;
+        }
+        for order in [0, 1, 2, 4, 5] {
+            self.indexes[order].remove(&reorder(ids, order));
+        }
+        // Only recycle IDs after every index has stopped referring to them.
+        for id in ids {
+            self.dictionary.release(id);
+        }
+        true
     }
 
     /// Clears the dataset.
     pub fn clear(&mut self) {
-        self.gspo.clear();
-        self.gpos.clear();
-        self.gosp.clear();
-        self.spog.clear();
-        self.posg.clear();
-        self.ospg.clear();
+        *self = Self::default();
     }
 
-    fn encode_quad(
-        &mut self,
-        quad: Quad,
-    ) -> (
-        InternedNamedOrBlankNode,
-        InternedNamedNode,
-        InternedTerm,
-        InternedGraphName,
-    ) {
-        (
-            InternedNamedOrBlankNode::encoded_into(quad.subject, &mut self.interner),
-            InternedNamedNode::encoded_into(quad.predicate, &mut self.interner),
-            InternedTerm::encoded_into(quad.object, &mut self.interner),
-            InternedGraphName::encoded_into(quad.graph_name, &mut self.interner),
-        )
-    }
-
-    fn encoded_quad(
+    fn encode_pattern(
         &self,
-        quad: QuadRef<'_>,
-    ) -> Option<(
-        InternedNamedOrBlankNode,
-        InternedNamedNode,
-        InternedTerm,
-        InternedGraphName,
-    )> {
-        Some((
-            self.encoded_named_or_blank_node(quad.subject)?,
-            self.encoded_named_node(quad.predicate)?,
-            self.encoded_term(quad.object)?,
-            self.encoded_graph_name(quad.graph_name)?,
-        ))
+        subject: Option<&NamedOrBlankNode>,
+        predicate: Option<&NamedNode>,
+        object: Option<&Term>,
+        graph_name: Option<&GraphName>,
+    ) -> Option<[Option<TermId>; 4]> {
+        Some([
+            subject.map_or(Some(None), |s| self.subject_id(s).map(Some))?,
+            predicate.map_or(Some(None), |p| self.dictionary.find_named_node(p).map(Some))?,
+            object.map_or(Some(None), |o| self.dictionary.find(o).map(Some))?,
+            graph_name.map_or(Some(None), |g| self.graph_id(g).map(Some))?,
+        ])
     }
 
-    pub(super) fn encoded_named_node<'a>(
-        &self,
-        node: impl Into<NamedNodeRef<'a>>,
-    ) -> Option<InternedNamedNode> {
-        InternedNamedNode::encoded_from(node.into(), &self.interner)
+    fn encode_quad(&self, triple: &Triple, graph_name: &GraphName) -> Option<[TermId; 4]> {
+        Some([
+            self.subject_id(&triple.subject)?,
+            self.dictionary.find_named_node(&triple.predicate)?,
+            self.dictionary.find(&triple.object)?,
+            self.graph_id(graph_name)?,
+        ])
     }
 
-    pub(super) fn encoded_named_or_blank_node<'a>(
-        &self,
-        node: impl Into<NamedOrBlankNodeRef<'a>>,
-    ) -> Option<InternedNamedOrBlankNode> {
-        InternedNamedOrBlankNode::encoded_from(node.into(), &self.interner)
-    }
-
-    pub(super) fn encoded_term<'a>(&self, term: impl Into<TermRef<'a>>) -> Option<InternedTerm> {
-        InternedTerm::encoded_from(term.into(), &self.interner)
-    }
-
-    pub(super) fn encoded_graph_name<'a>(
-        &self,
-        graph_name: impl Into<GraphNameRef<'a>>,
-    ) -> Option<InternedGraphName> {
-        InternedGraphName::encoded_from(graph_name.into(), &self.interner)
-    }
-
-    fn decode_spog(
-        &self,
-        quad: (
-            &InternedNamedOrBlankNode,
-            &InternedNamedNode,
-            &InternedTerm,
-            &InternedGraphName,
-        ),
-    ) -> Quad {
-        Quad {
-            subject: quad.0.decode_from(&self.interner),
-            predicate: quad.1.decode_from(&self.interner),
-            object: quad.2.decode_from(&self.interner),
-            graph_name: quad.3.decode_from(&self.interner),
+    fn subject_id(&self, subject: &NamedOrBlankNode) -> Option<TermId> {
+        match subject {
+            NamedOrBlankNode::NamedNode(n) => self.dictionary.find_named_node(n),
+            NamedOrBlankNode::BlankNode(n) => self.dictionary.find_blank_node(n),
         }
     }
 
-    fn decode_spo(
-        &self,
-        triple: (&InternedNamedOrBlankNode, &InternedNamedNode, &InternedTerm),
-    ) -> Triple {
+    fn subject(&self, id: TermId) -> NamedOrBlankNode {
+        match self.dictionary.term(id) {
+            Term::NamedNode(n) => NamedOrBlankNode::NamedNode(n.clone()),
+            Term::BlankNode(n) => NamedOrBlankNode::BlankNode(n.clone()),
+            Term::Literal(_) => unreachable!("quad subjects are named or blank nodes"),
+            #[cfg(feature = "rdf-12")]
+            Term::Triple(_) => unreachable!("quad subjects are named or blank nodes"),
+        }
+    }
+
+    fn predicate(&self, id: TermId) -> NamedNode {
+        let Term::NamedNode(n) = self.dictionary.term(id) else {
+            unreachable!("quad predicates are named nodes")
+        };
+        n.clone()
+    }
+
+    fn graph_id(&self, graph: &GraphName) -> Option<TermId> {
+        match graph {
+            GraphName::DefaultGraph => Some(TermId::MIN),
+            GraphName::NamedNode(n) => self.dictionary.find_named_node(n),
+            GraphName::BlankNode(n) => self.dictionary.find_blank_node(n),
+        }
+    }
+
+    fn decode(&self, ids: [TermId; 4]) -> Quad {
+        let graph_name = if ids[3] == TermId::MIN {
+            GraphName::DefaultGraph
+        } else {
+            self.subject(ids[3]).into()
+        };
+        self.decode_triple(ids).in_graph(graph_name)
+    }
+
+    fn decode_triple(&self, ids: [TermId; 4]) -> Triple {
         Triple {
-            subject: triple.0.decode_from(&self.interner),
-            predicate: triple.1.decode_from(&self.interner),
-            object: triple.2.decode_from(&self.interner),
+            subject: self.subject(ids[0]),
+            predicate: self.predicate(ids[1]),
+            object: self.dictionary.term(ids[2]).clone(),
         }
     }
 
@@ -584,12 +399,13 @@ impl Dataset {
     ///     See [the RDFC specification section about it](https://www.w3.org/TR/rdf-canon/#dataset-poisoning).
     /// </div>
     pub fn canonicalize(&mut self, algorithm: CanonicalizationAlgorithm) {
-        let bnode_mapping = self.canonicalize_interned_blank_nodes(algorithm);
-        let new_quads = self.map_blank_nodes(&bnode_mapping);
+        let quads: Vec<_> = self.iter().collect();
+        let mapping = canonicalize_blank_nodes(&quads, algorithm);
         self.clear();
-        for quad in new_quads {
-            self.insert_encoded(quad);
-        }
+        self.extend(quads.into_iter().map(|mut quad| {
+            rename_quad_blank_nodes(&mut quad, &|node| mapping[node].clone());
+            quad
+        }));
     }
 
     /// Returns a map between the current dataset blank node and the canonicalized blank node
@@ -600,16 +416,153 @@ impl Dataset {
         &self,
         algorithm: CanonicalizationAlgorithm,
     ) -> HashMap<BlankNode, BlankNode> {
-        self.canonicalize_interned_blank_nodes(algorithm)
-            .into_iter()
-            .map(|(from, to)| (from.decode_from(&self.interner), to))
-            .collect()
+        canonicalize_blank_nodes(&self.iter().collect::<Vec<_>>(), algorithm)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct TermEntry {
+    term: Term,
+    references: NonZeroUsize,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Dictionary {
+    // Most buckets contain one ID. Collisions are resolved by term equality,
+    // not by changing IDs or assuming hashes uniquely identify terms.
+    by_hash: HashMap<u64, Vec<TermId>>, // TODO: avoid the nested Vec?
+    entries: Vec<Option<TermEntry>>,
+    free: Vec<TermId>,
+}
+
+impl Dictionary {
+    fn term(&self, id: TermId) -> &Term {
+        &self.entries[(id.0 - 1) as usize].as_ref().unwrap().term
     }
 
-    fn canonicalize_interned_blank_nodes(
+    fn hash(&self, term: &Term) -> u64 {
+        if let Term::NamedNode(node) = term {
+            self.hash_named_node(node)
+        } else if let Term::BlankNode(node) = term {
+            self.hash_blank_node(node)
+        } else {
+            self.by_hash.hasher().hash_one(term)
+        }
+    }
+
+    // Look up nodes by their own type without building a temporary Term.
+    fn hash_named_node(&self, node: &NamedNode) -> u64 {
+        self.by_hash.hasher().hash_one((0_u8, node))
+    }
+
+    fn hash_blank_node(&self, node: &BlankNode) -> u64 {
+        self.by_hash.hasher().hash_one((1_u8, node))
+    }
+
+    fn find(&self, term: &Term) -> Option<TermId> {
+        self.find_by(self.hash(term), |candidate| candidate == term)
+    }
+
+    fn find_named_node(&self, node: &NamedNode) -> Option<TermId> {
+        self.find_by(self.hash_named_node(node), |term| term == node)
+    }
+
+    fn find_blank_node(&self, node: &BlankNode) -> Option<TermId> {
+        self.find_by(self.hash_blank_node(node), |term| term == node)
+    }
+
+    fn find_by(&self, hash: u64, matches: impl Fn(&Term) -> bool) -> Option<TermId> {
+        self.by_hash
+            .get(&hash)?
+            .iter()
+            .copied()
+            .find(|id| matches(self.term(*id)))
+    }
+
+    fn acquire(&mut self, term: Term) -> TermId {
+        let hash = self.hash(&term);
+        #[expect(clippy::expect_used)]
+        if let Some(id) = self.find_by(hash, |candidate| candidate == &term) {
+            let entry = self.entries[(id.0 - 1) as usize].as_mut().unwrap();
+            entry.references = entry
+                .references
+                .checked_add(1)
+                .expect("term reference count overflow");
+            return id;
+        }
+        let id = self.free.pop().unwrap_or_else(|| {
+            let id = TermId(u32::try_from(self.entries.len() + 1).unwrap());
+            assert!(id < TermId::MAX, "term dictionary exhausted its IDs");
+            self.entries.push(None);
+            id
+        });
+        self.entries[(id.0 - 1) as usize] = Some(TermEntry {
+            term,
+            references: NonZeroUsize::MIN,
+        });
+        self.by_hash.entry(hash).or_default().push(id);
+        id
+    }
+
+    fn release(&mut self, id: TermId) {
+        if id == TermId::MIN {
+            return;
+        } // The default graph has no owned term.
+        let slot = &mut self.entries[(id.0 - 1) as usize];
+        let entry = slot.as_mut().unwrap();
+        if let Some(references) = NonZeroUsize::new(entry.references.get() - 1) {
+            entry.references = references;
+            return;
+        }
+        // We have 0 referenvces, we GC
+        let entry = slot.take().unwrap();
+        let hash = self.hash(&entry.term);
+        let bucket = self.by_hash.get_mut(&hash).unwrap();
+        bucket.swap_remove(
+            bucket
+                .iter()
+                .position(|candidate| *candidate == id)
+                .unwrap(),
+        );
+        if bucket.is_empty() {
+            self.by_hash.remove(&hash);
+        }
+        self.free.push(id);
+    }
+}
+
+fn reorder(quad: [TermId; 4], order: usize) -> [TermId; 4] {
+    ORDERS[order].map(|component| quad[component])
+}
+
+fn prefix_range(prefix: &[TermId]) -> RangeInclusive<[TermId; 4]> {
+    let mut lower = [TermId::MIN; 4];
+    let mut upper = [TermId::MAX; 4];
+    lower[..prefix.len()].copy_from_slice(prefix);
+    upper[..prefix.len()].copy_from_slice(prefix);
+    lower..=upper
+}
+
+fn canonicalize_blank_nodes(
+    quads: &[Quad],
+    algorithm: CanonicalizationAlgorithm,
+) -> HashMap<BlankNode, BlankNode> {
+    Canonicalization { quads }
+        .canonicalize_blank_nodes(algorithm)
+        .into_iter()
+        .map(|(from, to)| (from.clone(), to))
+        .collect()
+}
+
+struct Canonicalization<'a> {
+    quads: &'a [Quad],
+}
+
+impl<'a> Canonicalization<'a> {
+    fn canonicalize_blank_nodes(
         &self,
         algorithm: CanonicalizationAlgorithm,
-    ) -> HashMap<InternedBlankNode, BlankNode> {
+    ) -> HashMap<&'a BlankNode, BlankNode> {
         let hash_algorithm = match algorithm {
             CanonicalizationAlgorithm::Unstable | CanonicalizationAlgorithm::UnstableHashedIds => {
                 None
@@ -625,32 +578,32 @@ impl Dataset {
             canonical_issuer: IdentifierIssuer::new("c14n"),
         };
         // 2)
-        for quad in &self.spog {
-            if let InternedNamedOrBlankNode::BlankNode(bnode) = quad.0 {
+        for quad in self.quads {
+            if let NamedOrBlankNode::BlankNode(bnode) = &quad.subject {
                 Self::add_quad_to_blank_node_to_quads_map_for_blank_node(
                     bnode,
                     quad,
                     &mut canonicalization_state.blank_node_to_quads_map,
                 );
             }
-            if let InternedTerm::BlankNode(bnode) = &quad.2 {
+            if let Term::BlankNode(bnode) = &quad.object {
                 Self::add_quad_to_blank_node_to_quads_map_for_blank_node(
-                    *bnode,
+                    bnode,
                     quad,
                     &mut canonicalization_state.blank_node_to_quads_map,
                 );
             }
             #[cfg(feature = "rdf-12")]
-            if let InternedTerm::Triple(t) = &quad.2 {
+            if let Term::Triple(t) = &quad.object {
                 Self::add_quad_to_blank_node_to_quads_map_based_on_triple(
                     t,
                     quad,
                     &mut canonicalization_state.blank_node_to_quads_map,
                 );
             }
-            if let InternedGraphName::BlankNode(bnode) = &quad.3 {
+            if let GraphName::BlankNode(bnode) = &quad.graph_name {
                 Self::add_quad_to_blank_node_to_quads_map_for_blank_node(
-                    *bnode,
+                    bnode,
                     quad,
                     &mut canonicalization_state.blank_node_to_quads_map,
                 );
@@ -659,7 +612,7 @@ impl Dataset {
         // 3)
         for n in canonicalization_state.blank_node_to_quads_map.keys() {
             // 3.1)
-            let hash = self.hash_first_degree_quads(&canonicalization_state, *n, hash_algorithm);
+            let hash = Self::hash_first_degree_quads(&canonicalization_state, n, hash_algorithm);
             // 3.2)
             canonicalization_state
                 .hash_to_blank_nodes_map
@@ -709,7 +662,7 @@ impl Dataset {
                 // 5.2.3)
                 Self::issue_identifier(&mut temporary_issuer, n, algorithm, &hash);
                 // 5.2.4)
-                hash_path_list.push(self.hash_n_degree_quads(
+                hash_path_list.push(Self::hash_n_degree_quads(
                     &canonicalization_state,
                     n,
                     &temporary_issuer,
@@ -738,30 +691,25 @@ impl Dataset {
     }
 
     #[cfg(feature = "rdf-12")]
-    fn add_quad_to_blank_node_to_quads_map_based_on_triple<'a>(
-        triple: &InternedTriple,
-        quad: &'a (
-            InternedNamedOrBlankNode,
-            InternedNamedNode,
-            InternedTerm,
-            InternedGraphName,
-        ),
+    fn add_quad_to_blank_node_to_quads_map_based_on_triple(
+        triple: &'a Triple,
+        quad: &'a Quad,
         blank_node_to_quads_map: &mut QuadsPerBlankNode<'a>,
     ) {
-        if let InternedNamedOrBlankNode::BlankNode(bnode) = triple.subject {
+        if let NamedOrBlankNode::BlankNode(bnode) = &triple.subject {
             Self::add_quad_to_blank_node_to_quads_map_for_blank_node(
                 bnode,
                 quad,
                 blank_node_to_quads_map,
             );
         }
-        if let InternedTerm::BlankNode(bnode) = &triple.object {
+        if let Term::BlankNode(bnode) = &triple.object {
             Self::add_quad_to_blank_node_to_quads_map_for_blank_node(
-                *bnode,
+                bnode,
                 quad,
                 blank_node_to_quads_map,
             );
-        } else if let InternedTerm::Triple(t) = &triple.object {
+        } else if let Term::Triple(t) = &triple.object {
             Self::add_quad_to_blank_node_to_quads_map_based_on_triple(
                 t,
                 quad,
@@ -770,14 +718,9 @@ impl Dataset {
         }
     }
 
-    fn add_quad_to_blank_node_to_quads_map_for_blank_node<'a>(
-        bnode: InternedBlankNode,
-        quad: &'a (
-            InternedNamedOrBlankNode,
-            InternedNamedNode,
-            InternedTerm,
-            InternedGraphName,
-        ),
+    fn add_quad_to_blank_node_to_quads_map_for_blank_node(
+        bnode: &'a BlankNode,
+        quad: &'a Quad,
         blank_node_to_quads_map: &mut QuadsPerBlankNode<'a>,
     ) {
         let entry = blank_node_to_quads_map.entry(bnode).or_default();
@@ -788,8 +731,8 @@ impl Dataset {
 
     /// RDFC [Issue Identifier Algorithm](https://www.w3.org/TR/rdf-canon/#issue-identifier)
     fn issue_identifier(
-        issuer: &mut IdentifierIssuer,
-        blank_node: InternedBlankNode,
+        issuer: &mut IdentifierIssuer<'a>,
+        blank_node: &'a BlankNode,
         algorithm: CanonicalizationAlgorithm,
         hash: &str,
     ) -> BlankNode {
@@ -831,9 +774,8 @@ impl Dataset {
 
     /// RDFC [Hash First Degree Quads](https://www.w3.org/TR/rdf-canon/#hash-1d-quads)
     fn hash_first_degree_quads(
-        &self,
-        canonicalization_state: &CanonicalizationState<'_>,
-        reference_blank_node_identifier: InternedBlankNode,
+        canonicalization_state: &CanonicalizationState<'a>,
+        reference_blank_node_identifier: &'a BlankNode,
         hash_algorithm: Option<CanonicalizationHashAlgorithm>,
     ) -> String {
         // 1)
@@ -842,24 +784,17 @@ impl Dataset {
         let quads =
             &canonicalization_state.blank_node_to_quads_map[&reference_blank_node_identifier];
         // 3)
-        for (subject, predicate, object, graph_name) in quads {
+        for &quad in quads {
             // 3.1)
-            let subject = self.hash_first_degree_quads_decode_named_or_blank_node(
-                subject,
-                reference_blank_node_identifier,
-            );
-            let predicate = predicate.decode_from(&self.interner);
-            let object =
-                self.hash_first_degree_quads_decode_term(object, reference_blank_node_identifier);
-            let graph_name = self.hash_first_degree_quads_decode_graph_name(
-                graph_name,
-                reference_blank_node_identifier,
-            );
-            nquads.push(if graph_name.is_default_graph() {
-                format!("{subject} {predicate} {object} .\n")
-            } else {
-                format!("{subject} {predicate} {object} {graph_name} .\n")
+            let mut quad = quad.clone();
+            rename_quad_blank_nodes(&mut quad, &|node| {
+                BlankNode::new_unchecked(if node == reference_blank_node_identifier {
+                    "a"
+                } else {
+                    "z"
+                })
             });
+            nquads.push(format!("{quad} .\n"));
         }
         // 3)
         nquads.sort();
@@ -867,87 +802,12 @@ impl Dataset {
         Self::hash_function(&nquads.join(""), hash_algorithm)
     }
 
-    fn hash_first_degree_quads_decode_named_or_blank_node(
-        &self,
-        term: &InternedNamedOrBlankNode,
-        reference_blank_node_identifier: InternedBlankNode,
-    ) -> NamedOrBlankNode {
-        match term {
-            InternedNamedOrBlankNode::NamedNode(t) => t.decode_from(&self.interner).into(),
-            InternedNamedOrBlankNode::BlankNode(t) => {
-                BlankNodeRef::new_unchecked(if *t == reference_blank_node_identifier {
-                    "a"
-                } else {
-                    "z"
-                })
-                .into()
-            }
-        }
-    }
-
-    fn hash_first_degree_quads_decode_term(
-        &self,
-        term: &InternedTerm,
-        reference_blank_node_identifier: InternedBlankNode,
-    ) -> Term {
-        match term {
-            InternedTerm::NamedNode(t) => t.decode_from(&self.interner).into(),
-            InternedTerm::BlankNode(t) => {
-                BlankNodeRef::new_unchecked(if *t == reference_blank_node_identifier {
-                    "a"
-                } else {
-                    "z"
-                })
-                .into()
-            }
-            InternedTerm::Literal(t) => t.decode_from(&self.interner).into(),
-            #[cfg(feature = "rdf-12")]
-            InternedTerm::Triple(t) => Triple::new(
-                self.hash_first_degree_quads_decode_named_or_blank_node(
-                    &t.subject,
-                    reference_blank_node_identifier,
-                ),
-                t.predicate.decode_from(&self.interner),
-                self.hash_first_degree_quads_decode_term(
-                    &t.object,
-                    reference_blank_node_identifier,
-                ),
-            )
-            .into(),
-        }
-    }
-
-    fn hash_first_degree_quads_decode_graph_name(
-        &self,
-        term: &InternedGraphName,
-        reference_blank_node_identifier: InternedBlankNode,
-    ) -> GraphName {
-        match term {
-            InternedGraphName::NamedNode(t) => t.decode_from(&self.interner).into(),
-            InternedGraphName::BlankNode(t) => {
-                BlankNodeRef::new_unchecked(if *t == reference_blank_node_identifier {
-                    "a"
-                } else {
-                    "z"
-                })
-                .into()
-            }
-            InternedGraphName::DefaultGraph => GraphName::DefaultGraph,
-        }
-    }
-
     /// RDFC [Hash Related Blank Node](https://www.w3.org/TR/rdf-canon/#hash-related-blank-node)
     fn hash_related_blank_node(
-        &self,
-        canonicalization_state: &CanonicalizationState<'_>,
-        related: InternedBlankNode,
-        quad: &(
-            InternedNamedOrBlankNode,
-            InternedNamedNode,
-            InternedTerm,
-            InternedGraphName,
-        ),
-        issuer: &IdentifierIssuer,
+        canonicalization_state: &CanonicalizationState<'a>,
+        related: &'a BlankNode,
+        quad: &'a Quad,
+        issuer: &IdentifierIssuer<'a>,
         position: &str,
         hash_algorithm: Option<CanonicalizationHashAlgorithm>,
     ) -> String {
@@ -956,7 +816,7 @@ impl Dataset {
         // 2)
         if position != "g" {
             input.push('<');
-            input.push_str(quad.1.decode_from(&self.interner).as_str());
+            input.push_str(quad.predicate.as_str());
             input.push('>');
         }
         // 3)
@@ -970,7 +830,7 @@ impl Dataset {
             input.push_str(id.as_str());
         } else {
             // 4)
-            input.push_str(&self.hash_first_degree_quads(
+            input.push_str(&Self::hash_first_degree_quads(
                 canonicalization_state,
                 related,
                 hash_algorithm,
@@ -982,13 +842,12 @@ impl Dataset {
 
     /// RDFC [Hash N Degree Quads](https://www.w3.org/TR/rdf-canon/#hash-nd-quads)
     fn hash_n_degree_quads(
-        &self,
-        canonicalization_state: &CanonicalizationState<'_>,
-        identifier: InternedBlankNode,
-        issuer: &IdentifierIssuer,
+        canonicalization_state: &CanonicalizationState<'a>,
+        identifier: &'a BlankNode,
+        issuer: &IdentifierIssuer<'a>,
         algorithm: CanonicalizationAlgorithm,
         hash_algorithm: Option<CanonicalizationHashAlgorithm>,
-    ) -> (IdentifierIssuer, String) {
+    ) -> (IdentifierIssuer<'a>, String) {
         let mut issuer = issuer.clone();
         // 1)
         let mut h_n = BTreeMap::<_, HashSet<_>>::new();
@@ -997,8 +856,8 @@ impl Dataset {
         // 3)
         for quad in quads {
             // 3.1)
-            if let InternedNamedOrBlankNode::BlankNode(component) = quad.0 {
-                self.hash_related_blank_node_on_possible_component(
+            if let NamedOrBlankNode::BlankNode(component) = &quad.subject {
+                Self::hash_related_blank_node_on_possible_component(
                     canonicalization_state,
                     component,
                     identifier,
@@ -1009,8 +868,8 @@ impl Dataset {
                     hash_algorithm,
                 );
             }
-            if let InternedTerm::BlankNode(component) = quad.2 {
-                self.hash_related_blank_node_on_possible_component(
+            if let Term::BlankNode(component) = &quad.object {
+                Self::hash_related_blank_node_on_possible_component(
                     canonicalization_state,
                     component,
                     identifier,
@@ -1022,8 +881,8 @@ impl Dataset {
                 );
             }
             #[cfg(feature = "rdf-12")]
-            if let InternedTerm::Triple(t) = &quad.2 {
-                self.hash_related_blank_node_on_possible_triple(
+            if let Term::Triple(t) = &quad.object {
+                Self::hash_related_blank_node_on_possible_triple(
                     canonicalization_state,
                     t,
                     identifier,
@@ -1033,8 +892,8 @@ impl Dataset {
                     hash_algorithm,
                 );
             }
-            if let InternedGraphName::BlankNode(component) = quad.3 {
-                self.hash_related_blank_node_on_possible_component(
+            if let GraphName::BlankNode(component) = &quad.graph_name {
+                Self::hash_related_blank_node_on_possible_component(
                     canonicalization_state,
                     component,
                     identifier,
@@ -1101,7 +960,7 @@ impl Dataset {
                 // 5.4.5)
                 for related in recursion_list {
                     // 5.4.5.1)
-                    let (result_identifier_issuer, result_hash) = self.hash_n_degree_quads(
+                    let (result_identifier_issuer, result_hash) = Self::hash_n_degree_quads(
                         canonicalization_state,
                         related,
                         &issuer_copy,
@@ -1144,22 +1003,16 @@ impl Dataset {
 
     #[cfg(feature = "rdf-12")]
     fn hash_related_blank_node_on_possible_triple(
-        &self,
-        canonicalization_state: &CanonicalizationState<'_>,
-        triple: &InternedTriple,
-        identifier: InternedBlankNode,
-        quad: &(
-            InternedNamedOrBlankNode,
-            InternedNamedNode,
-            InternedTerm,
-            InternedGraphName,
-        ),
-        issuer: &IdentifierIssuer,
-        h_n: &mut BTreeMap<String, HashSet<InternedBlankNode>>,
+        canonicalization_state: &CanonicalizationState<'a>,
+        triple: &'a Triple,
+        identifier: &'a BlankNode,
+        quad: &'a Quad,
+        issuer: &IdentifierIssuer<'a>,
+        h_n: &mut BTreeMap<String, HashSet<&'a BlankNode>>,
         hash_algorithm: Option<CanonicalizationHashAlgorithm>,
     ) {
-        if let InternedNamedOrBlankNode::BlankNode(component) = triple.subject {
-            self.hash_related_blank_node_on_possible_component(
+        if let NamedOrBlankNode::BlankNode(component) = &triple.subject {
+            Self::hash_related_blank_node_on_possible_component(
                 canonicalization_state,
                 component,
                 identifier,
@@ -1170,10 +1023,10 @@ impl Dataset {
                 hash_algorithm,
             );
         }
-        if let InternedTerm::BlankNode(component) = &triple.object {
-            self.hash_related_blank_node_on_possible_component(
+        if let Term::BlankNode(component) = &triple.object {
+            Self::hash_related_blank_node_on_possible_component(
                 canonicalization_state,
-                *component,
+                component,
                 identifier,
                 quad,
                 issuer,
@@ -1185,24 +1038,18 @@ impl Dataset {
     }
 
     fn hash_related_blank_node_on_possible_component(
-        &self,
-        canonicalization_state: &CanonicalizationState<'_>,
-        component: InternedBlankNode,
-        identifier: InternedBlankNode,
-        quad: &(
-            InternedNamedOrBlankNode,
-            InternedNamedNode,
-            InternedTerm,
-            InternedGraphName,
-        ),
-        issuer: &IdentifierIssuer,
+        canonicalization_state: &CanonicalizationState<'a>,
+        component: &'a BlankNode,
+        identifier: &'a BlankNode,
+        quad: &'a Quad,
+        issuer: &IdentifierIssuer<'a>,
         position: &str,
-        h_n: &mut BTreeMap<String, HashSet<InternedBlankNode>>,
+        h_n: &mut BTreeMap<String, HashSet<&'a BlankNode>>,
         hash_algorithm: Option<CanonicalizationHashAlgorithm>,
     ) {
         if component != identifier {
             // 3.1.1)
-            let hash = self.hash_related_blank_node(
+            let hash = Self::hash_related_blank_node(
                 canonicalization_state,
                 component,
                 quad,
@@ -1232,106 +1079,42 @@ impl Dataset {
             }
         }
     }
+}
 
-    #[expect(clippy::needless_collect)]
-    fn map_blank_nodes(
-        &mut self,
-        bnode_mapping: &HashMap<InternedBlankNode, BlankNode>,
-    ) -> Vec<(
-        InternedNamedOrBlankNode,
-        InternedNamedNode,
-        InternedTerm,
-        InternedGraphName,
-    )> {
-        let old_quads: Vec<_> = self.spog.iter().cloned().collect();
-        old_quads
-            .into_iter()
-            .map(|(s, p, o, g)| {
-                (
-                    match s {
-                        InternedNamedOrBlankNode::NamedNode(_) => s,
-                        InternedNamedOrBlankNode::BlankNode(bnode) => {
-                            InternedNamedOrBlankNode::BlankNode(InternedBlankNode::encoded_into(
-                                bnode_mapping[&bnode].clone(),
-                                &mut self.interner,
-                            ))
-                        }
-                    },
-                    p,
-                    match o {
-                        InternedTerm::NamedNode(_) | InternedTerm::Literal(_) => o,
-                        InternedTerm::BlankNode(bnode) => {
-                            InternedTerm::BlankNode(InternedBlankNode::encoded_into(
-                                bnode_mapping[&bnode].clone(),
-                                &mut self.interner,
-                            ))
-                        }
-                        #[cfg(feature = "rdf-12")]
-                        InternedTerm::Triple(triple) => {
-                            InternedTerm::Triple(Box::new(InternedTriple::encoded_into(
-                                self.map_triple_blank_nodes(&triple, bnode_mapping),
-                                &mut self.interner,
-                            )))
-                        }
-                    },
-                    match g {
-                        InternedGraphName::NamedNode(_) | InternedGraphName::DefaultGraph => g,
-                        InternedGraphName::BlankNode(bnode) => {
-                            InternedGraphName::BlankNode(InternedBlankNode::encoded_into(
-                                bnode_mapping[&bnode].clone(),
-                                &mut self.interner,
-                            ))
-                        }
-                    },
-                )
-            })
-            .collect()
+fn rename_quad_blank_nodes(quad: &mut Quad, rename: &impl Fn(&BlankNode) -> BlankNode) {
+    rename_triple_blank_nodes(&mut quad.subject, &mut quad.object, rename);
+    if let GraphName::BlankNode(node) = &mut quad.graph_name {
+        *node = rename(node);
     }
+}
 
+fn rename_triple_blank_nodes(
+    subject: &mut NamedOrBlankNode,
+    object: &mut Term,
+    rename: &impl Fn(&BlankNode) -> BlankNode,
+) {
+    if let NamedOrBlankNode::BlankNode(node) = subject {
+        *node = rename(node);
+    }
+    if let Term::BlankNode(node) = object {
+        *node = rename(node);
+    }
     #[cfg(feature = "rdf-12")]
-    fn map_triple_blank_nodes(
-        &mut self,
-        triple: &InternedTriple,
-        bnode_mapping: &HashMap<InternedBlankNode, BlankNode>,
-    ) -> Triple {
-        Triple {
-            subject: if let InternedNamedOrBlankNode::BlankNode(bnode) = &triple.subject {
-                bnode_mapping[bnode].clone().into()
-            } else {
-                triple.subject.decode_from(&self.interner)
-            },
-            predicate: triple.predicate.decode_from(&self.interner),
-            object: if let InternedTerm::BlankNode(bnode) = &triple.object {
-                bnode_mapping[bnode].clone().into()
-            } else if let InternedTerm::Triple(t) = &triple.object {
-                self.map_triple_blank_nodes(t, bnode_mapping).into()
-            } else {
-                triple.object.decode_from(&self.interner)
-            },
-        }
+    if let Term::Triple(triple) = object {
+        rename_triple_blank_nodes(&mut triple.subject, &mut triple.object, rename);
     }
 }
 
 impl PartialEq for Dataset {
     fn eq(&self, other: &Self) -> bool {
-        if self.len() != other.len() {
-            return false;
-        }
-        for q in self {
-            if !other.contains(&q) {
-                return false;
-            }
-        }
-        true
+        self.len() == other.len() && self.iter().all(|q| other.contains(&q))
     }
 }
-
 impl Eq for Dataset {}
 
 impl<'a> IntoIterator for &'a Dataset {
     type Item = Quad;
     type IntoIter = Iter<'a>;
-
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
@@ -1339,24 +1122,24 @@ impl<'a> IntoIterator for &'a Dataset {
 
 impl<Q: Into<Quad>> FromIterator<Q> for Dataset {
     fn from_iter<I: IntoIterator<Item = Q>>(iter: I) -> Self {
-        let mut g = Self::new();
-        g.extend(iter);
-        g
+        let mut result = Self::new();
+        result.extend(iter);
+        result
     }
 }
 
 impl<Q: Into<Quad>> Extend<Q> for Dataset {
     fn extend<I: IntoIterator<Item = Q>>(&mut self, iter: I) {
-        for q in iter {
-            self.insert(q);
+        for quad in iter {
+            self.insert(quad);
         }
     }
 }
 
 impl fmt::Display for Dataset {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for t in self {
-            writeln!(f, "{t} .")?;
+        for quad in self {
+            writeln!(f, "{quad} .")?;
         }
         Ok(())
     }
@@ -1374,308 +1157,112 @@ impl fmt::Display for Dataset {
 /// let ex = NamedNode::new("http://example.com")?;
 /// dataset.insert(Quad::new(ex.clone(), ex.clone(), ex.clone(), ex.clone()));
 ///
-/// let results: Vec<_> = dataset.graph(&ex).iter().collect();
+/// let results: Vec<_> = dataset.graph(&ex.clone().into()).iter().collect();
 /// assert_eq!(vec![Triple::new(ex.clone(), ex.clone(), ex)], results);
 /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
 /// ```
 #[derive(Clone, Debug)]
 pub struct GraphView<'a> {
     dataset: &'a Dataset,
-    graph_name: InternedGraphName,
+    graph_name: Option<TermId>,
 }
 
 impl<'a> GraphView<'a> {
     /// Returns all the triples contained by the graph.
     pub fn iter(&self) -> GraphViewIter<'a> {
-        let iter = self.dataset.gspo.range(
-            &(
-                self.graph_name,
-                InternedNamedOrBlankNode::first(),
-                InternedNamedNode::first(),
-                InternedTerm::first(),
-            )
-                ..&(
-                    self.graph_name.next(),
-                    InternedNamedOrBlankNode::first(),
-                    InternedNamedNode::first(),
-                    InternedTerm::first(),
-                ),
-        );
         GraphViewIter {
             dataset: self.dataset,
-            inner: iter,
+            inner: self.matching(None, None, None),
         }
     }
 
-    pub fn triples_for_subject<'b>(
+    pub fn triples_for_subject(
         &self,
-        subject: impl Into<NamedOrBlankNodeRef<'b>>,
-    ) -> impl Iterator<Item = Triple> + 'a {
-        self.triples_for_interned_subject(self.dataset.encoded_named_or_blank_node(subject))
-    }
-
-    pub(super) fn triples_for_interned_subject(
-        &self,
-        subject: Option<InternedNamedOrBlankNode>,
+        subject: &NamedOrBlankNode,
     ) -> impl Iterator<Item = Triple> + use<'a> {
-        let subject = subject.unwrap_or_else(InternedNamedOrBlankNode::impossible);
-        let ds = self.dataset;
-        self.dataset
-            .gspo
-            .range(
-                &(
-                    self.graph_name,
-                    subject,
-                    InternedNamedNode::first(),
-                    InternedTerm::first(),
-                )
-                    ..&(
-                        self.graph_name,
-                        subject.next(),
-                        InternedNamedNode::first(),
-                        InternedTerm::first(),
-                    ),
-            )
-            .map(move |q| {
-                let (_, s, p, o) = q;
-                ds.decode_spo((s, p, o))
-            })
+        self.triples_for_pattern(Some(subject), None, None)
     }
 
-    pub fn objects_for_subject_predicate<'b>(
+    pub fn objects_for_subject_predicate(
         &self,
-        subject: impl Into<NamedOrBlankNodeRef<'b>>,
-        predicate: impl Into<NamedNodeRef<'b>>,
-    ) -> impl Iterator<Item = Term> + 'a {
-        self.objects_for_interned_subject_predicate(
-            self.dataset.encoded_named_or_blank_node(subject),
-            self.dataset.encoded_named_node(predicate),
-        )
-    }
-
-    pub(super) fn objects_for_interned_subject_predicate(
-        &self,
-        subject: Option<InternedNamedOrBlankNode>,
-        predicate: Option<InternedNamedNode>,
+        subject: &NamedOrBlankNode,
+        predicate: &NamedNode,
     ) -> impl Iterator<Item = Term> + use<'a> {
-        let subject = subject.unwrap_or_else(InternedNamedOrBlankNode::impossible);
-        let predicate = predicate.unwrap_or_else(InternedNamedNode::impossible);
-        let ds = self.dataset;
-        self.dataset
-            .gspo
-            .range(
-                &(self.graph_name, subject, predicate, InternedTerm::first())
-                    ..&(
-                        self.graph_name,
-                        subject,
-                        predicate.next(),
-                        InternedTerm::first(),
-                    ),
-            )
-            .map(move |q| q.3.decode_from(&ds.interner))
+        let dataset = self.dataset;
+        self.matching(Some(subject), Some(predicate), None)
+            .map(move |ids| dataset.dictionary.term(ids[2]).clone())
     }
 
-    pub fn object_for_subject_predicate<'b>(
+    pub fn object_for_subject_predicate(
         &self,
-        subject: impl Into<NamedOrBlankNodeRef<'b>>,
-        predicate: impl Into<NamedNodeRef<'b>>,
+        subject: &NamedOrBlankNode,
+        predicate: &NamedNode,
     ) -> Option<Term> {
         self.objects_for_subject_predicate(subject, predicate)
             .next()
     }
 
-    pub fn predicates_for_subject_object<'b>(
+    pub fn predicates_for_subject_object(
         &self,
-        subject: impl Into<NamedOrBlankNodeRef<'b>>,
-        object: impl Into<TermRef<'b>>,
-    ) -> impl Iterator<Item = NamedNode> + 'a {
-        self.predicates_for_interned_subject_object(
-            self.dataset.encoded_named_or_blank_node(subject),
-            self.dataset.encoded_term(object),
-        )
-    }
-
-    pub(super) fn predicates_for_interned_subject_object(
-        &self,
-        subject: Option<InternedNamedOrBlankNode>,
-        object: Option<InternedTerm>,
+        subject: &NamedOrBlankNode,
+        object: &Term,
     ) -> impl Iterator<Item = NamedNode> + use<'a> {
-        let subject = subject.unwrap_or_else(InternedNamedOrBlankNode::impossible);
-        let object = object.unwrap_or_else(InternedTerm::impossible);
-        let ds = self.dataset;
-        self.dataset
-            .gosp
-            .range(
-                &(
-                    self.graph_name,
-                    object.clone(),
-                    subject,
-                    InternedNamedNode::first(),
-                )
-                    ..&(
-                        self.graph_name,
-                        object,
-                        subject.next(),
-                        InternedNamedNode::first(),
-                    ),
-            )
-            .map(move |q| q.3.decode_from(&ds.interner))
+        let dataset = self.dataset;
+        self.matching(Some(subject), None, Some(object))
+            .map(move |ids| dataset.predicate(ids[1]))
     }
 
-    pub fn triples_for_predicate<'b>(
+    pub fn triples_for_predicate(
         &self,
-        predicate: impl Into<NamedNodeRef<'b>>,
-    ) -> impl Iterator<Item = Triple> + 'a {
-        self.triples_for_interned_predicate(self.dataset.encoded_named_node(predicate))
-    }
-
-    pub(super) fn triples_for_interned_predicate(
-        &self,
-        predicate: Option<InternedNamedNode>,
+        predicate: &NamedNode,
     ) -> impl Iterator<Item = Triple> + use<'a> {
-        let predicate = predicate.unwrap_or_else(InternedNamedNode::impossible);
-        let ds = self.dataset;
-        self.dataset
-            .gpos
-            .range(
-                &(
-                    self.graph_name,
-                    predicate,
-                    InternedTerm::first(),
-                    InternedNamedOrBlankNode::first(),
-                )
-                    ..&(
-                        self.graph_name,
-                        predicate.next(),
-                        InternedTerm::first(),
-                        InternedNamedOrBlankNode::first(),
-                    ),
-            )
-            .map(move |(_, p, o, s)| ds.decode_spo((s, p, o)))
+        self.triples_for_pattern(None, Some(predicate), None)
     }
 
-    pub fn subjects_for_predicate_object<'b>(
+    pub fn subjects_for_predicate_object(
         &self,
-        predicate: impl Into<NamedNodeRef<'b>>,
-        object: impl Into<TermRef<'b>>,
-    ) -> impl Iterator<Item = NamedOrBlankNode> + 'a {
-        self.subjects_for_interned_predicate_object(
-            self.dataset.encoded_named_node(predicate),
-            self.dataset.encoded_term(object),
-        )
-    }
-
-    pub(super) fn subjects_for_interned_predicate_object(
-        &self,
-        predicate: Option<InternedNamedNode>,
-        object: Option<InternedTerm>,
+        predicate: &NamedNode,
+        object: &Term,
     ) -> impl Iterator<Item = NamedOrBlankNode> + use<'a> {
-        let predicate = predicate.unwrap_or_else(InternedNamedNode::impossible);
-        let object = object.unwrap_or_else(InternedTerm::impossible);
-        let ds = self.dataset;
-        self.dataset
-            .gpos
-            .range(
-                &(
-                    self.graph_name,
-                    predicate,
-                    object.clone(),
-                    InternedNamedOrBlankNode::first(),
-                )
-                    ..&(
-                        self.graph_name,
-                        predicate,
-                        object.next(),
-                        InternedNamedOrBlankNode::first(),
-                    ),
-            )
-            .map(move |q| q.3.decode_from(&ds.interner))
+        let dataset = self.dataset;
+        self.matching(None, Some(predicate), Some(object))
+            .map(move |ids| dataset.subject(ids[0]))
     }
 
-    pub fn subject_for_predicate_object<'b>(
+    pub fn subject_for_predicate_object(
         &self,
-        predicate: impl Into<NamedNodeRef<'b>>,
-        object: impl Into<TermRef<'b>>,
+        predicate: &NamedNode,
+        object: &Term,
     ) -> Option<NamedOrBlankNode> {
         self.subjects_for_predicate_object(predicate, object).next()
     }
 
-    pub fn triples_for_object<'b>(
-        &self,
-        object: impl Into<TermRef<'b>>,
-    ) -> impl Iterator<Item = Triple> + 'a {
-        self.triples_for_interned_object(self.dataset.encoded_term(object))
-    }
-
-    pub(super) fn triples_for_interned_object(
-        &self,
-        object: Option<InternedTerm>,
-    ) -> impl Iterator<Item = Triple> + use<'a> {
-        let object = object.unwrap_or_else(InternedTerm::impossible);
-        let ds = self.dataset;
-        self.dataset
-            .gosp
-            .range(
-                &(
-                    self.graph_name,
-                    object.clone(),
-                    InternedNamedOrBlankNode::first(),
-                    InternedNamedNode::first(),
-                )
-                    ..&(
-                        self.graph_name,
-                        object.next(),
-                        InternedNamedOrBlankNode::first(),
-                        InternedNamedNode::first(),
-                    ),
-            )
-            .map(move |(_, o, s, p)| ds.decode_spo((s, p, o)))
+    pub fn triples_for_object(&self, object: &Term) -> impl Iterator<Item = Triple> + use<'a> {
+        self.triples_for_pattern(None, None, Some(object))
     }
 
     /// Retrieves triples with a filter on each triple component
     pub fn triples_for_pattern(
         &self,
-        subject: Option<NamedOrBlankNodeRef<'a>>,
-        predicate: Option<NamedNodeRef<'a>>,
-        object: Option<TermRef<'a>>,
-    ) -> impl Iterator<Item = Triple> + 'a {
-        let iter: Box<dyn Iterator<Item = _>> = match (subject, predicate, object) {
-            (Some(subject), Some(predicate), Some(object)) => {
-                let triple = Triple::new(subject, predicate, object);
-                Box::new(self.contains(&triple).then_some(triple).into_iter())
-            }
-            (Some(subject), Some(predicate), None) => Box::new(
-                self.objects_for_subject_predicate(subject, predicate)
-                    .map(move |object| Triple::new(subject, predicate, object)),
-            ),
-            (Some(subject), None, Some(object)) => Box::new(
-                self.predicates_for_subject_object(subject, object)
-                    .map(move |predicate| Triple::new(subject, predicate, object)),
-            ),
-            (Some(subject), None, None) => Box::new(self.triples_for_subject(subject)),
-            (None, Some(predicate), Some(object)) => Box::new(
-                self.subjects_for_predicate_object(predicate, object)
-                    .map(move |subject| Triple::new(subject, predicate, object)),
-            ),
-            (None, Some(predicate), None) => Box::new(self.triples_for_predicate(predicate)),
-            (None, None, Some(object)) => Box::new(self.triples_for_object(object)),
-            (None, None, None) => Box::new(self.iter()),
-        };
-        iter
+        subject: Option<&NamedOrBlankNode>,
+        predicate: Option<&NamedNode>,
+        object: Option<&Term>,
+    ) -> impl Iterator<Item = Triple> + use<'a> {
+        GraphViewIter {
+            dataset: self.dataset,
+            inner: self.matching(subject, predicate, object),
+        }
     }
 
     /// Checks if the graph contains the given triple.
-    pub fn contains<'b>(&self, triple: impl Into<TripleRef<'b>>) -> bool {
-        if let Some(triple) = self.encoded_triple(triple.into()) {
-            self.dataset.gspo.contains(&(
-                self.graph_name,
-                triple.subject,
-                triple.predicate,
-                triple.object,
-            ))
-        } else {
-            false
-        }
+    pub fn contains(&self, triple: &Triple) -> bool {
+        self.matching(
+            Some(&triple.subject),
+            Some(&triple.predicate),
+            Some(&triple.object),
+        )
+        .next()
+        .is_some()
     }
 
     /// Returns the number of triples in this graph.
@@ -1685,15 +1272,32 @@ impl<'a> GraphView<'a> {
 
     /// Checks if this graph contains a triple.
     pub fn is_empty(&self) -> bool {
-        self.iter().next().is_none()
+        self.matching(None, None, None).next().is_none()
     }
 
-    fn encoded_triple(&self, triple: TripleRef<'_>) -> Option<InternedTriple> {
-        Some(InternedTriple {
-            subject: self.dataset.encoded_named_or_blank_node(triple.subject)?,
-            predicate: self.dataset.encoded_named_node(triple.predicate)?,
-            object: self.dataset.encoded_term(triple.object)?,
-        })
+    fn matching(
+        &self,
+        subject: Option<&NamedOrBlankNode>,
+        predicate: Option<&NamedNode>,
+        object: Option<&Term>,
+    ) -> Matches<'a> {
+        let ids = self.graph_name.and_then(|graph| {
+            let mut ids = self
+                .dataset
+                .encode_pattern(subject, predicate, object, None)?;
+            ids[3] = Some(graph);
+            Some(ids)
+        });
+        self.dataset.matching_ids(ids)
+    }
+}
+
+impl fmt::Display for GraphView<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for triple in self {
+            writeln!(f, "{triple} .")?;
+        }
+        Ok(())
     }
 }
 
@@ -1712,15 +1316,6 @@ impl<'a> IntoIterator for &GraphView<'a> {
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
-    }
-}
-
-impl fmt::Display for GraphView<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for t in self {
-            writeln!(f, "{t} .")?;
-        }
-        Ok(())
     }
 }
 
@@ -1757,136 +1352,105 @@ impl fmt::Display for GraphView<'_> {
 #[derive(Debug)]
 pub struct GraphViewMut<'a> {
     dataset: &'a mut Dataset,
-    graph_name: InternedGraphName,
+    graph_name: GraphName,
 }
-
-impl<'a> GraphViewMut<'a> {
+impl GraphViewMut<'_> {
     fn read(&self) -> GraphView<'_> {
-        GraphView {
-            dataset: self.dataset,
-            graph_name: self.graph_name,
-        }
+        self.dataset.graph(&self.graph_name)
     }
 
     /// Adds a triple to the graph.
     pub fn insert(&mut self, triple: impl Into<Triple>) -> bool {
-        let triple = self.encode_triple(triple.into());
-        self.dataset.insert_encoded((
-            triple.subject,
-            triple.predicate,
-            triple.object,
-            self.graph_name,
-        ))
+        self.dataset
+            .insert(triple.into().in_graph(self.graph_name.clone()))
     }
 
     /// Removes a concrete triple from the graph.
-    pub fn remove<'b>(&mut self, triple: impl Into<TripleRef<'b>>) -> bool {
-        if let Some(triple) = self.read().encoded_triple(triple.into()) {
-            self.dataset.remove_encoded((
-                triple.subject,
-                triple.predicate,
-                triple.object,
-                self.graph_name,
-            ))
-        } else {
-            false
-        }
-    }
-
-    fn encode_triple(&mut self, triple: Triple) -> InternedTriple {
-        InternedTriple {
-            subject: InternedNamedOrBlankNode::encoded_into(
-                triple.subject,
-                &mut self.dataset.interner,
-            ),
-            predicate: InternedNamedNode::encoded_into(
-                triple.predicate,
-                &mut self.dataset.interner,
-            ),
-            object: InternedTerm::encoded_into(triple.object, &mut self.dataset.interner),
-        }
+    pub fn remove(&mut self, triple: &Triple) -> bool {
+        let Some(ids) = self.dataset.encode_quad(triple, &self.graph_name) else {
+            return false;
+        };
+        self.dataset.remove_ids(ids)
     }
 
     /// Returns all the triples contained by the graph
-    pub fn iter(&'a self) -> GraphViewIter<'a> {
+    pub fn iter(&self) -> GraphViewIter<'_> {
         self.read().iter()
     }
 
-    pub fn triples_for_subject<'b>(
+    pub fn triples_for_subject<'a>(
         &'a self,
-        subject: impl Into<NamedOrBlankNodeRef<'b>>,
-    ) -> impl Iterator<Item = Triple> + 'a {
+        subject: &NamedOrBlankNode,
+    ) -> impl Iterator<Item = Triple> + use<'a> {
+        self.read().triples_for_subject(subject)
+    }
+
+    pub fn objects_for_subject_predicate<'a>(
+        &'a self,
+        subject: &NamedOrBlankNode,
+        predicate: &NamedNode,
+    ) -> impl Iterator<Item = Term> + use<'a> {
         self.read()
-            .triples_for_interned_subject(self.dataset.encoded_named_or_blank_node(subject))
+            .objects_for_subject_predicate(subject, predicate)
     }
 
-    pub fn objects_for_subject_predicate<'b>(
-        &'a self,
-        subject: impl Into<NamedOrBlankNodeRef<'b>>,
-        predicate: impl Into<NamedNodeRef<'b>>,
-    ) -> impl Iterator<Item = Term> + 'a {
-        self.read().objects_for_interned_subject_predicate(
-            self.dataset.encoded_named_or_blank_node(subject),
-            self.dataset.encoded_named_node(predicate),
-        )
-    }
-
-    pub fn object_for_subject_predicate<'b>(
-        &'a self,
-        subject: impl Into<NamedOrBlankNodeRef<'b>>,
-        predicate: impl Into<NamedNodeRef<'b>>,
+    pub fn object_for_subject_predicate(
+        &self,
+        subject: &NamedOrBlankNode,
+        predicate: &NamedNode,
     ) -> Option<Term> {
         self.read().object_for_subject_predicate(subject, predicate)
     }
 
-    pub fn predicates_for_subject_object<'b>(
+    pub fn predicates_for_subject_object<'a>(
         &'a self,
-        subject: impl Into<NamedOrBlankNodeRef<'b>>,
-        object: impl Into<TermRef<'b>>,
-    ) -> impl Iterator<Item = NamedNode> + 'a {
-        self.read().predicates_for_interned_subject_object(
-            self.dataset.encoded_named_or_blank_node(subject),
-            self.dataset.encoded_term(object),
-        )
+        subject: &NamedOrBlankNode,
+        object: &Term,
+    ) -> impl Iterator<Item = NamedNode> + use<'a> {
+        self.read().predicates_for_subject_object(subject, object)
     }
 
-    pub fn triples_for_predicate<'b>(
+    pub fn triples_for_predicate<'a>(
         &'a self,
-        predicate: impl Into<NamedNodeRef<'b>>,
-    ) -> impl Iterator<Item = Triple> + 'a {
-        self.read()
-            .triples_for_interned_predicate(self.dataset.encoded_named_node(predicate))
+        predicate: &NamedNode,
+    ) -> impl Iterator<Item = Triple> + use<'a> {
+        self.read().triples_for_predicate(predicate)
     }
 
-    pub fn subjects_for_predicate_object<'b>(
+    pub fn subjects_for_predicate_object<'a>(
         &'a self,
-        predicate: impl Into<NamedNodeRef<'b>>,
-        object: impl Into<TermRef<'b>>,
-    ) -> impl Iterator<Item = NamedOrBlankNode> + 'a {
-        self.read().subjects_for_interned_predicate_object(
-            self.dataset.encoded_named_node(predicate),
-            self.dataset.encoded_term(object),
-        )
+        predicate: &NamedNode,
+        object: &Term,
+    ) -> impl Iterator<Item = NamedOrBlankNode> + use<'a> {
+        self.read().subjects_for_predicate_object(predicate, object)
     }
 
-    pub fn subject_for_predicate_object<'b>(
-        &'a self,
-        predicate: impl Into<NamedNodeRef<'b>>,
-        object: impl Into<TermRef<'b>>,
+    pub fn subject_for_predicate_object(
+        &self,
+        predicate: &NamedNode,
+        object: &Term,
     ) -> Option<NamedOrBlankNode> {
         self.read().subject_for_predicate_object(predicate, object)
     }
 
-    pub fn triples_for_object<'b>(
+    pub fn triples_for_object<'a>(
         &'a self,
-        object: TermRef<'b>,
-    ) -> impl Iterator<Item = Triple> + 'a {
-        self.read()
-            .triples_for_interned_object(self.dataset.encoded_term(object))
+        object: &Term,
+    ) -> impl Iterator<Item = Triple> + use<'a> {
+        self.read().triples_for_object(object)
+    }
+
+    pub fn triples_for_pattern<'a>(
+        &'a self,
+        subject: Option<&NamedOrBlankNode>,
+        predicate: Option<&NamedNode>,
+        object: Option<&Term>,
+    ) -> impl Iterator<Item = Triple> + use<'a> {
+        self.read().triples_for_pattern(subject, predicate, object)
     }
 
     /// Checks if the graph contains the given triple.
-    pub fn contains<'b>(&self, triple: impl Into<TripleRef<'b>>) -> bool {
+    pub fn contains(&self, triple: &Triple) -> bool {
         self.read().contains(triple)
     }
 
@@ -1903,13 +1467,19 @@ impl<'a> GraphViewMut<'a> {
 
 impl<T: Into<Triple>> Extend<T> for GraphViewMut<'_> {
     fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
-        for t in iter {
-            self.insert(t);
+        for triple in iter {
+            self.insert(triple);
         }
     }
 }
 
-impl<'a> IntoIterator for &'a GraphViewMut<'a> {
+impl fmt::Display for GraphViewMut<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.read().fmt(f)
+    }
+}
+
+impl<'a> IntoIterator for &'a GraphViewMut<'_> {
     type Item = Triple;
     type IntoIter = GraphViewIter<'a>;
 
@@ -1918,76 +1488,59 @@ impl<'a> IntoIterator for &'a GraphViewMut<'a> {
     }
 }
 
-impl fmt::Display for GraphViewMut<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for t in self {
-            writeln!(f, "{t}")?;
+struct Matches<'a> {
+    order: usize,
+    inner: Option<btree_set::Range<'a, [TermId; 4]>>,
+}
+
+impl Iterator for Matches<'_> {
+    type Item = [TermId; 4];
+    fn next(&mut self) -> Option<Self::Item> {
+        let indexed = self.inner.as_mut()?.next()?;
+        let mut ids = [TermId::MIN; 4];
+        for (position, component) in ORDERS[self.order].iter().enumerate() {
+            ids[*component] = indexed[position];
         }
-        Ok(())
+        Some(ids)
+    }
+
+    fn count(self) -> usize {
+        self.inner.map_or(0, Iterator::count)
     }
 }
 
 /// Iterator returned by [`Dataset::iter`].
 pub struct Iter<'a> {
     dataset: &'a Dataset,
-    inner: std::collections::btree_set::Iter<
-        'a,
-        (
-            InternedNamedOrBlankNode,
-            InternedNamedNode,
-            InternedTerm,
-            InternedGraphName,
-        ),
-    >,
+    inner: btree_set::Iter<'a, [TermId; 4]>,
 }
-
 impl Iterator for Iter<'_> {
     type Item = Quad;
-
     fn next(&mut self) -> Option<Self::Item> {
-        self.inner
-            .next()
-            .map(|(s, p, o, g)| self.dataset.decode_spog((s, p, o, g)))
+        self.inner.next().map(|ids| self.dataset.decode(*ids))
     }
 }
 
 /// Iterator returned by [`GraphView::iter`].
 pub struct GraphViewIter<'a> {
     dataset: &'a Dataset,
-    inner: std::collections::btree_set::Range<
-        'a,
-        (
-            InternedGraphName,
-            InternedNamedOrBlankNode,
-            InternedNamedNode,
-            InternedTerm,
-        ),
-    >,
+    inner: Matches<'a>,
 }
 
 impl Iterator for GraphViewIter<'_> {
     type Item = Triple;
-
     fn next(&mut self) -> Option<Self::Item> {
-        self.inner
-            .next()
-            .map(|(_, s, p, o)| self.dataset.decode_spo((s, p, o)))
+        self.inner.next().map(|ids| self.dataset.decode_triple(ids))
+    }
+
+    fn count(self) -> usize {
+        self.inner.count()
     }
 }
 
-type QuadsPerBlankNode<'a> = HashMap<
-    InternedBlankNode,
-    Vec<&'a (
-        InternedNamedOrBlankNode,
-        InternedNamedNode,
-        InternedTerm,
-        InternedGraphName,
-    )>,
->;
-
 /// An algorithm used to canonicalize graph and datasets.
 ///
-/// See [`Graph::canonicalize`] and [`Dataset::canonicalize`].
+/// See [`Graph::canonicalize`](crate::Graph::canonicalize) and [`Dataset::canonicalize`].
 #[derive(Default, Debug, Clone, Copy, Eq, PartialEq, Hash)]
 #[non_exhaustive]
 pub enum CanonicalizationAlgorithm {
@@ -2013,7 +1566,7 @@ pub enum CanonicalizationAlgorithm {
 
 /// The hash function to use to canonicalize graph and datasets.
 ///
-/// See [`Graph::canonicalize`] and [`Dataset::canonicalize`].
+/// See [`Graph::canonicalize`](crate::Graph::canonicalize) and [`Dataset::canonicalize`].
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 #[non_exhaustive]
 pub enum CanonicalizationHashAlgorithm {
@@ -2023,24 +1576,26 @@ pub enum CanonicalizationHashAlgorithm {
     Sha384,
 }
 
+type QuadsPerBlankNode<'a> = HashMap<&'a BlankNode, Vec<&'a Quad>>;
+
 /// A RDFC [canonicalization state](https://www.w3.org/TR/rdf-canon/#canon-state)
 struct CanonicalizationState<'a> {
     blank_node_to_quads_map: QuadsPerBlankNode<'a>,
-    hash_to_blank_nodes_map: BTreeMap<String, Vec<InternedBlankNode>>,
-    canonical_issuer: IdentifierIssuer,
+    hash_to_blank_nodes_map: BTreeMap<String, Vec<&'a BlankNode>>,
+    canonical_issuer: IdentifierIssuer<'a>,
 }
 
 /// A RDFC [identifier issuer](https://www.w3.org/TR/rdf-canon/#dfn-identifier-issuer)
 #[derive(Clone)]
-struct IdentifierIssuer {
+struct IdentifierIssuer<'a> {
     identifier_prefix: &'static str,
     identifier_counter: u32,
-    issued_identifier_map: HashMap<InternedBlankNode, BlankNode>,
-    issued_identifier_order: Vec<InternedBlankNode>, /* hack to know the insertion order in the hash map */
+    issued_identifier_map: HashMap<&'a BlankNode, BlankNode>,
+    issued_identifier_order: Vec<&'a BlankNode>, /* hack to know the insertion order in the hash map */
     already_issued_identifiers: HashSet<BlankNode>,
 }
 
-impl IdentifierIssuer {
+impl IdentifierIssuer<'_> {
     fn new(identifier_prefix: &'static str) -> Self {
         Self {
             identifier_prefix,
@@ -2069,11 +1624,299 @@ fn generate_permutations<T: Copy>(items: impl IntoIterator<Item = T>) -> Vec<Vec
     current_output
 }
 
-#[cfg(feature = "rdfc-10")]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Literal, NamedOrBlankNode};
+    use std::collections::HashSet;
 
+    fn data() -> Vec<Quad> {
+        let subjects: Vec<NamedOrBlankNode> = vec![
+            NamedNode::new_unchecked("http://example.com/a").into(),
+            NamedNode::new_unchecked("http://example.com/b").into(),
+            BlankNode::new_unchecked("a").into(),
+        ];
+        let predicates = [
+            NamedNode::new_unchecked("http://example.com/p"),
+            NamedNode::new_unchecked("http://example.com/q"),
+        ];
+        let objects: Vec<Term> = vec![
+            NamedNode::new_unchecked("http://example.com/a").into(),
+            BlankNode::new_unchecked("a").into(),
+            Literal::new_simple_literal("a").into(),
+            Literal::new_language_tagged_literal_unchecked("a", "en").into(),
+            Literal::new_typed_literal("a", NamedNode::new_unchecked("http://example.com/type"))
+                .into(),
+        ];
+        #[cfg(feature = "rdf-12")]
+        let objects = {
+            let mut rdf12_objects = objects;
+            rdf12_objects.push(
+                Literal::new_directional_language_tagged_literal_unchecked(
+                    "a",
+                    "en",
+                    crate::BaseDirection::Ltr,
+                )
+                .into(),
+            );
+            rdf12_objects.push(
+                Triple::new(
+                    subjects[0].clone(),
+                    predicates[0].clone(),
+                    BlankNode::new_unchecked("nested"),
+                )
+                .into(),
+            );
+            rdf12_objects
+        };
+        let graphs = [
+            GraphName::DefaultGraph,
+            NamedNode::new_unchecked("http://example.com/a").into(),
+            BlankNode::new_unchecked("a").into(),
+        ];
+        let mut quads = Vec::new();
+        for subject in &subjects {
+            for predicate in &predicates {
+                for object in &objects {
+                    for graph in &graphs {
+                        quads.push(Quad::new(
+                            subject.clone(),
+                            predicate.clone(),
+                            object.clone(),
+                            graph.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+        quads
+    }
+
+    fn check(dataset: &Dataset, expected: &HashSet<Quad>, queries: &[Quad]) {
+        assert_eq!(dataset.len(), expected.len());
+        assert_eq!(dataset.iter().collect::<HashSet<_>>(), *expected);
+        let mut references = HashMap::new();
+        for ids in &dataset.indexes[3] {
+            for id in ids {
+                if *id != TermId::MIN {
+                    *references.entry(*id).or_insert(0) += 1;
+                }
+            }
+        }
+        assert_eq!(
+            references.len(),
+            dataset
+                .dictionary
+                .by_hash
+                .values()
+                .map(Vec::len)
+                .sum::<usize>()
+        );
+        for bucket in dataset.dictionary.by_hash.values() {
+            for id in bucket {
+                let entry = dataset.dictionary.entries[(id.0 - 1) as usize]
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(entry.references.get(), references[id]);
+                assert_eq!(dataset.dictionary.find(&entry.term), Some(*id));
+            }
+        }
+        for order in 0..6 {
+            assert_eq!(dataset.indexes[order].len(), expected.len());
+            let expected_ids: BTreeSet<_> = dataset.indexes[3]
+                .iter()
+                .map(|ids| reorder(*ids, order))
+                .collect();
+            assert_eq!(dataset.indexes[order], expected_ids);
+        }
+        for query in queries {
+            for mask in 0_u8..16 {
+                let expected: HashSet<_> = expected
+                    .iter()
+                    .filter(|quad| {
+                        (mask & 1 == 0 || query.subject == quad.subject)
+                            && (mask & 2 == 0 || query.predicate == quad.predicate)
+                            && (mask & 4 == 0 || query.object == quad.object)
+                            && (mask & 8 == 0 || query.graph_name == quad.graph_name)
+                    })
+                    .cloned()
+                    .collect();
+                let iter = dataset.quads_for_pattern(
+                    (mask & 1 != 0).then_some(&query.subject),
+                    (mask & 2 != 0).then_some(&query.predicate),
+                    (mask & 4 != 0).then_some(&query.object),
+                    (mask & 8 != 0).then_some(&query.graph_name),
+                );
+                let actual: Vec<_> = iter.collect();
+                assert_eq!(actual.len(), expected.len());
+                assert_eq!(
+                    actual.into_iter().collect::<HashSet<_>>(),
+                    expected,
+                    "mask {mask}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn all_patterns_with_churn() {
+        let quads = data();
+        let missing = Quad::new(
+            NamedNode::new_unchecked("http://missing/s"),
+            NamedNode::new_unchecked("http://missing/p"),
+            Literal::new_simple_literal("missing"),
+            NamedNode::new_unchecked("http://missing/g"),
+        );
+        let queries = [
+            quads[0].clone(),
+            quads[quads.len() / 2].clone(),
+            quads[quads.len() - 1].clone(),
+            missing,
+        ];
+        let mut dataset = Dataset::new();
+        let mut expected = HashSet::new();
+        let mut random = 42_u64;
+        for _ in 0..600 {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let query = &quads[((random >> 32) as usize) % quads.len()];
+            if random.trailing_zeros() >= 2 {
+                assert_eq!(dataset.remove(query), expected.remove(query));
+            } else {
+                assert_eq!(
+                    dataset.insert(query.clone()),
+                    expected.insert(query.clone())
+                );
+            }
+            check(&dataset, &expected, &queries);
+        }
+        dataset.extend(quads.iter().cloned());
+        expected.extend(quads.iter().cloned());
+        check(&dataset.clone(), &expected, &quads);
+        for quad in &quads {
+            assert!(dataset.remove(quad));
+            expected.remove(quad);
+            check(&dataset, &expected, &queries);
+        }
+        assert!(dataset.dictionary.by_hash.is_empty());
+        assert!(dataset.dictionary.entries.iter().all(Option::is_none));
+        assert!(dataset.indexes.iter().all(BTreeSet::is_empty));
+        dataset.extend(quads.iter().cloned());
+        check(&dataset, &quads.iter().cloned().collect(), &queries);
+        dataset.clear();
+        assert!(dataset.dictionary.entries.is_empty());
+        assert!(dataset.dictionary.free.is_empty());
+        assert!(dataset.dictionary.by_hash.is_empty());
+    }
+
+    #[test]
+    fn graph_views() {
+        let quads = data();
+        let mut dataset: Dataset = quads.iter().cloned().collect();
+        for graph in [
+            GraphName::DefaultGraph,
+            quads[1].graph_name.clone(),
+            quads[2].graph_name.clone(),
+        ] {
+            let view = dataset.graph(&graph);
+            let reference: Vec<_> = quads
+                .iter()
+                .filter(|q| q.graph_name == graph)
+                .map(|q| Triple::new(q.subject.clone(), q.predicate.clone(), q.object.clone()))
+                .collect();
+            assert_eq!(view.len(), reference.len());
+            assert_eq!(
+                view.iter().collect::<HashSet<_>>(),
+                reference.iter().cloned().collect()
+            );
+            for quad in &quads {
+                let triple = Triple::new(
+                    quad.subject.clone(),
+                    quad.predicate.clone(),
+                    quad.object.clone(),
+                );
+                assert_eq!(view.contains(&triple), reference.contains(&triple));
+                assert_eq!(
+                    view.objects_for_subject_predicate(&quad.subject, &quad.predicate)
+                        .collect::<HashSet<_>>(),
+                    reference
+                        .iter()
+                        .filter(|t| t.subject == quad.subject && t.predicate == quad.predicate)
+                        .map(|t| t.object.clone())
+                        .collect()
+                );
+                assert_eq!(
+                    view.predicates_for_subject_object(&quad.subject, &quad.object)
+                        .collect::<HashSet<_>>(),
+                    reference
+                        .iter()
+                        .filter(|t| t.subject == quad.subject && t.object == quad.object)
+                        .map(|t| t.predicate.clone())
+                        .collect()
+                );
+                assert_eq!(
+                    view.subjects_for_predicate_object(&quad.predicate, &quad.object)
+                        .collect::<HashSet<_>>(),
+                    reference
+                        .iter()
+                        .filter(|t| t.predicate == quad.predicate && t.object == quad.object)
+                        .map(|t| t.subject.clone())
+                        .collect()
+                );
+            }
+        }
+        let graph_name = NamedNode::new_unchecked("http://example.com/new");
+        let triple = Triple::new(
+            BlankNode::new_unchecked("new"),
+            graph_name.clone(),
+            graph_name.clone(),
+        );
+        let mut view = dataset.graph_mut(graph_name);
+        assert!(view.is_empty());
+        assert!(view.insert(triple.clone()));
+        assert!(!view.insert(triple.clone()));
+        assert_eq!(view.iter().collect::<Vec<_>>(), vec![triple.clone()]);
+        assert!(view.remove(&triple));
+        assert!(view.is_empty());
+    }
+
+    #[test]
+    fn term_storage_is_shared_within_each_component() {
+        let mut dataset = Dataset::new();
+        let subject = "http://example.com/shared";
+        for i in 0..10 {
+            dataset.insert(Quad::new(
+                NamedNode::new_unchecked(subject.to_owned()),
+                NamedNode::new_unchecked("http://example.com/p".to_owned()),
+                Literal::new_simple_literal("shared value".to_owned()),
+                NamedNode::new_unchecked(format!("http://example.com/graph/{i}")),
+            ));
+        }
+        let quads: Vec<_> = dataset.iter().collect();
+        for q in &quads {
+            assert_eq!(q.subject.to_string(), quads[0].subject.to_string());
+            let NamedOrBlankNode::NamedNode(s) = &q.subject else {
+                unreachable!()
+            };
+            let NamedOrBlankNode::NamedNode(first) = &quads[0].subject else {
+                unreachable!()
+            };
+            assert_eq!(s.as_str().as_ptr(), first.as_str().as_ptr());
+            assert_eq!(
+                q.predicate.as_str().as_ptr(),
+                quads[0].predicate.as_str().as_ptr()
+            );
+            let Term::Literal(o) = &q.object else {
+                unreachable!()
+            };
+            let Term::Literal(first) = &quads[0].object else {
+                unreachable!()
+            };
+            assert_eq!(o.value().as_ptr(), first.value().as_ptr());
+        }
+    }
+    #[cfg(feature = "rdfc-10")]
     #[test]
     fn test_canon() {
         let p = NamedNode::new_unchecked("http://example.com/#p");
@@ -2085,11 +1928,36 @@ mod tests {
         let e1 = BlankNode::new_unchecked("e1");
         let e2 = BlankNode::new_unchecked("e2");
         let e3 = BlankNode::new_unchecked("e3");
-        dataset.insert(QuadRef::new(&p, &q, &e0, GraphNameRef::DefaultGraph));
-        dataset.insert(QuadRef::new(&p, &q, &e1, GraphNameRef::DefaultGraph));
-        dataset.insert(QuadRef::new(&e0, &p, &e2, GraphNameRef::DefaultGraph));
-        dataset.insert(QuadRef::new(&e1, &p, &e3, GraphNameRef::DefaultGraph));
-        dataset.insert(QuadRef::new(&e2, &r, &e3, GraphNameRef::DefaultGraph));
+        dataset.insert(Quad::new(
+            p.clone(),
+            q.clone(),
+            e0.clone(),
+            GraphName::DefaultGraph,
+        ));
+        dataset.insert(Quad::new(
+            p.clone(),
+            q.clone(),
+            e1.clone(),
+            GraphName::DefaultGraph,
+        ));
+        dataset.insert(Quad::new(
+            e0.clone(),
+            p.clone(),
+            e2.clone(),
+            GraphName::DefaultGraph,
+        ));
+        dataset.insert(Quad::new(
+            e1.clone(),
+            p.clone(),
+            e3.clone(),
+            GraphName::DefaultGraph,
+        ));
+        dataset.insert(Quad::new(
+            e2.clone(),
+            r.clone(),
+            e3.clone(),
+            GraphName::DefaultGraph,
+        ));
         dataset.canonicalize(CanonicalizationAlgorithm::Rdfc10 {
             hash_algorithm: CanonicalizationHashAlgorithm::Sha256,
         });
@@ -2099,11 +1967,36 @@ mod tests {
         let c14n1 = BlankNode::new_unchecked("c14n1");
         let c14n2 = BlankNode::new_unchecked("c14n2");
         let c14n3 = BlankNode::new_unchecked("c14n3");
-        expected.insert(QuadRef::new(&p, &q, &c14n2, GraphNameRef::DefaultGraph));
-        expected.insert(QuadRef::new(&p, &q, &c14n3, GraphNameRef::DefaultGraph));
-        expected.insert(QuadRef::new(&c14n0, &r, &c14n1, GraphNameRef::DefaultGraph));
-        expected.insert(QuadRef::new(&c14n2, &p, &c14n1, GraphNameRef::DefaultGraph));
-        expected.insert(QuadRef::new(&c14n3, &p, &c14n0, GraphNameRef::DefaultGraph));
+        expected.insert(Quad::new(
+            p.clone(),
+            q.clone(),
+            c14n2.clone(),
+            GraphName::DefaultGraph,
+        ));
+        expected.insert(Quad::new(
+            p.clone(),
+            q.clone(),
+            c14n3.clone(),
+            GraphName::DefaultGraph,
+        ));
+        expected.insert(Quad::new(
+            c14n0.clone(),
+            r.clone(),
+            c14n1.clone(),
+            GraphName::DefaultGraph,
+        ));
+        expected.insert(Quad::new(
+            c14n2.clone(),
+            p.clone(),
+            c14n1.clone(),
+            GraphName::DefaultGraph,
+        ));
+        expected.insert(Quad::new(
+            c14n3.clone(),
+            p.clone(),
+            c14n0.clone(),
+            GraphName::DefaultGraph,
+        ));
         assert_eq!(dataset, expected);
     }
 }

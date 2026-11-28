@@ -696,6 +696,9 @@ const RDF_RESOURCE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#resource"
 const RDF_VERSION: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#version";
 const RDF_ANNOTATION: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#annotation";
 const RDF_ANNOTATION_NODE_ID: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#annotationNodeID";
+/// The value of oxrdf's `MAX_NUMBER_OF_NESTED_TRIPLES`: much deeper triple terms can overflow the stack when they are cloned, dropped or printed.
+#[cfg(feature = "rdf-12")]
+const MAX_NUMBER_OF_NESTED_TRIPLES: usize = 128;
 
 const RESERVED_RDF_ELEMENTS: [&str; 11] = [
     RDF_ABOUT,
@@ -904,12 +907,17 @@ impl<R> InternalRdfXmlParser<R> {
                         "<!ENTITY declarations should contain both an entity name and an entity value",
                     )
                 })?;
-                let input = input.trim_start().strip_prefix('\"').ok_or_else(|| {
-                    RdfXmlSyntaxError::msg("<!ENTITY values should be enclosed in double quotes")
-                })?;
-                let (entity_value, input) = input.split_once('"').ok_or_else(|| {
+                let input = input.trim_start();
+                let quote = input
+                    .chars()
+                    .next()
+                    .filter(|c| matches!(c, '"' | '\''))
+                    .ok_or_else(|| {
+                        RdfXmlSyntaxError::msg("<!ENTITY values should be enclosed in quotes")
+                    })?;
+                let (entity_value, input) = input[1..].split_once(quote).ok_or_else(|| {
                     RdfXmlSyntaxError::msg(
-                        "<!ENTITY declarations values should be enclosed in double quotes",
+                        "<!ENTITY declarations values should be enclosed in quotes",
                     )
                 })?;
                 input.trim_start().strip_prefix('>').ok_or_else(|| {
@@ -1081,7 +1089,23 @@ impl<R> InternalRdfXmlParser<R> {
                         "Literal" => RdfXmlParseType::Literal,
                         "Resource" => RdfXmlParseType::Resource,
                         #[cfg(feature = "rdf-12")]
-                        "Triple" => RdfXmlParseType::Triple,
+                        "Triple" => {
+                            if self
+                                .state
+                                .iter()
+                                .filter(|s| {
+                                    matches!(s, RdfXmlState::ParseTypeTriplePropertyElt { .. })
+                                })
+                                .count()
+                                >= MAX_NUMBER_OF_NESTED_TRIPLES
+                            {
+                                return Err(RdfXmlSyntaxError::msg(
+                                    "Too many nested triple terms. The parser fails here to avoid a stack overflow.",
+                                )
+                                .into());
+                            }
+                            RdfXmlParseType::Triple
+                        }
                         _ => RdfXmlParseType::Other,
                     };
                 } else if cfg!(feature = "rdf-12") && *attribute_url == *RDF_VERSION {
@@ -1669,7 +1693,7 @@ impl<R> InternalRdfXmlParser<R> {
                         .into(),
                     None => self
                         .new_literal(
-                            OxString::new(""),
+                            OxString::default(),
                             language,
                             #[cfg(feature = "rdf-12")]
                             base_direction,
@@ -1863,7 +1887,7 @@ impl<R> InternalRdfXmlParser<R> {
                 Triple::new(
                     statement_id.clone(),
                     rdf::PREDICATE,
-                    triple.predicate.as_ref(),
+                    triple.predicate.clone(),
                 ),
             );
             self.emit_triple(
@@ -2191,5 +2215,40 @@ impl RdfVersion {
                 "The rdf:version value '{value}' is not supported, allowed values are '1.1' and '1.2'"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "rdf-12")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_triple_term_limit() {
+        let parse = |depth: usize, annotated: bool| {
+            let data = format!(
+                r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://e/" rdf:version="1.2"><rdf:Description rdf:about="http://e/s">{}<ex:p rdf:resource="http://e/o"/>{}</rdf:Description></rdf:RDF>"#,
+                r#"<ex:p rdf:parseType="Triple"><rdf:Description rdf:about="http://e/s">"#
+                    .repeat(depth),
+                "</rdf:Description></ex:p>".repeat(depth)
+            );
+            // the annotation reifies the outermost triple, one level deeper than its object
+            let data = if annotated {
+                data.replacen(
+                    r#"rdf:parseType="Triple""#,
+                    r#"rdf:parseType="Triple" rdf:annotation="http://e/r""#,
+                    1,
+                )
+            } else {
+                data
+            };
+            RdfXmlParser::new()
+                .for_slice(&data)
+                .collect::<Result<Vec<_>, _>>()
+        };
+        parse(128, false).unwrap();
+        parse(129, false).unwrap_err();
+        parse(128, true).unwrap();
+        parse(129, true).unwrap_err();
     }
 }
