@@ -1,7 +1,7 @@
 use crate::evaluator::TestEvaluator;
 use crate::files::*;
 use crate::manifest::*;
-use crate::report::{dataset_diff, format_diff};
+use crate::report::{format_diff, rdf_diff};
 use crate::vocab::*;
 use anyhow::{Context, Result, bail, ensure};
 use oxigraph::io::RdfParser;
@@ -257,7 +257,7 @@ fn evaluate_update_evaluation_test(test: &Test) -> Result<()> {
     ensure!(
         store_dataset == result_store_dataset,
         "Not isomorphic result dataset.\nDiff:\n{}\nParsed update:\n{}\n",
-        dataset_diff(&result_store_dataset, &store_dataset),
+        rdf_diff(result_store_dataset, store_dataset, "quads"),
         update
     );
     Ok(())
@@ -275,7 +275,7 @@ fn load_sparql_query_result(url: &str) -> Result<StaticQueryResults> {
             false,
         )
     } else {
-        StaticQueryResults::from_graph(&load_graph(url, guess_rdf_format(url)?, false)?)
+        StaticQueryResults::from_graph(load_graph(url, guess_rdf_format(url)?, false)?)
     }
 }
 
@@ -498,10 +498,10 @@ enum StaticQueryResults {
 
 impl StaticQueryResults {
     fn from_query_results(results: QueryResults<'_>, with_order: bool) -> Result<Self> {
-        Self::from_graph(&to_graph(results, with_order)?)
+        Self::from_graph(to_graph(results, with_order)?)
     }
 
-    fn from_graph(graph: &Graph) -> Result<Self> {
+    fn from_graph(graph: Graph) -> Result<Self> {
         // Hack to normalize literals
         let store = Store::new()?;
         for t in graph {
@@ -646,17 +646,7 @@ fn results_diff(expected: StaticQueryResults, actual: StaticQueryResults) -> Str
             StaticQueryResults::Boolean(actual) => {
                 format!("Expecting a graph but found the boolean {actual}")
             }
-            StaticQueryResults::Graph(actual) => {
-                let expected = expected
-                    .into_iter()
-                    .map(|t| t.in_graph(GraphName::DefaultGraph))
-                    .collect();
-                let actual = actual
-                    .into_iter()
-                    .map(|t| t.in_graph(GraphName::DefaultGraph))
-                    .collect();
-                dataset_diff(&expected, &actual)
-            }
+            StaticQueryResults::Graph(actual) => rdf_diff(*expected, *actual, "triples"),
         },
         StaticQueryResults::Boolean(expected) => match actual {
             StaticQueryResults::Solutions { .. } => {

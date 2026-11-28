@@ -25,8 +25,8 @@
 //!
 //! See also [`Dataset`] if you want to get support of multiple RDF graphs at the same time.
 
-use crate::dataset::*;
 pub use crate::dataset::{CanonicalizationAlgorithm, CanonicalizationHashAlgorithm};
+use crate::dataset::{GraphView, GraphViewIter, GraphViewMut};
 use crate::*;
 use std::fmt;
 
@@ -218,6 +218,18 @@ impl PartialEq for Graph {
 
 impl Eq for Graph {}
 
+impl IntoIterator for Graph {
+    type Item = Triple;
+    type IntoIter = IntoIter;
+
+    #[inline]
+    fn into_iter(self) -> IntoIter {
+        IntoIter {
+            inner: self.dataset.into_iter(),
+        }
+    }
+}
+
 impl<'a> IntoIterator for &'a Graph {
     type Item = Triple;
     type IntoIter = Iter<'a>;
@@ -265,4 +277,35 @@ impl Iterator for Iter<'_> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.inner.size_hint()
     }
+
+    #[inline]
+    fn count(self) -> usize {
+        self.inner.count()
+    }
 }
+
+/// Iterator returned when a [`Graph`] is consumed.
+pub struct IntoIter {
+    inner: dataset::IntoIter,
+}
+
+impl Iterator for IntoIter {
+    type Item = Triple;
+
+    #[inline]
+    fn next(&mut self) -> Option<Triple> {
+        self.inner.next().map(Triple::from)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+
+    #[inline]
+    fn count(self) -> usize {
+        self.inner.count()
+    }
+}
+
+impl ExactSizeIterator for IntoIter {}
