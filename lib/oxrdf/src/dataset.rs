@@ -77,12 +77,15 @@ impl TermId {
 /// dataset.insert(quad.clone());
 ///
 /// // simple filter
-/// let results: Vec<_> = dataset.quads_for_subject(&ex.clone().into()).collect();
-/// assert_eq!(vec![quad], results);
+/// let quads: Vec<_> = dataset.quads_for_subject(&ex.clone().into()).collect();
+/// assert_eq!(vec![quad], quads);
 ///
 /// // direct access to a dataset graph
 /// let results: Vec<_> = dataset.graph(&ex.clone().into()).iter().collect();
 /// assert_eq!(vec![Triple::new(ex.clone(), ex.clone(), ex)], results);
+///
+/// // consume the dataset
+/// assert_eq!(quads, dataset.into_iter().collect::<Vec<_>>());
 /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
 /// ```
 #[derive(Clone, Debug, Default)]
@@ -157,7 +160,7 @@ impl Dataset {
     #[inline]
     pub fn iter(&self) -> Iter<'_> {
         Iter {
-            dataset: self,
+            dictionary: &self.dictionary,
             inner: self.indexes[3].iter(),
         }
     }
@@ -196,7 +199,7 @@ impl Dataset {
         graph_name: Option<&GraphName>,
     ) -> impl Iterator<Item = Quad> + use<'a> {
         self.matching_ids(self.encode_pattern(subject, predicate, object, graph_name))
-            .map(|ids| self.decode(ids))
+            .map(|ids| self.dictionary.decode(ids))
     }
 
     fn matching_ids(&self, ids: Option<[Option<TermId>; 4]>) -> Matches<'_> {
@@ -325,46 +328,12 @@ impl Dataset {
         }
     }
 
-    fn subject(&self, id: TermId) -> NamedOrBlankNode {
-        match self.dictionary.term(id) {
-            Term::NamedNode(n) => NamedOrBlankNode::NamedNode(n.clone()),
-            Term::BlankNode(n) => NamedOrBlankNode::BlankNode(n.clone()),
-            Term::Literal(_) => unreachable!("quad subjects are named or blank nodes"),
-            #[cfg(feature = "rdf-12")]
-            Term::Triple(_) => unreachable!("quad subjects are named or blank nodes"),
-        }
-    }
-
-    fn predicate(&self, id: TermId) -> NamedNode {
-        let Term::NamedNode(n) = self.dictionary.term(id) else {
-            unreachable!("quad predicates are named nodes")
-        };
-        n.clone()
-    }
-
     #[inline]
     fn graph_id(&self, graph: &GraphName) -> Option<TermId> {
         match graph {
             GraphName::DefaultGraph => Some(TermId::MIN),
             GraphName::NamedNode(n) => self.dictionary.find_named_node(n),
             GraphName::BlankNode(n) => self.dictionary.find_blank_node(n),
-        }
-    }
-
-    fn decode(&self, ids: [TermId; 4]) -> Quad {
-        let graph_name = if ids[3] == TermId::MIN {
-            GraphName::DefaultGraph
-        } else {
-            self.subject(ids[3]).into()
-        };
-        self.decode_triple(ids).in_graph(graph_name)
-    }
-
-    fn decode_triple(&self, ids: [TermId; 4]) -> Triple {
-        Triple {
-            subject: self.subject(ids[0]),
-            predicate: self.predicate(ids[1]),
-            object: self.dictionary.term(ids[2]).clone(),
         }
     }
 
@@ -444,6 +413,40 @@ struct Dictionary {
 impl Dictionary {
     fn term(&self, id: TermId) -> &Term {
         &self.entries[(id.0 - 1) as usize].as_ref().unwrap().term
+    }
+
+    fn subject(&self, id: TermId) -> NamedOrBlankNode {
+        match self.term(id) {
+            Term::NamedNode(n) => NamedOrBlankNode::NamedNode(n.clone()),
+            Term::BlankNode(n) => NamedOrBlankNode::BlankNode(n.clone()),
+            Term::Literal(_) => unreachable!("quad subjects are named or blank nodes"),
+            #[cfg(feature = "rdf-12")]
+            Term::Triple(_) => unreachable!("quad subjects are named or blank nodes"),
+        }
+    }
+
+    fn predicate(&self, id: TermId) -> NamedNode {
+        let Term::NamedNode(n) = self.term(id) else {
+            unreachable!("quad predicates are named nodes")
+        };
+        n.clone()
+    }
+
+    fn decode(&self, ids: [TermId; 4]) -> Quad {
+        let graph_name = if ids[3] == TermId::MIN {
+            GraphName::DefaultGraph
+        } else {
+            self.subject(ids[3]).into()
+        };
+        self.decode_triple(ids).in_graph(graph_name)
+    }
+
+    fn decode_triple(&self, ids: [TermId; 4]) -> Triple {
+        Triple {
+            subject: self.subject(ids[0]),
+            predicate: self.predicate(ids[1]),
+            object: self.term(ids[2]).clone(),
+        }
     }
 
     fn hash(&self, term: &Term) -> u64 {
@@ -1118,12 +1121,26 @@ impl PartialEq for Dataset {
 }
 impl Eq for Dataset {}
 
+impl IntoIterator for Dataset {
+    type Item = Quad;
+    type IntoIter = IntoIter;
+
+    #[inline]
+    fn into_iter(self) -> IntoIter {
+        let [_, _, _, spog, _, _] = self.indexes;
+        IntoIter {
+            dictionary: self.dictionary,
+            inner: spog.into_iter(),
+        }
+    }
+}
+
 impl<'a> IntoIterator for &'a Dataset {
     type Item = Quad;
     type IntoIter = Iter<'a>;
 
     #[inline]
-    fn into_iter(self) -> Self::IntoIter {
+    fn into_iter(self) -> Iter<'a> {
         self.iter()
     }
 }
@@ -1218,7 +1235,7 @@ impl<'a> GraphView<'a> {
     ) -> impl Iterator<Item = NamedNode> + use<'a> {
         let dataset = self.dataset;
         self.matching(Some(subject), None, Some(object))
-            .map(move |ids| dataset.predicate(ids[1]))
+            .map(move |ids| dataset.dictionary.predicate(ids[1]))
     }
 
     pub fn triples_for_predicate(
@@ -1235,7 +1252,7 @@ impl<'a> GraphView<'a> {
     ) -> impl Iterator<Item = NamedOrBlankNode> + use<'a> {
         let dataset = self.dataset;
         self.matching(None, Some(predicate), Some(object))
-            .map(move |ids| dataset.subject(ids[0]))
+            .map(move |ids| dataset.dictionary.subject(ids[0]))
     }
 
     pub fn subject_for_predicate_object(
@@ -1524,36 +1541,69 @@ impl Iterator for Matches<'_> {
     }
 
     #[inline]
-    fn count(self) -> usize {
-        self.inner.count()
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
     }
 
     #[inline]
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.inner.size_hint()
+    fn count(self) -> usize {
+        self.inner.count()
     }
 }
 
 /// Iterator returned by [`Dataset::iter`].
 pub struct Iter<'a> {
-    dataset: &'a Dataset,
+    dictionary: &'a Dictionary,
     inner: btree_set::Iter<'a, [TermId; 4]>,
 }
+
 impl Iterator for Iter<'_> {
     type Item = Quad;
 
     #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|ids| self.dataset.decode(*ids))
+    fn next(&mut self) -> Option<Quad> {
+        self.inner.next().map(|ids| self.dictionary.decode(*ids))
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.inner.size_hint()
     }
+
+    #[inline]
+    fn count(self) -> usize {
+        self.inner.count()
+    }
 }
 
 impl ExactSizeIterator for Iter<'_> {}
+
+/// Iterator returned when a [`Dataset`] is consumed.
+pub struct IntoIter {
+    dictionary: Dictionary,
+    inner: btree_set::IntoIter<[TermId; 4]>,
+}
+
+impl Iterator for IntoIter {
+    type Item = Quad;
+
+    #[inline]
+    fn next(&mut self) -> Option<Quad> {
+        self.inner.next().map(|ids| self.dictionary.decode(ids))
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+
+    #[inline]
+    fn count(self) -> usize {
+        self.inner.count()
+    }
+}
+
+impl ExactSizeIterator for IntoIter {}
 
 /// Iterator returned by [`GraphView::iter`].
 pub struct GraphViewIter<'a> {
@@ -1565,18 +1615,20 @@ impl Iterator for GraphViewIter<'_> {
     type Item = Triple;
 
     #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|ids| self.dataset.decode_triple(ids))
-    }
-
-    #[inline]
-    fn count(self) -> usize {
-        self.inner.count()
+    fn next(&mut self) -> Option<Triple> {
+        self.inner
+            .next()
+            .map(|ids| self.dataset.dictionary.decode_triple(ids))
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.inner.size_hint()
+    }
+
+    #[inline]
+    fn count(self) -> usize {
+        self.inner.count()
     }
 }
 

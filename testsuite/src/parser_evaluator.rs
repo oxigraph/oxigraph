@@ -1,7 +1,7 @@
 use crate::evaluator::TestEvaluator;
 use crate::files::{guess_rdf_format, load_dataset, load_n3, read_file, read_file_to_string};
 use crate::manifest::Test;
-use crate::report::{dataset_diff, format_diff};
+use crate::report::{format_diff, rdf_diff};
 use crate::vocab::jld;
 use anyhow::{Context, Result, bail, ensure};
 use json_event_parser::{JsonEvent, SliceJsonParser};
@@ -172,7 +172,7 @@ fn evaluate_eval_test(
     ensure!(
         expected_dataset == actual_dataset,
         "The two files are not isomorphic. Diff:\n{}",
-        dataset_diff(&expected_dataset, &actual_dataset)
+        rdf_diff(expected_dataset, actual_dataset, "quads")
     );
     Ok(())
 }
@@ -211,7 +211,7 @@ fn evaluate_jsonld_to_rdf_test(test: &Test) -> Result<()> {
         ensure!(
             expected_dataset == actual_dataset,
             "The two files are not isomorphic. Diff:\n{}",
-            dataset_diff(&expected_dataset, &actual_dataset)
+            rdf_diff(expected_dataset, actual_dataset, "quads")
         );
         Ok(())
     } else if test.kinds.contains(&jld::NEGATIVE_EVALUATION_TEST) {
@@ -279,7 +279,7 @@ fn evaluate_n3_eval_test(test: &Test, ignore_errors: bool) -> Result<()> {
     ensure!(
         expected_dataset == actual_dataset,
         "The two files are not isomorphic. Diff:\n{}",
-        dataset_diff(&expected_dataset, &actual_dataset)
+        rdf_diff(expected_dataset, actual_dataset, "quads")
     );
     Ok(())
 }

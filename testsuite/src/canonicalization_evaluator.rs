@@ -33,7 +33,7 @@ fn evaluate_canonicalization_eval_test(test: &Test) -> Result<()> {
     dataset.canonicalize(CanonicalizationAlgorithm::Rdfc10 {
         hash_algorithm: hash_algorithm(test)?,
     });
-    let actual = canonical_nquads(&dataset);
+    let actual = canonical_nquads(dataset);
 
     let results = test.result.as_ref().context("No tests result found")?;
     let expected = read_file_to_string(results)
@@ -48,11 +48,11 @@ fn evaluate_canonicalization_eval_test(test: &Test) -> Result<()> {
     Ok(())
 }
 
-fn canonical_nquads(dataset: &Dataset) -> String {
-    let mut nquads = Vec::new();
-    for q in dataset {
-        nquads.push(format!("{q} .\n"));
-    }
+fn canonical_nquads(dataset: Dataset) -> String {
+    let mut nquads = dataset
+        .into_iter()
+        .map(|q| format!("{q} .\n"))
+        .collect::<Vec<_>>();
     nquads.sort();
     nquads.join("")
 }
