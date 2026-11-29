@@ -186,6 +186,19 @@ where
             })
         }
         Expression::FunctionCall(function, parameters) => {
+            if let Some(function) = context.custom_functions().get(function).cloned() {
+                let args = parameters
+                    .iter()
+                    .map(|e| build_expression_evaluator(e, context))
+                    .collect::<Result<Vec<_>, _>>()?;
+                return Ok(Rc::new(move |tuple| {
+                    let mut values = Vec::with_capacity(args.len());
+                    for evaluator in &args {
+                        values.push(try_or_ok!(evaluator(tuple)?).into());
+                    }
+                    Ok(function(&values).map(Into::into))
+                }));
+            }
             if *function == sparql::LOGICAL_NOT {
                 let [e] = extract_parameters(function, parameters)?;
                 let e = build_expression_evaluator(e, context)?;
@@ -627,19 +640,6 @@ where
                         }
                         _ => return Ok(None),
                     }))
-                }));
-            }
-            if let Some(function) = context.custom_functions().get(function).cloned() {
-                let args = parameters
-                    .iter()
-                    .map(|e| build_expression_evaluator(e, context))
-                    .collect::<Result<Vec<_>, _>>()?;
-                return Ok(Rc::new(move |tuple| {
-                    let mut values = Vec::with_capacity(args.len());
-                    for evaluator in &args {
-                        values.push(try_or_ok!(evaluator(tuple)?).into());
-                    }
-                    Ok(function(&values).map(Into::into))
                 }));
             }
             if *function == sparql::STR {
