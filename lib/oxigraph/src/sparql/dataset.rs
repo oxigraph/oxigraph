@@ -1,4 +1,4 @@
-use crate::model::Term;
+use crate::model::{GraphName, NamedNode, Term};
 use crate::storage::numeric_encoder::{
     Decoder, EncodedQuad, EncodedTerm, EncodedTriple, StrHash, StrHashHasher, StrLookup,
     insert_term,
@@ -6,9 +6,10 @@ use crate::storage::numeric_encoder::{
 use crate::storage::{CorruptionError, StorageError, StorageReader};
 use oxsdatatypes::Boolean;
 use oxstr::OxString;
+use rustc_hash::FxHashMap;
 #[cfg(feature = "rdf-12")]
 use spareval::ExpressionTriple;
-use spareval::{ExpressionTerm, InternalQuad, InternalTriple, QueryableDataset};
+use spareval::{ExpressionTerm, InternalQuad, InternalTriple, Precision, QueryableDataset};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -16,9 +17,27 @@ use std::hash::BuildHasherDefault;
 #[cfg(feature = "rdf-12")]
 use std::sync::Arc;
 
+// The memory store has no distinct counts, so patterns with a bound variable can fall
+// back to fixed estimates (e.g., 1,000 for `?s <p> ?bound`). A larger index list
+// can appear more selective than a bound lookup and cause an expensive join order.
+// Only use small lists as evidence that a pattern is selective.
+const MAX_STATISTICS_COUNT: u64 = 64;
+
 pub struct DatasetView<'a> {
     reader: StorageReader<'a>,
     extra: RefCell<HashMap<StrHash, OxString, BuildHasherDefault<StrHashHasher>>>,
+    statistics: RefCell<FxHashMap<Statistic, Precision<u64>>>,
+}
+
+#[derive(Eq, PartialEq, Hash)]
+enum Statistic {
+    QuadCount(
+        Option<Term>,
+        Option<NamedNode>,
+        Option<Term>,
+        Option<GraphName>,
+    ),
+    NamedGraphCount,
 }
 
 impl<'a> DatasetView<'a> {
@@ -26,6 +45,7 @@ impl<'a> DatasetView<'a> {
         Self {
             reader,
             extra: RefCell::new(HashMap::default()),
+            statistics: RefCell::default(),
         }
     }
 
@@ -34,6 +54,37 @@ impl<'a> DatasetView<'a> {
             if !matches!(self.reader.contains_str(key), Ok(true)) {
                 e.insert(value);
             }
+        }
+    }
+
+    fn statistic(&self, statistic: impl FnOnce() -> Statistic) -> Precision<u64> {
+        if !self.reader.has_statistics() {
+            return Precision::Absent;
+        }
+        let statistic = statistic();
+        if let Some(value) = self.statistics.borrow().get(&statistic) {
+            return *value;
+        }
+        let value = self.compute_statistic(&statistic);
+        self.statistics.borrow_mut().insert(statistic, value);
+        value
+    }
+
+    fn compute_statistic(&self, statistic: &Statistic) -> Precision<u64> {
+        if let Statistic::QuadCount(subject, predicate, object, graph_name) = statistic {
+            self.reader
+                .quad_count_upper_bound(
+                    subject.as_ref(),
+                    predicate.as_ref(),
+                    object.as_ref(),
+                    graph_name.as_ref(),
+                )
+                .filter(|count| *count <= MAX_STATISTICS_COUNT)
+                .map_or(Precision::Absent, Precision::Inexact)
+        } else {
+            self.reader
+                .named_graph_count_upper_bound()
+                .map_or(Precision::Absent, Precision::Inexact)
         }
     }
 }
@@ -79,6 +130,27 @@ impl<'a> QueryableDataset<'a> for DatasetView<'a> {
 
     fn contains_internal_graph_name(&self, graph_name: &EncodedTerm) -> Result<bool, StorageError> {
         self.reader.contains_named_graph(graph_name)
+    }
+
+    fn quad_count(
+        &self,
+        subject: Option<&Term>,
+        predicate: Option<&NamedNode>,
+        object: Option<&Term>,
+        graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        self.statistic(|| {
+            Statistic::QuadCount(
+                subject.cloned(),
+                predicate.cloned(),
+                object.cloned(),
+                graph_name.cloned(),
+            )
+        })
+    }
+
+    fn named_graph_count(&self) -> Precision<u64> {
+        self.statistic(|| Statistic::NamedGraphCount)
     }
 
     fn internalize_term(&self, term: Term) -> Result<EncodedTerm, StorageError> {

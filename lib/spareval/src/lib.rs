@@ -10,6 +10,7 @@ mod eval;
 mod expression;
 mod model;
 mod service;
+mod statistics;
 mod update;
 
 #[cfg(feature = "sparql-12")]
@@ -24,6 +25,7 @@ use crate::expression::{
 pub use crate::model::{QueryResults, QuerySolution, QuerySolutionIter, QueryTripleIter};
 use crate::service::ServiceHandlerRegistry;
 pub use crate::service::{DefaultServiceHandler, ServiceHandler};
+use crate::statistics::QueryDatasetStatistics;
 pub use crate::update::{DeleteInsertIter, DeleteInsertQuad};
 use json_event_parser::{JsonEvent, WriterJsonSerializer};
 use oxiri::Iri;
@@ -36,6 +38,7 @@ use spargebra::update::DeleteInsertOperation;
 #[cfg(feature = "geosparql")]
 use spargeo::GEOSPARQL_EXTENSION_FUNCTIONS;
 use sparopt::Optimizer;
+pub use sparopt::Precision;
 use sparopt::algebra::QueryExpression;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -649,7 +652,10 @@ impl PreparedQuery<'_> {
             Query::Select(query) => {
                 let mut pattern = QueryExpression::from(&query.expression);
                 if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression(pattern);
+                    pattern = Optimizer::optimize_query_expression_with(
+                        pattern,
+                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
+                    );
                 }
                 let planning_duration = start_planning.elapsed();
                 let (results, explanation) = match self.evaluator.simple_evaluator(
@@ -670,7 +676,10 @@ impl PreparedQuery<'_> {
             Query::Ask(query) => {
                 let mut pattern = QueryExpression::from(&query.expression);
                 if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression(pattern);
+                    pattern = Optimizer::optimize_query_expression_with(
+                        pattern,
+                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
+                    );
                 }
                 let planning_duration = start_planning.elapsed();
                 let (results, explanation) = match self.evaluator.simple_evaluator(
@@ -691,7 +700,10 @@ impl PreparedQuery<'_> {
             Query::Construct(query) => {
                 let mut pattern = QueryExpression::from(&query.expression);
                 if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression(pattern);
+                    pattern = Optimizer::optimize_query_expression_with(
+                        pattern,
+                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
+                    );
                 }
                 let planning_duration = start_planning.elapsed();
                 let (results, explanation) = match self.evaluator.simple_evaluator(
@@ -714,7 +726,10 @@ impl PreparedQuery<'_> {
             Query::Describe(query) => {
                 let mut pattern = QueryExpression::from(&query.pattern);
                 if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression(pattern);
+                    pattern = Optimizer::optimize_query_expression_with(
+                        pattern,
+                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
+                    );
                 }
                 let planning_duration = start_planning.elapsed();
                 let (results, explanation) = match self.evaluator.simple_evaluator(
@@ -817,7 +832,10 @@ impl<'a> PreparedDeleteInsertUpdate<'a> {
     ) -> Result<DeleteInsertIter<'b, 'a>, QueryEvaluationError> {
         let mut pattern = QueryExpression::from(&*self.operation.pattern);
         if !self.evaluator.without_optimizations {
-            pattern = Optimizer::optimize_query_expression(pattern);
+            pattern = Optimizer::optimize_query_expression_with(
+                pattern,
+                &QueryDatasetStatistics::new(&dataset, &self.dataset),
+            );
         }
         let (solutions, _) = self
             .evaluator

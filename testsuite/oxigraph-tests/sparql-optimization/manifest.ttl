@@ -48,6 +48,8 @@
     :statistics_type_instances
     :statistics_named_graph
     :statistics_service
+    :statistics_bound_graph
+    :statistics_bound_predicate
     ) .
 
 
@@ -245,3 +247,13 @@
     mf:name "Join reordering does not use the statistics of the queried dataset inside SERVICE" ;
     mf:action [ qt:query <statistics_service_input.rq> ; qt:data <statistics_service.ttl> ] ;
     mf:result <statistics_service_output.rq> .
+
+:statistics_bound_graph rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join reordering divides the triple count of the named graphs by their number when the graph is bound" ;
+    mf:action [ qt:query <statistics_bound_graph_input.rq> ; qt:data <statistics_bound_graph.trig> ] ;
+    mf:result <statistics_bound_graph_output.rq> .
+
+:statistics_bound_predicate rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join reordering divides the triple count by the number of distinct predicates when the predicate is bound" ;
+    mf:action [ qt:query <statistics_bound_predicate_input.rq> ; qt:data <statistics_bound_predicate.ttl> ] ;
+    mf:result <statistics_bound_predicate_output.rq> .

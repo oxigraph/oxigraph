@@ -10,12 +10,15 @@ use oxigraph::sparql::{
 use oxigraph::store::Store;
 use oxigraph_fuzz::count_triple_blank_nodes;
 use oxiri::Iri;
-use oxrdf::GraphName;
+use oxrdf::{GraphName, Term};
 use oxstr::OxString;
-use spareval::QueryEvaluator;
+use spareval::{InternalQuad, Precision, QueryEvaluator, QueryableDataset};
 use spargebra::SparqlParser;
 use spargebra::algebra::{QueryDatasetSpecification, QueryExpression};
 use spargebra::query::SelectQuery;
+use std::collections::HashSet;
+use std::convert::Infallible;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::OnceLock;
 
 fuzz_target!(|data: sparql_smith::Query| {
@@ -38,41 +41,59 @@ fuzz_target!(|data: sparql_smith::Query| {
 
     let query_str = data.to_string();
     if let Ok(query) = SparqlParser::new().parse_query(&query_str) {
-        let with_opt = SparqlEvaluator::new()
-            .with_default_service_handler(StoreServiceHandler {
-                store: store.clone(),
-            })
-            .for_query(query.clone())
-            .on_store(store)
-            .execute();
+        let is_reduced = query_str.contains(" REDUCED ");
         let without_opt = QueryEvaluator::new()
             .without_optimizations()
             .with_default_service_handler(DatasetServiceHandler {
                 dataset: dataset.clone(),
             })
             .prepare(&query)
-            .execute(dataset);
-        match (with_opt, without_opt) {
-            (Ok(with_opt), Ok(without_opt)) => {
-                assert_eq!(
-                    query_results_key(with_opt, query_str.contains(" REDUCED ")),
-                    query_results_key(without_opt, query_str.contains(" REDUCED "))
-                )
+            .execute(dataset)
+            .map(|results| query_results_key(results, is_reduced));
+        let with_opt = SparqlEvaluator::new()
+            .with_default_service_handler(StoreServiceHandler {
+                store: store.clone(),
+            })
+            .for_query(query.clone())
+            .on_store(store)
+            .execute()
+            .map(|results| query_results_key(results, is_reduced));
+        compare_results(with_opt, &without_opt);
+        let mut seed = DefaultHasher::new();
+        query_str.hash(&mut seed);
+        let with_statistics = QueryEvaluator::new()
+            .with_default_service_handler(DatasetServiceHandler {
+                dataset: dataset.clone(),
+            })
+            .prepare(&query)
+            .execute(DatasetWithStatistics {
+                dataset,
+                seed: seed.finish(),
+            })
+            .map(|results| query_results_key(results, is_reduced));
+        compare_results(with_statistics, &without_opt);
+    }
+});
+
+fn compare_results(
+    with_opt: Result<String, QueryEvaluationError>,
+    without_opt: &Result<String, QueryEvaluationError>,
+) {
+    match (with_opt, without_opt) {
+        (Ok(with_opt), Ok(without_opt)) => assert_eq!(&with_opt, without_opt),
+        (Err(_), Err(_)) => (),
+        (Ok(r), Err(e)) => {
+            if r != "false" {
+                panic!("with optimizations passed whereas without optimizations failed: {e}")
             }
-            (Err(_), Err(_)) => (),
-            (Ok(r), Err(e)) => {
-                if !matches!(r, QueryResults::Boolean(false)) {
-                    panic!("with optimizations passed whereas without optimizations failed: {e}")
-                }
-            }
-            (Err(e), Ok(r)) => {
-                if !matches!(r, QueryResults::Boolean(false)) {
-                    panic!("without optimizations passed whereas with optimizations failed: {e}")
-                }
+        }
+        (Err(e), Ok(r)) => {
+            if r != "false" {
+                panic!("without optimizations passed whereas with optimizations failed: {e}")
             }
         }
     }
-});
+}
 
 fn query_results_key(results: QueryResults, is_reduced: bool) -> String {
     match results {
@@ -174,7 +195,7 @@ impl DefaultServiceHandler for DatasetServiceHandler {
     ) -> Result<QuerySolutionIter<'static>, QueryEvaluationError> {
         if self
             .dataset
-            .quads_for_graph_name(service_name)
+            .quads_for_graph_name(&service_name.clone().into())
             .next()
             .is_none()
         {
@@ -221,5 +242,134 @@ impl DefaultServiceHandler for DatasetServiceHandler {
             iter.variables().into(),
             iter.collect::<Vec<_>>(),
         ))
+    }
+}
+
+struct DatasetWithStatistics<'a> {
+    dataset: &'a Dataset,
+    seed: u64,
+}
+
+impl DatasetWithStatistics<'_> {
+    fn quads(
+        &self,
+        subject: Option<&Term>,
+        predicate: Option<&NamedNode>,
+        object: Option<&Term>,
+        graph_name: Option<&GraphName>,
+    ) -> Vec<InternalQuad<Term>> {
+        let predicate = predicate.map(|predicate| Term::from(predicate.clone()));
+        let graph_name = graph_name.map(|graph_name| match graph_name {
+            GraphName::NamedNode(graph_name) => Some(Term::from(graph_name.clone())),
+            GraphName::BlankNode(graph_name) => Some(Term::from(graph_name.clone())),
+            GraphName::DefaultGraph => None,
+        });
+        self.dataset
+            .internal_quads_for_pattern(
+                subject,
+                predicate.as_ref(),
+                object,
+                graph_name.as_ref().map(Option::as_ref),
+            )
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn statistic(&self, key: impl Hash, value: impl FnOnce() -> usize) -> Precision<u64> {
+        if self.seed % 4 == 0 {
+            return Precision::Absent;
+        }
+        let value = u64::try_from(value()).unwrap();
+        let mut hasher = DefaultHasher::new();
+        (self.seed, key).hash(&mut hasher);
+        if hasher.finish() % 2 == 0 {
+            Precision::Exact(value)
+        } else {
+            Precision::Inexact(value)
+        }
+    }
+}
+
+impl<'a> QueryableDataset<'a> for DatasetWithStatistics<'a> {
+    type InternalTerm = Term;
+    type Error = Infallible;
+
+    fn internal_quads_for_pattern(
+        &self,
+        subject: Option<&Term>,
+        predicate: Option<&Term>,
+        object: Option<&Term>,
+        graph_name: Option<Option<&Term>>,
+    ) -> impl Iterator<Item = Result<InternalQuad<Term>, Infallible>> + use<'a> {
+        self.dataset
+            .internal_quads_for_pattern(subject, predicate, object, graph_name)
+    }
+
+    fn internalize_term(&self, term: Term) -> Result<Term, Infallible> {
+        Ok(term)
+    }
+
+    fn externalize_term(&self, term: Term) -> Result<Term, Infallible> {
+        Ok(term)
+    }
+
+    fn quad_count(
+        &self,
+        subject: Option<&Term>,
+        predicate: Option<&NamedNode>,
+        object: Option<&Term>,
+        graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        self.statistic((0, subject, predicate, object, graph_name), || {
+            self.quads(subject, predicate, object, graph_name).len()
+        })
+    }
+
+    fn distinct_subject_count(
+        &self,
+        predicate: Option<&NamedNode>,
+        graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        self.statistic((1, predicate, graph_name), || {
+            self.quads(None, predicate, None, graph_name)
+                .into_iter()
+                .map(|quad| quad.subject)
+                .collect::<HashSet<_>>()
+                .len()
+        })
+    }
+
+    fn distinct_object_count(
+        &self,
+        predicate: Option<&NamedNode>,
+        graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        self.statistic((2, predicate, graph_name), || {
+            self.quads(None, predicate, None, graph_name)
+                .into_iter()
+                .map(|quad| quad.object)
+                .collect::<HashSet<_>>()
+                .len()
+        })
+    }
+
+    fn distinct_predicate_count(&self, graph_name: Option<&GraphName>) -> Precision<u64> {
+        self.statistic((3, graph_name), || {
+            self.quads(None, None, None, graph_name)
+                .into_iter()
+                .map(|quad| quad.predicate)
+                .collect::<HashSet<_>>()
+                .len()
+        })
+    }
+
+    fn named_graph_count(&self) -> Precision<u64> {
+        self.statistic(4, || {
+            self.quads(None, None, None, None)
+                .into_iter()
+                .filter_map(|quad| quad.graph_name)
+                .collect::<HashSet<_>>()
+                .len()
+        })
     }
 }
