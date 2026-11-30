@@ -4,7 +4,8 @@ Oxigraph is an RDF and SPARQL database implementation organized as a Rust worksp
 
 When behavior is unclear, consult the specification relevant to the crate being modified:
 
-- `oxrdf`: https://www.w3.org/TR/rdf12-concepts/ and https://www.w3.org/TR/rdf-canon/
+- `oxrdf`: https://www.w3.org/TR/rdf12-concepts/
+- `oxrdfcanon`: https://www.w3.org/TR/rdf-canon/
 - `oxttl`: https://www.w3.org/TR/rdf12-turtle/, https://www.w3.org/TR/rdf12-trig/, https://www.w3.org/TR/rdf12-n-triples/, and https://www.w3.org/TR/rdf12-n-quads/
 - `oxrdfxml`: https://www.w3.org/TR/rdf12-xml/
 - `oxjsonld`: https://www.w3.org/TR/json-ld11-api/

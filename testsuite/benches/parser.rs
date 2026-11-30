@@ -3,7 +3,9 @@ use oxigraph::io::{JsonLdProfile, JsonLdProfileSet, RdfFormat, RdfParser};
 use oxigraph_testsuite::files::read_file;
 use oxigraph_testsuite::manifest::TestManifest;
 use oxrdf::Dataset;
-use oxrdf::dataset::{CanonicalizationAlgorithm, CanonicalizationHashAlgorithm};
+use oxrdfcanon::{
+    CanonicalizationAlgorithm, CanonicalizationHashAlgorithm, CanonicalizationProcessor,
+};
 use std::io::Read;
 
 fn test_data_from_testsuite(manifest_uri: String, include_tests_types: &[&str]) -> Vec<u8> {
@@ -202,9 +204,14 @@ fn canonicalization_bench(c: &mut Criterion) {
             "RDFC-1.0 (SHA256)",
         ),
     ] {
+        let processor = CanonicalizationProcessor::new(alg);
         group.bench_function(alg_name, |b| {
             b.iter(|| {
-                dataset.clone().canonicalize(alg);
+                drop(
+                    processor
+                        .canonicalize_dataset(&dataset)
+                        .collect::<Dataset>(),
+                );
             });
         });
     }

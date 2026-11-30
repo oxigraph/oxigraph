@@ -41,6 +41,7 @@ It is split into multiple parts:
 
 Also, some parts of Oxigraph are available as standalone Rust crates to be reused in other Rust projects:
 * [`oxrdf`](./lib/oxrdf), datastructures encoding RDF basic concepts (the [`oxigraph::model`](crate::model) module).
+* [`oxrdfcanon`](./lib/oxrdfcanon), canonicalization of RDF datasets and graphs.
 * [`oxrdfio`](./lib/oxrdfio), a unified parser and serializer API for RDF formats (the [`oxigraph::io`](crate::io) module). It itself relies on:
   * [`oxttl`](./lib/oxttl), N-Triple, N-Quad, Turtle, TriG and N3 parsing and serialization.
   * [`oxrdfxml`](./lib/oxrdfxml), RDF/XML parsing and serialization.

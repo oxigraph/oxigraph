@@ -54,6 +54,10 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings -D clippy::all
         working-directory: ./lib/oxrdf
       - run: cargo clippy --all-targets -- -D warnings -D clippy::all
+        working-directory: ./lib/oxrdfcanon
+      - run: cargo clippy --all-targets --all-features -- -D warnings -D clippy::all
+        working-directory: ./lib/oxrdfcanon
+      - run: cargo clippy --all-targets -- -D warnings -D clippy::all
         working-directory: ./lib/oxrdfxml
       - run: cargo clippy --all-targets -- -D warnings -D clippy::all
         working-directory: ./lib/oxjsonld
@@ -191,7 +195,7 @@ jobs:
           path: rocksdb
           key: ${{ runner.os }}-rocksdb-9.10.0
       - run: bash .github/workflows/install_rocksdb.sh
-      - run: cargo semver-checks check-release --exclude oxrocksdb-sys --exclude oxigraph-js --exclude pyoxigraph --exclude oxigraph-testsuite --exclude oxigraph-cli
+      - run: cargo semver-checks check-release --exclude oxrocksdb-sys --exclude oxigraph-js --exclude pyoxigraph --exclude oxigraph-testsuite --exclude oxigraph-cli --exclude oxrdfcanon # TODO: remove oxrdfcanon after first release
 
   test_macos:
     runs-on: macos-latest
@@ -228,6 +232,8 @@ jobs:
         working-directory: ./lib/oxsdatatypes
       - run: cargo test --target i686-unknown-linux-gnu --all-features
         working-directory: ./lib/oxrdf
+      - run: cargo test --target i686-unknown-linux-gnu --all-features
+        working-directory: ./lib/oxrdfcanon
       - run: cargo test --target i686-unknown-linux-gnu --all-features
         working-directory: ./lib/oxrdfxml
       - run: cargo test --target i686-unknown-linux-gnu --all-features

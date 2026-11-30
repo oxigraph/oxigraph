@@ -5,7 +5,6 @@ use crate::report::{format_diff, rdf_diff};
 use crate::vocab::*;
 use anyhow::{Context, Result, bail, ensure};
 use oxigraph::io::RdfParser;
-use oxigraph::model::dataset::CanonicalizationAlgorithm;
 use oxigraph::model::vocab::rdf;
 use oxigraph::model::{
     BlankNode, Dataset, Graph, GraphName, Literal, NamedNode, NamedOrBlankNode, Quad, Term, Triple,
@@ -17,6 +16,7 @@ use oxigraph::sparql::results::{
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use oxigraph::store::Store;
 use oxiri::Iri;
+use oxrdfcanon::CanonicalizationProcessor;
 use oxstr::OxString;
 use spareval::{DefaultServiceHandler, QueryEvaluationError, QueryEvaluator, QuerySolutionIter};
 use spargebra::SparqlParser;
@@ -250,10 +250,15 @@ fn evaluate_update_evaluation_test(test: &Test) -> Result<()> {
         .on_store(&store)
         .execute()
         .context("Failure to execute update")?;
-    let mut store_dataset: Dataset = store.iter().collect::<Result<_, _>>()?;
-    store_dataset.canonicalize(CanonicalizationAlgorithm::Unstable);
-    let mut result_store_dataset: Dataset = result_store.iter().collect::<Result<_, _>>()?;
-    result_store_dataset.canonicalize(CanonicalizationAlgorithm::Unstable);
+    let store_dataset: Dataset = store.iter().collect::<Result<_, _>>()?;
+    let processor = CanonicalizationProcessor::default();
+    let store_dataset = processor
+        .canonicalize_dataset(store_dataset)
+        .collect::<Dataset>();
+    let result_store_dataset: Dataset = result_store.iter().collect::<Result<_, _>>()?;
+    let result_store_dataset = processor
+        .canonicalize_dataset(result_store_dataset)
+        .collect::<Dataset>();
     ensure!(
         store_dataset == result_store_dataset,
         "Not isomorphic result dataset.\nDiff:\n{}\nParsed update:\n{}\n",
@@ -507,7 +512,7 @@ impl StaticQueryResults {
         for t in graph {
             store.insert(t.in_graph(GraphName::DefaultGraph))?;
         }
-        let mut graph = store
+        let graph = store
             .iter()
             .map(|q| Ok(Triple::from(q?)))
             .collect::<Result<Graph>>()?;
@@ -581,7 +586,8 @@ impl StaticQueryResults {
                 })
             }
         } else {
-            graph.canonicalize(CanonicalizationAlgorithm::Unstable);
+            let processor = CanonicalizationProcessor::default();
+            let graph = processor.canonicalize_graph(graph).collect::<Graph>();
             Ok(Self::Graph(Box::new(graph)))
         }
     }
