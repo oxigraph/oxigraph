@@ -10,6 +10,7 @@
 - SPARQL: the in-memory store gives the query optimizer the size of its shortest index list for a pattern, when this list has at most 64 quads.
 
 ### Changed
+- Rust: RDF canonicalization moved to `oxrdfcanon`. Use `CanonicalizationProcessor` to canonicalize quads or triples and to compute blank node mappings.
 - `oxrdf`: Removed the model's `*Ref` types. Pass Rust references such as `&Quad` to dataset and graph lookups. `sparopt::Statistics` and `sparesults::QuerySolution` lookups also use ordinary references.
 
 ### Fixed

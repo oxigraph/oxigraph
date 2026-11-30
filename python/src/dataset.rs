@@ -1,6 +1,8 @@
 use crate::model::{PyBlankNode, PyGraphName, PyNamedNode, PyNamedOrBlankNode, PyQuad, PyTerm};
-use oxigraph::model::Quad;
-use oxigraph::model::dataset::{CanonicalizationAlgorithm, CanonicalizationHashAlgorithm, Dataset};
+use oxigraph::model::{Dataset, Quad};
+use oxrdfcanon::{
+    CanonicalizationAlgorithm, CanonicalizationHashAlgorithm, CanonicalizationProcessor,
+};
 use pyo3::exceptions::PyKeyError;
 use pyo3::prelude::*;
 use std::collections::HashMap;
@@ -205,7 +207,9 @@ impl PyDataset {
     /// >>> d1 == d2
     /// True
     fn canonicalize(&mut self, algorithm: &PyCanonicalizationAlgorithm) {
-        self.inner.canonicalize(algorithm.inner)
+        self.inner = CanonicalizationProcessor::new(algorithm.inner)
+            .canonicalize_dataset(&self.inner)
+            .collect();
     }
 
     /// Returns a map between the current dataset blank node and the canonicalized blank node
@@ -224,8 +228,8 @@ impl PyDataset {
         &self,
         algorithm: &PyCanonicalizationAlgorithm,
     ) -> HashMap<PyBlankNode, PyBlankNode> {
-        self.inner
-            .canonicalize_blank_nodes(algorithm.inner)
+        let quads: Vec<_> = self.inner.iter().collect();
+        CanonicalizationProcessor::canonicalize_dataset_blank_nodes(quads.iter(), algorithm.inner)
             .into_iter()
             .map(|(k, v)| (k.into(), v.into()))
             .collect()

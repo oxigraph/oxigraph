@@ -25,7 +25,6 @@
 //!
 //! See also [`Dataset`] if you want to get support of multiple RDF graphs at the same time.
 
-pub use crate::dataset::{CanonicalizationAlgorithm, CanonicalizationHashAlgorithm};
 use crate::dataset::{GraphView, GraphViewIter, GraphViewMut};
 use crate::*;
 use std::fmt;
@@ -173,40 +172,6 @@ impl Graph {
     /// Clears the graph.
     pub fn clear(&mut self) {
         self.dataset.clear()
-    }
-
-    /// Canonicalizes the dataset by renaming blank nodes.
-    ///
-    /// Usage example ([Graph isomorphism](https://www.w3.org/TR/rdf11-concepts/#dfn-graph-isomorphism)):
-    /// ```
-    /// use oxrdf::graph::CanonicalizationAlgorithm;
-    /// use oxrdf::*;
-    ///
-    /// let iri = NamedNode::new("http://example.com")?;
-    ///
-    /// let mut graph1 = Graph::new();
-    /// let bnode1 = BlankNode::default();
-    /// graph1.insert(Triple::new(iri.clone(), iri.clone(), bnode1.clone()));
-    /// graph1.insert(Triple::new(bnode1, iri.clone(), iri.clone()));
-    ///
-    /// let mut graph2 = Graph::new();
-    /// let bnode2 = BlankNode::default();
-    /// graph2.insert(Triple::new(iri.clone(), iri.clone(), bnode2.clone()));
-    /// graph2.insert(Triple::new(bnode2, iri.clone(), iri));
-    ///
-    /// assert_ne!(graph1, graph2);
-    /// graph1.canonicalize(CanonicalizationAlgorithm::Unstable);
-    /// graph2.canonicalize(CanonicalizationAlgorithm::Unstable);
-    /// assert_eq!(graph1, graph2);
-    /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
-    /// ```
-    ///
-    /// <div class="warning">Blank node ids depends on the current shape of the graph. Adding a new quad might change the ids of a lot of blank nodes.
-    /// Hence, this canonization might not be suitable for diffs.</div>
-    ///
-    /// <div class="warning">This implementation worst-case complexity is in *O(b!)* with *b* the number of blank nodes in the input dataset.</div>
-    pub fn canonicalize(&mut self, algorithm: CanonicalizationAlgorithm) {
-        self.dataset.canonicalize(algorithm)
     }
 }
 

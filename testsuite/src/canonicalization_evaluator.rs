@@ -6,9 +6,10 @@ use crate::vocab::rdfc;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use json_event_parser::{JsonEvent, ReaderJsonParser};
 use oxigraph::io::RdfFormat;
-use oxrdf::dataset::CanonicalizationAlgorithm;
-use oxrdf::graph::CanonicalizationHashAlgorithm;
-use oxrdf::{Dataset, Term};
+use oxrdf::Term;
+use oxrdfcanon::{
+    CanonicalizationAlgorithm, CanonicalizationHashAlgorithm, CanonicalizationProcessor,
+};
 use std::collections::BTreeMap;
 
 pub fn register_canonicalization_tests(evaluator: &mut TestEvaluator) {
@@ -28,12 +29,16 @@ pub fn register_canonicalization_tests(evaluator: &mut TestEvaluator) {
 
 fn evaluate_canonicalization_eval_test(test: &Test) -> Result<()> {
     let action = test.action.as_deref().context("No action found")?;
-    let mut dataset =
-        load_dataset(action, RdfFormat::NQuads, false, false).context("Parse error")?;
-    dataset.canonicalize(CanonicalizationAlgorithm::Rdfc10 {
+    let dataset = load_dataset(action, RdfFormat::NQuads, false, false).context("Parse error")?;
+    let processor = CanonicalizationProcessor::new(CanonicalizationAlgorithm::Rdfc10 {
         hash_algorithm: hash_algorithm(test)?,
     });
-    let actual = canonical_nquads(dataset);
+    let mut nquads: Vec<_> = processor
+        .canonicalize_dataset(dataset)
+        .map(|quad| format!("{quad} .\n"))
+        .collect();
+    nquads.sort();
+    let actual = nquads.join("");
 
     let results = test.result.as_ref().context("No tests result found")?;
     let expected = read_file_to_string(results)
@@ -46,15 +51,6 @@ fn evaluate_canonicalization_eval_test(test: &Test) -> Result<()> {
         format_diff(&expected, &actual, "c14n")
     );
     Ok(())
-}
-
-fn canonical_nquads(dataset: Dataset) -> String {
-    let mut nquads = dataset
-        .into_iter()
-        .map(|q| format!("{q} .\n"))
-        .collect::<Vec<_>>();
-    nquads.sort();
-    nquads.join("")
 }
 
 fn hash_algorithm(test: &Test) -> Result<CanonicalizationHashAlgorithm> {
@@ -74,13 +70,16 @@ fn hash_algorithm(test: &Test) -> Result<CanonicalizationHashAlgorithm> {
 fn evaluate_canonicalization_map_test(test: &Test) -> Result<()> {
     let action = test.action.as_deref().context("No action found")?;
     let dataset = load_dataset(action, RdfFormat::NQuads, false, false).context("Parse error")?;
-    let actual = dataset
-        .canonicalize_blank_nodes(CanonicalizationAlgorithm::Rdfc10 {
+    let quads: Vec<_> = dataset.into_iter().collect();
+    let actual = CanonicalizationProcessor::canonicalize_dataset_blank_nodes(
+        quads.iter(),
+        CanonicalizationAlgorithm::Rdfc10 {
             hash_algorithm: hash_algorithm(test)?,
-        })
-        .into_iter()
-        .map(|(k, v)| (k.as_str().to_owned(), v.as_str().to_owned()))
-        .collect::<BTreeMap<_, _>>();
+        },
+    )
+    .into_iter()
+    .map(|(k, v)| (k.as_str().to_owned(), v.as_str().to_owned()))
+    .collect::<BTreeMap<_, _>>();
 
     let results = test.result.as_ref().context("No tests result found")?;
     let expected =

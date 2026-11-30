@@ -1,9 +1,10 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use oxigraph::model::dataset::{CanonicalizationAlgorithm, Dataset};
+use oxigraph::model::Dataset;
 use oxigraph::sparql::SparqlEvaluator;
 use oxigraph::store::Store;
+use oxrdfcanon::CanonicalizationProcessor;
 use spargebra::SparqlParser;
 #[cfg(feature = "rocksdb")]
 use std::env::temp_dir;
@@ -30,8 +31,11 @@ fuzz_target!(|data: sparql_smith::Update| {
             .on_store(disk_store)
             .execute();
         disk_store.validate().unwrap();
-        let mut dataset_disk_with_opt = disk_store.iter().collect::<Result<Dataset, _>>().unwrap();
-        dataset_disk_with_opt.canonicalize(CanonicalizationAlgorithm::Unstable);
+        let dataset_disk_with_opt = disk_store.iter().collect::<Result<Dataset, _>>().unwrap();
+        let processor = CanonicalizationProcessor::default();
+        let dataset_disk_with_opt = processor
+            .canonicalize_dataset(dataset_disk_with_opt)
+            .collect::<Dataset>();
 
         let memory_store = Store::new().unwrap();
         let memory_without_opt = SparqlEvaluator::new()
@@ -40,9 +44,11 @@ fuzz_target!(|data: sparql_smith::Update| {
             .on_store(&memory_store)
             .execute();
         memory_store.validate().unwrap();
-        let mut dataset_memory_without_opt =
+        let dataset_memory_without_opt =
             memory_store.iter().collect::<Result<Dataset, _>>().unwrap();
-        dataset_memory_without_opt.canonicalize(CanonicalizationAlgorithm::Unstable);
+        let dataset_memory_without_opt = processor
+            .canonicalize_dataset(dataset_memory_without_opt)
+            .collect::<Dataset>();
 
         assert_eq!(
             disk_with_opt.is_ok(),

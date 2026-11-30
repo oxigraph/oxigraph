@@ -2,7 +2,6 @@
 
 use libfuzzer_sys::fuzz_target;
 use oxigraph::io::{RdfFormat, RdfParser};
-use oxigraph::model::graph::CanonicalizationAlgorithm;
 use oxigraph::model::{Dataset, Graph, NamedNode};
 use oxigraph::sparql::{
     DefaultServiceHandler, QueryEvaluationError, QueryResults, QuerySolutionIter, SparqlEvaluator,
@@ -11,6 +10,7 @@ use oxigraph::store::Store;
 use oxigraph_fuzz::count_triple_blank_nodes;
 use oxiri::Iri;
 use oxrdf::{GraphName, Term};
+use oxrdfcanon::CanonicalizationProcessor;
 use oxstr::OxString;
 use spareval::{InternalQuad, Precision, QueryEvaluator, QueryableDataset};
 use spargebra::SparqlParser;
@@ -118,7 +118,7 @@ fn query_results_key(results: QueryResults, is_reduced: bool) -> String {
             b.join("\n")
         }
         QueryResults::Graph(iter) => {
-            let mut graph = iter.filter_map(Result::ok).collect::<Graph>();
+            let graph = iter.filter_map(Result::ok).collect::<Graph>();
             if graph
                 .iter()
                 .map(|t| count_triple_blank_nodes(&t))
@@ -127,8 +127,10 @@ fn query_results_key(results: QueryResults, is_reduced: bool) -> String {
             {
                 return String::new(); // canonicalization might be too slow
             };
-            graph.canonicalize(CanonicalizationAlgorithm::Unstable);
-            let mut triples = graph.into_iter().map(|t| t.to_string()).collect::<Vec<_>>();
+            let mut triples = CanonicalizationProcessor::default()
+                .canonicalize_graph(graph)
+                .map(|t| t.to_string())
+                .collect::<Vec<_>>();
             triples.sort_unstable();
             triples.join("\n")
         }

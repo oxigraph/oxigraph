@@ -10,7 +10,7 @@ publish = false
 
 [features]
 default = ["rdf-12"]
-rdf-12 = ["oxigraph/rdf-12"]
+rdf-12 = ["oxigraph/rdf-12", "oxrdfcanon/rdf-12"]
 
 [dependencies]
 anyhow.workspace = true
@@ -18,7 +18,8 @@ clap = { workspace = true, features = ["derive"] }
 dissimilar.workspace = true
 json-event-parser.workspace = true
 oxigraph.workspace = true
-oxrdf = { workspace = true, features = ["rdfc-10"] }
+oxrdf.workspace = true
+oxrdfcanon = { workspace = true, features = ["rdfc-10"] }
 oxiri.workspace = true
 oxjsonld.workspace = true
 oxstr.workspace = true

@@ -267,7 +267,10 @@ impl Store {
     /// ))?;
     ///
     /// assert_eq!(2, store.count_quads_for_pattern(None, None, None, None)?);
-    /// assert_eq!(1, store.count_quads_for_pattern(None, None, None, Some(&g))?);
+    /// assert_eq!(
+    ///     1,
+    ///     store.count_quads_for_pattern(None, None, None, Some(&g))?
+    /// );
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
     pub fn count_quads_for_pattern(

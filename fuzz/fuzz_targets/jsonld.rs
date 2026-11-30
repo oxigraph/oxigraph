@@ -4,7 +4,7 @@ use libfuzzer_sys::fuzz_target;
 use oxigraph_fuzz::count_quad_blank_nodes;
 use oxjsonld::{JsonLdParser, JsonLdProcessingMode, JsonLdProfile, JsonLdSerializer};
 use oxrdf::Dataset;
-use oxrdf::graph::CanonicalizationAlgorithm;
+use oxrdfcanon::CanonicalizationProcessor;
 
 fn parse(
     input: &[u8],
@@ -67,12 +67,11 @@ fuzz_target!(|data: &[u8]| {
     // We parse with splitting
     let (mut quads, errors, prefixes, base_iri) =
         parse(data, false, false, JsonLdProcessingMode::JsonLd1_1);
-    let (mut quads_streaming, errors_streaming, _, _) =
+    let (quads_streaming, errors_streaming, _, _) =
         parse(data, false, true, JsonLdProcessingMode::JsonLd1_1);
-    let (mut quads_lenient_1_1, errors_lenient_1_1, _, _) =
+    let (quads_lenient_1_1, errors_lenient_1_1, _, _) =
         parse(data, true, false, JsonLdProcessingMode::JsonLd1_1);
-    let (mut quads_lenient_1_0, _, _, _) =
-        parse(data, true, false, JsonLdProcessingMode::JsonLd1_0);
+    let (quads_lenient_1_0, _, _, _) = parse(data, true, false, JsonLdProcessingMode::JsonLd1_0);
     if errors_streaming.is_empty() {
         assert!(errors.is_empty());
     }
@@ -86,8 +85,11 @@ fuzz_target!(|data: &[u8]| {
         .sum::<usize>();
 
     if errors_streaming.is_empty() && bnodes_count <= 4 {
-        quads.canonicalize(CanonicalizationAlgorithm::Unstable);
-        quads_streaming.canonicalize(CanonicalizationAlgorithm::Unstable);
+        let processor = CanonicalizationProcessor::default();
+        quads = processor.canonicalize_dataset(quads).collect::<Dataset>();
+        let quads_streaming = processor
+            .canonicalize_dataset(quads_streaming)
+            .collect::<Dataset>();
         assert_eq!(
             quads,
             quads_streaming,
@@ -103,8 +105,13 @@ fuzz_target!(|data: &[u8]| {
         && !data_str.contains("\"@direction\"")
     {
         // @included and @direction are ignored when processing mode is json-ld-1.0, leading to silent different outputs...
-        quads_lenient_1_1.canonicalize(CanonicalizationAlgorithm::Unstable);
-        quads_lenient_1_0.canonicalize(CanonicalizationAlgorithm::Unstable);
+        let processor = CanonicalizationProcessor::default();
+        let quads_lenient_1_1 = processor
+            .canonicalize_dataset(quads_lenient_1_1)
+            .collect::<Dataset>();
+        let quads_lenient_1_0 = processor
+            .canonicalize_dataset(quads_lenient_1_0)
+            .collect::<Dataset>();
         assert_eq!(
             quads_lenient_1_1,
             quads_lenient_1_0,

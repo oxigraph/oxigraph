@@ -1,0 +1,30 @@
+[package]
+name = "oxrdfcanon"
+version = "0.1.0-dev"
+authors.workspace = true
+license.workspace = true
+readme = "README.md"
+keywords = ["RDF", "canonicalization"]
+repository = "https://github.com/oxigraph/oxigraph/tree/main/lib/oxrdfcanon"
+description = "Canonicalization of RDF datasets and graphs"
+documentation = "https://docs.rs/oxrdfcanon"
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+rdf-12 = ["oxrdf/rdf-12"]
+rdfc-10 = ["dep:hex", "dep:sha2"]
+
+[dependencies]
+hex = { workspace = true, optional = true }
+oxrdf.workspace = true
+oxstr.workspace = true
+sha2 = { workspace = true, optional = true }
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

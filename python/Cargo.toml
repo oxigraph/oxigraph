@@ -24,9 +24,10 @@ abi3 = ["pyo3/abi3-py39"]
 abi3t = ["pyo3/abi3t-py315"]
 rocksdb-pkg-config = ["oxigraph/rocksdb-pkg-config"]
 geosparql = ["oxigraph/geosparql"]
-rdf-12 = ["oxigraph/rdf-12"]
+rdf-12 = ["oxigraph/rdf-12", "oxrdfcanon/rdf-12"]
 
 [dependencies]
+oxrdfcanon = { workspace = true, features = ["rdfc-10"] }
 pyo3.workspace = true
 oxstr.workspace = true
 

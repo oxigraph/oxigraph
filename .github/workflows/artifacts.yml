@@ -402,6 +402,11 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
       - run: cargo publish
+        working-directory: ./lib/oxrdfcanon
+        continue-on-error: true
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+      - run: cargo publish
         working-directory: ./lib/oxrdfxml
         continue-on-error: true
         env:

@@ -29,7 +29,7 @@ geosparql = ["spareval/geosparql"]
 [dependencies]
 dashmap.workspace = true
 oxiri.workspace = true
-oxrdf = { workspace = true, features = ["oxsdatatypes", "rdfc-10"] }
+oxrdf = { workspace = true, features = ["oxsdatatypes"] }
 oxrdfio.workspace = true
 oxsdatatypes.workspace = true
 oxstr.workspace = true
