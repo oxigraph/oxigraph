@@ -1,4 +1,6 @@
 use oxrdf::{GraphName, NamedNode, Term};
+use std::iter::Sum;
+use std::ops::Add;
 
 /// A statistic value, that is either exact, an estimate, or unknown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -16,6 +18,35 @@ impl<T> Precision<T> {
         } else {
             None
         }
+    }
+}
+
+/// Adds counts with saturation. An absent count makes the total absent, and an
+/// inexact count makes a known total inexact.
+impl Add for Precision<u64> {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self {
+        if let (Self::Exact(left), Self::Exact(right)) = (self, rhs) {
+            Self::Exact(left.saturating_add(right))
+        } else if let (Some(left), Some(right)) = (self.value(), rhs.value()) {
+            Self::Inexact(left.saturating_add(right))
+        } else {
+            Self::Absent
+        }
+    }
+}
+
+impl Sum for Precision<u64> {
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        let mut total = Self::Exact(0);
+        for count in iter {
+            total = total + count;
+            if total == Self::Absent {
+                break;
+            }
+        }
+        total
     }
 }
 
@@ -67,3 +98,26 @@ pub trait Statistics {
 pub(crate) struct NoStatistics;
 
 impl Statistics for NoStatistics {}
+
+#[cfg(test)]
+mod tests {
+    use super::Precision;
+    use std::iter::empty;
+
+    #[test]
+    fn sum_counts() {
+        use Precision::{Absent, Exact, Inexact};
+
+        assert_eq!(empty().sum::<Precision<u64>>(), Exact(0));
+        assert_eq!(Exact(u64::MAX) + Exact(1), Exact(u64::MAX));
+        assert_eq!(
+            [Exact(1), Inexact(u64::MAX), Exact(1)]
+                .into_iter()
+                .sum::<Precision<u64>>(),
+            Inexact(u64::MAX)
+        );
+        let mut counts = [Inexact(1), Absent, Exact(2)].into_iter();
+        assert_eq!(counts.by_ref().sum::<Precision<u64>>(), Absent);
+        assert_eq!(counts.next(), Some(Exact(2)));
+    }
+}

@@ -10,7 +10,6 @@ use oxrdf::{GraphName, Term, Variable};
 use spargebra::algebra::PropertyPathExpression;
 use spargebra::term::{NamedNodePattern, TermPattern};
 use spargebra::vocab::sparql;
-use std::cell::OnceCell;
 use std::cmp::{max, min};
 
 pub struct Optimizer;
@@ -900,55 +899,59 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                         input_types,
                     );
                     let mut output_types = to_reorder_types[next_entry_id].clone();
-                    let mut output_size = OnceCell::new();
-                    // We look for an other child to join with that does not blow up the join cost
-                    while let Some(next_id) = not_yet_reordered_ids
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, v)| **v)
-                        .map(|(i, _)| i)
-                        .filter(|i| {
-                            has_common_variables(&output_types, &to_reorder_types[*i], input_types)
-                        })
-                        .min_by_key(|i| {
-                            let output_size = *output_size.get_or_init(|| {
-                                estimate_query_expression_size(
-                                    &output,
-                                    input_types,
-                                    self.statistics,
-                                )
-                            });
-                            // Estimation of the join cost
-                            if cfg!(feature = "sep-0006")
-                                && is_fit_for_for_loop_join(
-                                    &to_reorder[*i],
-                                    input_types,
+                    loop {
+                        let mut candidates = not_yet_reordered_ids
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, v)| **v)
+                            .map(|(i, _)| i)
+                            .filter(|i| {
+                                has_common_variables(
                                     &output_types,
-                                )
-                            {
-                                estimate_lateral_cost(
-                                    output_size,
-                                    &output_types,
-                                    &to_reorder[*i],
-                                    self.statistics,
-                                )
-                            } else {
-                                estimate_join_cost(
-                                    output_size,
-                                    &to_reorder[*i],
-                                    &JoinAlgorithm::HashBuildLeftProbeRight {
-                                        keys: join_key_variables(
-                                            &output_types,
-                                            &to_reorder_types[*i],
-                                            input_types,
-                                        ),
-                                    },
+                                    &to_reorder_types[*i],
                                     input_types,
-                                    self.statistics,
                                 )
-                            }
-                        })
-                    {
+                            })
+                            .peekable();
+                        // A finished component needs no further size estimate.
+                        if candidates.peek().is_none() {
+                            break;
+                        }
+                        let output_size =
+                            estimate_query_expression_size(&output, input_types, self.statistics);
+                        let next_id = candidates
+                            .min_by_key(|i| {
+                                // Estimation of the join cost
+                                if cfg!(feature = "sep-0006")
+                                    && is_fit_for_for_loop_join(
+                                        &to_reorder[*i],
+                                        input_types,
+                                        &output_types,
+                                    )
+                                {
+                                    estimate_lateral_cost(
+                                        output_size,
+                                        &output_types,
+                                        &to_reorder[*i],
+                                        self.statistics,
+                                    )
+                                } else {
+                                    estimate_join_cost(
+                                        output_size,
+                                        &to_reorder[*i],
+                                        &JoinAlgorithm::HashBuildLeftProbeRight {
+                                            keys: join_key_variables(
+                                                &output_types,
+                                                &to_reorder_types[*i],
+                                                input_types,
+                                            ),
+                                        },
+                                        input_types,
+                                        self.statistics,
+                                    )
+                                }
+                            })
+                            .unwrap();
                         not_yet_reordered_ids[next_id] = false; // It's now done
                         let next = to_reorder[next_id].clone();
                         #[cfg(feature = "sep-0006")]
@@ -995,7 +998,6 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                             );
                         }
                         output_types.intersect_with(to_reorder_types[next_id].clone());
-                        output_size = OnceCell::new();
                     }
                     output_cartesian_product_joins.push(output);
                 }

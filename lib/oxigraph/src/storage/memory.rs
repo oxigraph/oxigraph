@@ -239,7 +239,7 @@ impl<'a> MemoryStorageReader<'a> {
             term: Option<&EncodedTerm>,
         ) -> u64 {
             term.map_or(u64::MAX, |term| {
-                map.view(term, |_, (_, count)| *count).unwrap_or(0)
+                map.view(term, |_, (_, count)| *count).unwrap_or_default()
             })
         }
 

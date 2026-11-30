@@ -23,19 +23,25 @@ impl<'b, D> QueryDatasetStatistics<'b, D> {
     fn combine_graphs(
         &self,
         graph_name: Option<&GraphName>,
-        is_quad_count: bool,
-        count: impl Fn(Option<&GraphName>) -> Precision<u64>,
+        graph_results_are_disjoint: bool,
+        count_for_graph: impl Fn(Option<&GraphName>) -> Precision<u64>,
     ) -> Precision<u64> {
         if let Some(GraphName::DefaultGraph) = graph_name {
             if let Some(default_graph) = self.default_graph {
-                sum(
+                sum_graph_counts(
                     default_graph
                         .iter()
-                        .map(|graph_name| count(Some(graph_name))),
+                        .map(|graph_name| count_for_graph(Some(graph_name))),
                     default_graph.len() <= 1,
                 )
             } else {
-                sum([count(Some(&GraphName::DefaultGraph)), count(None)], false)
+                sum_graph_counts(
+                    [
+                        count_for_graph(Some(&GraphName::DefaultGraph)),
+                        count_for_graph(None),
+                    ],
+                    false,
+                )
             }
         } else if let Some(graph_name) = graph_name {
             if self
@@ -45,17 +51,17 @@ impl<'b, D> QueryDatasetStatistics<'b, D> {
             {
                 Precision::Exact(0)
             } else {
-                count(Some(graph_name))
+                count_for_graph(Some(graph_name))
             }
         } else if let Some(named_graphs) = &self.named_graphs {
-            sum(
+            sum_graph_counts(
                 named_graphs
                     .iter()
-                    .map(|graph_name| count(Some(graph_name))),
-                is_quad_count || named_graphs.len() <= 1,
+                    .map(|graph_name| count_for_graph(Some(graph_name))),
+                graph_results_are_disjoint || named_graphs.len() <= 1,
             )
         } else {
-            count(None)
+            count_for_graph(None)
         }
     }
 }
@@ -109,18 +115,12 @@ impl<'a, D: QueryableDataset<'a>> Statistics for QueryDatasetStatistics<'_, D> {
     }
 }
 
-fn sum(counts: impl IntoIterator<Item = Precision<u64>>, is_exact: bool) -> Precision<u64> {
-    let mut total = Precision::Exact(0_u64);
-    for count in counts {
-        total = if let (Precision::Exact(total), Precision::Exact(count)) = (total, count) {
-            Precision::Exact(total.saturating_add(count))
-        } else if let (Some(total), Some(count)) = (total.value(), count.value()) {
-            Precision::Inexact(total.saturating_add(count))
-        } else {
-            return Precision::Absent;
-        };
-    }
-    if let (Precision::Exact(total), false) = (total, is_exact) {
+fn sum_graph_counts(
+    counts: impl IntoIterator<Item = Precision<u64>>,
+    graph_results_are_disjoint: bool,
+) -> Precision<u64> {
+    let total = counts.into_iter().sum();
+    if let (Precision::Exact(total), false) = (total, graph_results_are_disjoint) {
         Precision::Inexact(total)
     } else {
         total

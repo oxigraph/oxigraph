@@ -17,6 +17,10 @@ use std::hash::BuildHasherDefault;
 #[cfg(feature = "rdf-12")]
 use std::sync::Arc;
 
+// The memory store has no distinct counts, so patterns with a bound variable can fall
+// back to fixed estimates (e.g., 1,000 for `?s <p> ?bound`). A larger index list
+// can appear more selective than a bound lookup and cause an expensive join order.
+// Only use small lists as evidence that a pattern is selective.
 const MAX_STATISTICS_COUNT: u64 = 64;
 
 pub struct DatasetView<'a> {
