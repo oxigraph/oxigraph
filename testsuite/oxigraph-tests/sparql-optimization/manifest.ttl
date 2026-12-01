@@ -39,6 +39,7 @@
     :filter_projection_scope
     :graph_minus_graph_variable
     :nested_optional_for_loop
+    :optional_bound_graph_for_loop
     :nested_optional_bind_from_input
     :lateral_subquery_input_bindings
     :lateral_union_reordering
@@ -200,6 +201,11 @@
     mf:name "OPTIONAL nested in other OPTIONAL patterns is evaluated with a for loop" ;
     mf:action <nested_optional_for_loop_input.rq> ;
     mf:result <nested_optional_for_loop_output.rq> .
+
+:optional_bound_graph_for_loop rdf:type ox:QueryOptimizationTest ;
+    mf:name "OPTIONAL over GRAPH with a bound graph variable is evaluated with a for loop" ;
+    mf:action <optional_bound_graph_for_loop_input.rq> ;
+    mf:result <optional_bound_graph_for_loop_output.rq> .
 
 :lateral_subquery_input_bindings rdf:type ox:QueryOptimizationTest ;
     mf:name "Variables bound before a LATERAL sub-query are kept bound after it" ;
