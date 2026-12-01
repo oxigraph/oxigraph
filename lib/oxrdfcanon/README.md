@@ -10,10 +10,11 @@ OxRDF Canon
 Canonicalize OxRDF datasets and graphs by assigning canonical identifiers to their blank nodes.
 
 The `rdfc-10` feature enables the [RDF Dataset Canonicalization 1.0](https://www.w3.org/TR/rdf-canon/) algorithm.
-The `rdf-12` feature enables support for triple terms, which are outside the scope of the RDFC 1.0 standard.
+The `rdf-12` feature enables support for triple terms with the `Unstable` and `UnstableHashedIds` algorithms.
 
 The algorithms have exponential worst-case complexity in the number of blank nodes.
 See the [specification's discussion of dataset poisoning](https://www.w3.org/TR/rdf-canon/#dataset-poisoning).
+Use the `with_complexity_limit` to bound the computation cost per blank node.
 
 ```rust
 use oxrdf::{Dataset, Quad};
@@ -29,8 +30,8 @@ assert_ne!(left, right);
 
 assert_ne!(left, right);
 let processor = CanonicalizationProcessor::new(CanonicalizationAlgorithm::Unstable);
-let left = processor.canonicalize_dataset(left).collect::<Dataset>();
-let right = processor.canonicalize_dataset(right).collect::<Dataset>();
+let left = processor.canonicalize_dataset(left)?.collect::<Dataset>();
+let right = processor.canonicalize_dataset(right)?.collect::<Dataset>();
 assert_eq!(left, right);
 # Ok::<_, Box<dyn std::error::Error>>(())
 ```

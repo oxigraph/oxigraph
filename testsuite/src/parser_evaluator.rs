@@ -183,13 +183,13 @@ fn evaluate_eval_test(
         .with_context(|| format!("Parse error on file {action}"))?;
     let processor = CanonicalizationProcessor::default();
     let actual_dataset = processor
-        .canonicalize_dataset(actual_dataset)
+        .canonicalize_dataset(actual_dataset)?
         .collect::<Dataset>();
     let results = test.result.as_ref().context("No tests result found")?;
     let expected_dataset = load_dataset(results, guess_rdf_format(results)?, false, lenient)
         .with_context(|| format!("Parse error on file {results}"))?;
     let expected_dataset = processor
-        .canonicalize_dataset(expected_dataset)
+        .canonicalize_dataset(expected_dataset)?
         .collect::<Dataset>();
     ensure!(
         expected_dataset == actual_dataset,
@@ -227,13 +227,13 @@ fn evaluate_jsonld_to_rdf_test(test: &Test) -> Result<()> {
             .with_context(|| format!("Parse error on file {action}"))?;
         let processor = CanonicalizationProcessor::default();
         let actual_dataset = processor
-            .canonicalize_dataset(actual_dataset)
+            .canonicalize_dataset(actual_dataset)?
             .collect::<Dataset>();
         let results = test.result.as_ref().context("No tests result found")?;
         let expected_dataset = load_dataset(results, guess_rdf_format(results)?, false, false)
             .with_context(|| format!("Parse error on file {results}"))?;
         let expected_dataset = processor
-            .canonicalize_dataset(expected_dataset)
+            .canonicalize_dataset(expected_dataset)?
             .collect::<Dataset>();
         ensure!(
             expected_dataset == actual_dataset,
@@ -299,14 +299,14 @@ fn evaluate_n3_eval_test(test: &Test, ignore_errors: bool) -> Result<()> {
     );
     let processor = CanonicalizationProcessor::default();
     let actual_dataset = processor
-        .canonicalize_dataset(actual_dataset)
+        .canonicalize_dataset(actual_dataset)?
         .collect::<Dataset>();
     let results = test.result.as_ref().context("No tests result found")?;
     let expected_dataset = n3_to_dataset(
         load_n3(results, false).with_context(|| format!("Parse error on file {results}"))?,
     );
     let expected_dataset = processor
-        .canonicalize_dataset(expected_dataset)
+        .canonicalize_dataset(expected_dataset)?
         .collect::<Dataset>();
     ensure!(
         expected_dataset == actual_dataset,
