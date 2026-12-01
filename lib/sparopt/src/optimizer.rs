@@ -1489,6 +1489,11 @@ fn estimate_query_expression_size(
                     size = size.saturating_add(1);
                 }
             }
+            if let Some(graph_name) = graph_name {
+                if !is_named_node_pattern_bound(graph_name, input_types) {
+                    size = size.saturating_mul(100);
+                }
+            }
             size
         }
         QueryExpression::Path {
@@ -1799,6 +1804,7 @@ fn does_contain_exists(expression: &Expression) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxrdf::NamedNode;
 
     fn estimate_slice_size(offset: u64, limit: Option<u64>) -> u64 {
         estimate_query_expression_size(
@@ -1817,5 +1823,91 @@ mod tests {
         assert_eq!(estimate_slice_size(2, Some(1)), 1);
         assert_eq!(estimate_slice_size(6, Some(1)), 0);
         assert_eq!(estimate_slice_size(2, None), 3);
+    }
+
+    #[test]
+    fn quad_pattern_size_accounts_for_graph_variable_binding() {
+        let graph = Variable::new_unchecked("g");
+        let quad_with_var_graph = QueryExpression::QuadPattern {
+            subject: TermPattern::Variable(Variable::new_unchecked("s")),
+            predicate: NamedNodePattern::Variable(Variable::new_unchecked("p")),
+            object: TermPattern::Variable(Variable::new_unchecked("o")),
+            graph_name: Some(NamedNodePattern::Variable(graph.clone())),
+        };
+        let quad_default_graph = QueryExpression::QuadPattern {
+            subject: TermPattern::Variable(Variable::new_unchecked("s")),
+            predicate: NamedNodePattern::Variable(Variable::new_unchecked("p")),
+            object: TermPattern::Variable(Variable::new_unchecked("o")),
+            graph_name: None,
+        };
+        let quad_named_graph = QueryExpression::QuadPattern {
+            subject: TermPattern::Variable(Variable::new_unchecked("s")),
+            predicate: NamedNodePattern::Variable(Variable::new_unchecked("p")),
+            object: TermPattern::Variable(Variable::new_unchecked("o")),
+            graph_name: Some(NamedNodePattern::NamedNode(NamedNode::new_unchecked(
+                "urn:g:0",
+            ))),
+        };
+
+        let unbound_types = VariableTypes::default();
+        let bound_types = infer_query_expression_types(
+            &QueryExpression::extend(
+                QueryExpression::empty_singleton(),
+                graph,
+                NamedNode::new_unchecked("urn:g:0").into(),
+            ),
+            VariableTypes::default(),
+        );
+
+        let unbound_size =
+            estimate_query_expression_size(&quad_with_var_graph, &unbound_types, &NoStatistics);
+        let bound_size =
+            estimate_query_expression_size(&quad_with_var_graph, &bound_types, &NoStatistics);
+        assert_eq!(unbound_size, bound_size * 100);
+        assert_eq!(
+            estimate_query_expression_size(&quad_default_graph, &unbound_types, &NoStatistics),
+            bound_size
+        );
+        assert_eq!(
+            estimate_query_expression_size(&quad_named_graph, &unbound_types, &NoStatistics),
+            bound_size
+        );
+    }
+
+    #[cfg(feature = "sep-0006")]
+    #[test]
+    fn optional_with_bound_graph_optimizes_to_lateral() {
+        use spargebra::{Query, SparqlParser};
+
+        let optimize = |sparql: &str| {
+            let Query::Select(query) = SparqlParser::new().parse_query(sparql).unwrap() else {
+                unreachable!()
+            };
+            let optimized = Optimizer::optimize_query_expression((&query.expression).into());
+            if let QueryExpression::Project { inner, .. } = optimized {
+                *inner
+            } else {
+                optimized
+            }
+        };
+
+        for sparql in [
+            "SELECT * WHERE { BIND(<urn:g:0> AS ?g) OPTIONAL { GRAPH ?g { ?s ?p ?o } } }",
+            "SELECT * WHERE { VALUES ?g { <urn:g:0> } OPTIONAL { GRAPH ?g { ?s ?p ?o } } }",
+            "SELECT * WHERE { BIND(<urn:g:0> AS ?g) OPTIONAL { GRAPH ?g { ?s ?p ?o . ?s <urn:q> ?o2 } } }",
+        ] {
+            let optimized = optimize(sparql);
+            assert!(
+                matches!(optimized, QueryExpression::Lateral { .. }),
+                "expected Lateral for query: {sparql}, got: {optimized:?}"
+            );
+        }
+
+        let unbound_graph = "SELECT * WHERE { ?a <urn:p> ?b OPTIONAL { GRAPH ?g { ?s ?p ?o } } }";
+        let optimized = optimize(unbound_graph);
+        assert!(
+            matches!(optimized, QueryExpression::LeftJoin { .. }),
+            "expected LeftJoin for unbound graph query, got: {optimized:?}"
+        );
     }
 }
