@@ -1228,7 +1228,11 @@ fn is_fit_for_for_loop_join(
         #[cfg(feature = "sep-0006")]
         QueryExpression::Lateral { left, right } => {
             is_fit_for_for_loop_join(left, global_input_types, entry_types)
-                && is_fit_for_for_loop_join(right, global_input_types, entry_types)
+                && is_fit_for_for_loop_join(
+                    right,
+                    &infer_query_expression_types(left, global_input_types.clone()),
+                    entry_types,
+                )
         }
         QueryExpression::LeftJoin {
             left,
@@ -1908,6 +1912,29 @@ mod tests {
         assert!(
             matches!(optimized, QueryExpression::LeftJoin { .. }),
             "expected LeftJoin for unbound graph query, got: {optimized:?}"
+        );
+    }
+
+    #[cfg(feature = "sep-0006")]
+    #[test]
+    fn optional_inside_graph_bound_outside_has_no_hash_join() {
+        use spargebra::{Query, SparqlParser};
+
+        let Query::Select(query) = SparqlParser::new()
+            .parse_query(
+                "SELECT * WHERE { VALUES ?g { <urn:g:0> } GRAPH ?g { ?s <urn:p> ?o OPTIONAL { ?s <urn:q> ?x } } }",
+            )
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let optimized = Optimizer::optimize_query_expression((&query.expression).into());
+        let QueryExpression::Project { inner, .. } = optimized else {
+            panic!("expected Project, got: {optimized:?}")
+        };
+        assert!(
+            matches!(*inner, QueryExpression::Lateral { .. }),
+            "expected Lateral, got: {inner:?}"
         );
     }
 }
