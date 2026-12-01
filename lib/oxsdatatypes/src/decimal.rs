@@ -78,70 +78,53 @@ impl Decimal {
 
     /// [op:numeric-multiply](https://www.w3.org/TR/xpath-functions-31/#func-numeric-multiply)
     ///
+    /// The result is truncated toward zero to 18 fractional digits.
+    ///
     /// Returns `None` in case of overflow ([FOAR0002](https://www.w3.org/TR/xpath-functions-31/#ERRFOAR0002)).
     #[inline]
     #[must_use]
     pub fn checked_mul(self, rhs: impl Into<Self>) -> Option<Self> {
-        let mut left = self.value;
-        let mut right = rhs.into().value;
-        if left == 0 || right == 0 {
-            return Some(Self { value: 0 });
+        let left = self.value;
+        let right = rhs.into().value;
+        if let Some(product) = left.checked_mul(right) {
+            return Some(Self {
+                value: product / DECIMAL_PART_POW,
+            });
         }
-
-        // Cancel 10^18 as 2^18 * 5^18 before multiplying to avoid intermediate overflow.
-        for factor in [2, 5] {
-            let mut remaining = DECIMAL_PART_DIGITS;
-            while remaining > 0 && left % factor == 0 {
-                left /= factor;
-                remaining -= 1;
-            }
-            while remaining > 0 && right % factor == 0 {
-                right /= factor;
-                remaining -= 1;
-            }
-            if remaining > 0 {
-                return None;
-            }
-        }
-
-        Some(Self {
-            value: left.checked_mul(right)?,
-        })
+        // The raw product does not fit in an i128, we compute it on 256 bits
+        let (high, low) = widening_mul(left.unsigned_abs(), right.unsigned_abs());
+        let value = signed_from_abs(
+            div_by_decimal_part_pow(high, low)?,
+            (left < 0) != (right < 0),
+        )?;
+        Some(Self { value })
     }
 
     /// [op:numeric-divide](https://www.w3.org/TR/xpath-functions-31/#func-numeric-divide)
+    ///
+    /// The result is truncated toward zero to 18 fractional digits.
     ///
     /// Returns `None` in case of division by 0 ([FOAR0001](https://www.w3.org/TR/xpath-functions-31/#ERRFOAR0001)) or overflow ([FOAR0002](https://www.w3.org/TR/xpath-functions-31/#ERRFOAR0002)).
     #[inline]
     #[must_use]
     pub fn checked_div(self, rhs: impl Into<Self>) -> Option<Self> {
-        // Idea: we shift the dividend left as much as possible to keep as much precision as possible
-        // And we shift right the divisor as much as possible
-        // Do the multiplication and do the required shift
-        let mut left = self.value;
-        let mut shift_left = 0_u32;
-        if left != 0 {
-            while let Some(r) = left.checked_mul(10) {
-                left = r;
-                shift_left += 1;
-            }
+        let left = self.value;
+        let right = rhs.into().value;
+        if right == 0 {
+            return None;
         }
-        let mut right = rhs.into().value;
-        let mut shift_right = 0_u32;
-        if right != 0 {
-            while right % 10 == 0 {
-                right /= 10;
-                shift_right += 1;
-            }
+        if let Some(scaled) = left.checked_mul(DECIMAL_PART_POW) {
+            return Some(Self {
+                value: scaled.checked_div(right)?,
+            });
         }
-
-        // We do division + shift
-        let shift = (shift_left + shift_right).checked_sub(DECIMAL_PART_DIGITS)?;
-        Some(Self {
-            value: left
-                .checked_div(right)?
-                .checked_div(10_i128.checked_pow(shift)?)?,
-        })
+        // The scaled dividend does not fit in an i128, we compute it on 256 bits
+        let (high, low) = widening_mul(left.unsigned_abs(), DECIMAL_PART_POW as u128);
+        let value = signed_from_abs(
+            div_wide(high, low, right.unsigned_abs())?,
+            (left < 0) != (right < 0),
+        )?;
+        Some(Self { value })
     }
 
     /// [op:numeric-mod](https://www.w3.org/TR/xpath-functions-31/#func-numeric-mod)
@@ -653,6 +636,76 @@ impl From<TooLargeForDecimalError> for ParseDecimalError {
 #[error("Value too large for xsd:decimal internal representation")]
 pub struct TooLargeForDecimalError;
 
+/// Multiplies two integers into a 256-bit integer, returned as `(high, low)`.
+fn widening_mul(a: u128, b: u128) -> (u128, u128) {
+    const MASK: u128 = u64::MAX as u128;
+    let (a_high, a_low) = (a >> 64, a & MASK);
+    let (b_high, b_low) = (b >> 64, b & MASK);
+    let low_low = a_low * b_low;
+    let high_low = a_high * b_low;
+    let low_high = a_low * b_high;
+    let high_high = a_high * b_high;
+    // The three terms of the middle column are each below 2^64, so their sum does not overflow
+    let middle = (low_low >> 64) + (high_low & MASK) + (low_high & MASK);
+    (
+        high_high + (high_low >> 64) + (low_high >> 64) + (middle >> 64),
+        (middle << 64) | (low_low & MASK),
+    )
+}
+
+/// Divides the 256-bit integer `(high, low)` by 10¹⁸, rounding toward zero.
+///
+/// Returns `None` if the quotient does not fit in 128 bits.
+fn div_by_decimal_part_pow(high: u128, low: u128) -> Option<u128> {
+    const MASK: u128 = u64::MAX as u128;
+    let divisor = DECIMAL_PART_POW as u128;
+    let mut remainder = 0;
+    let mut quotient = [0_u128; 4];
+    for (q, limb) in quotient
+        .iter_mut()
+        .zip([high >> 64, high & MASK, low >> 64, low & MASK])
+    {
+        // The remainder is below 10^18 < 2^60, so the dividend is below 2^124
+        let dividend = (remainder << 64) | limb;
+        *q = dividend / divisor;
+        remainder = dividend % divisor;
+    }
+    if quotient[0] != 0 || quotient[1] != 0 {
+        return None;
+    }
+    Some((quotient[2] << 64) | quotient[3])
+}
+
+/// Divides the 256-bit integer `(high, low)` by `divisor`, rounding toward zero.
+///
+/// Returns `None` if the quotient does not fit in 128 bits.
+fn div_wide(high: u128, low: u128, divisor: u128) -> Option<u128> {
+    if high >= divisor {
+        return None;
+    }
+    // Binary long division. The remainder stays below the divisor, which is at most 2^127.
+    let mut remainder = high;
+    let mut quotient = 0;
+    for i in (0..128).rev() {
+        remainder = (remainder << 1) | ((low >> i) & 1);
+        quotient <<= 1;
+        if remainder >= divisor {
+            remainder -= divisor;
+            quotient |= 1;
+        }
+    }
+    Some(quotient)
+}
+
+/// Applies a sign to an absolute value. Returns `None` if the result does not fit in an `i128`.
+fn signed_from_abs(abs: u128, negative: bool) -> Option<i128> {
+    if negative {
+        0_i128.checked_sub_unsigned(abs)
+    } else {
+        i128::try_from(abs).ok()
+    }
+}
+
 #[cfg(test)]
 #[expect(clippy::panic_in_result_fn)]
 mod tests {
@@ -778,7 +831,10 @@ mod tests {
             Decimal::from_str("0.000000000000000002")?.checked_mul(Decimal::from_str("0.5")?),
             Some(Decimal::from_str("0.000000000000000001")?)
         );
-        assert_eq!(Decimal::STEP.checked_mul(Decimal::from_str("0.1")?), None);
+        assert_eq!(
+            Decimal::STEP.checked_mul(Decimal::from_str("0.1")?),
+            Some(Decimal::from(0))
+        );
         assert_eq!(Decimal::from(0).checked_mul(1), Some(Decimal::from(0)));
         assert_eq!(Decimal::from(1).checked_mul(0), Some(Decimal::from(0)));
         assert_eq!(Decimal::MAX.checked_mul(1), Some(Decimal::MAX));
@@ -807,6 +863,58 @@ mod tests {
     }
 
     #[test]
+    fn mul_truncates_extra_fractional_digits() -> Result<(), ParseDecimalError> {
+        let third = Decimal::from_str("0.333333333333333333")?;
+        assert_eq!(
+            third.checked_mul(Decimal::from_str("1.7")?),
+            Some(Decimal::from_str("0.566666666666666666")?)
+        );
+        assert_eq!(
+            third.checked_mul(Decimal::from_str("1.5")?),
+            Some(Decimal::from_str("0.499999999999999999")?)
+        );
+        assert_eq!(
+            third.checked_mul(Decimal::from_str("-1.5")?),
+            Some(Decimal::from_str("-0.499999999999999999")?)
+        );
+        assert_eq!(
+            Decimal::from_str("-0.333333333333333333")?.checked_mul(Decimal::from_str("-1.5")?),
+            Some(Decimal::from_str("0.499999999999999999")?)
+        );
+        assert_eq!(
+            Decimal::from_str("2.333333333333333333")?.checked_mul(Decimal::from_str("1.5")?),
+            Some(Decimal::from_str("3.499999999999999999")?)
+        );
+        assert_eq!(
+            Decimal::from_str("0.000000000000000001")?
+                .checked_mul(Decimal::from_str("-0.000000000000000001")?),
+            Some(Decimal::from(0))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn mul_with_a_raw_product_larger_than_i128() -> Result<(), ParseDecimalError> {
+        let big = Decimal::from_str("10000000000000000000")?;
+        assert_eq!(big.checked_mul(big), None);
+        let big = Decimal::from_str("99999999999.999999999999999999")?;
+        assert_eq!(
+            big.checked_mul(Decimal::from_str("1.7")?),
+            Some(Decimal::from_str("169999999999.999999999999999998")?)
+        );
+        assert_eq!(Decimal::MAX.checked_mul(Decimal::MAX), None);
+        assert_eq!(Decimal::MIN.checked_mul(Decimal::MIN), None);
+        assert_eq!(Decimal::MIN.checked_mul(Decimal::MAX), None);
+        assert_eq!(
+            Decimal::MIN.checked_mul(Decimal::from_str("0.5")?),
+            Some(Decimal::from_str(
+                "-85070591730234615865.843651857942052864"
+            )?)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn div() -> Result<(), ParseDecimalError> {
         assert_eq!(Decimal::from(1).checked_div(1), Some(Decimal::from(1)));
         assert_eq!(Decimal::from(100).checked_div(10), Some(Decimal::from(10)));
@@ -830,6 +938,71 @@ mod tests {
                 .checked_div(-1),
             Some(Decimal::MAX)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn div_truncates_extra_fractional_digits() -> Result<(), ParseDecimalError> {
+        let third = Decimal::from_str("0.333333333333333333")?;
+        assert_eq!(
+            Decimal::from(1).checked_div(3),
+            Some(Decimal::from_str("0.333333333333333333")?)
+        );
+        assert_eq!(
+            Decimal::from(100).checked_div(third),
+            Some(Decimal::from_str("300.0000000000000003")?)
+        );
+        assert_eq!(
+            Decimal::from(170).checked_div(third),
+            Some(Decimal::from_str("510.00000000000000051")?)
+        );
+        assert_eq!(
+            Decimal::from(171).checked_div(third),
+            Some(Decimal::from_str("513.000000000000000513")?)
+        );
+        assert_eq!(
+            Decimal::from(1000).checked_div(third),
+            Some(Decimal::from_str("3000.000000000000003")?)
+        );
+        assert_eq!(
+            Decimal::from(-171).checked_div(third),
+            Some(Decimal::from_str("-513.000000000000000513")?)
+        );
+        assert_eq!(
+            Decimal::from(171).checked_div(Decimal::from_str("-0.333333333333333333")?),
+            Some(Decimal::from_str("-513.000000000000000513")?)
+        );
+        assert_eq!(
+            Decimal::from(-171).checked_div(Decimal::from_str("-0.333333333333333333")?),
+            Some(Decimal::from_str("513.000000000000000513")?)
+        );
+        assert_eq!(
+            Decimal::from(0).checked_div(Decimal::from_str("0.3")?),
+            Some(Decimal::from(0))
+        );
+        assert_eq!(Decimal::from(0).checked_div(third), Some(Decimal::from(0)));
+        assert_eq!(
+            Decimal::STEP.checked_div(Decimal::from(10)),
+            Some(Decimal::from(0))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn div_overflow() -> Result<(), ParseDecimalError> {
+        assert_eq!(Decimal::MAX.checked_div(Decimal::from_str("0.5")?), None);
+        assert_eq!(Decimal::MIN.checked_div(Decimal::from_str("0.5")?), None);
+        assert_eq!(Decimal::MAX.checked_div(Decimal::STEP), None);
+        assert_eq!(Decimal::MIN.checked_div(Decimal::STEP), None);
+        assert_eq!(Decimal::MIN.checked_div(Decimal::from(-1)), None);
+        assert_eq!(
+            Decimal::MAX.checked_div(Decimal::from(2)),
+            Some(Decimal::from_str(
+                "85070591730234615865.843651857942052863"
+            )?)
+        );
+        assert_eq!(Decimal::MAX.checked_div(Decimal::from(0)), None);
+        assert_eq!(Decimal::MIN.checked_div(Decimal::from(0)), None);
         Ok(())
     }
 
@@ -1163,5 +1336,175 @@ mod tests {
             "-0.1234567890123456"
         );
         Ok(())
+    }
+
+    /// Arbitrary precision unsigned integers as little endian `u32` limbs, only used as a reference
+    type Big = Vec<u32>;
+
+    #[expect(clippy::cast_possible_truncation)]
+    fn big_from(value: u128) -> Big {
+        (0..4).map(|i| (value >> (32 * i)) as u32).collect()
+    }
+
+    #[expect(clippy::cast_possible_truncation)]
+    fn big_mul(a: &Big, b: &Big) -> Big {
+        let mut result = vec![0_u32; a.len() + b.len()];
+        for (i, x) in a.iter().enumerate() {
+            let mut carry = 0_u64;
+            for (j, y) in b.iter().enumerate() {
+                let t = u64::from(*x) * u64::from(*y) + u64::from(result[i + j]) + carry;
+                result[i + j] = t as u32;
+                carry = t >> 32;
+            }
+            result[i + b.len()] = carry as u32;
+        }
+        result
+    }
+
+    #[expect(clippy::cast_possible_truncation)]
+    fn big_add(a: &Big, b: &Big) -> Big {
+        let mut result = Vec::new();
+        let mut carry = 0_u64;
+        for i in 0..a.len().max(b.len()) {
+            let t = u64::from(a.get(i).copied().unwrap_or(0))
+                + u64::from(b.get(i).copied().unwrap_or(0))
+                + carry;
+            result.push(t as u32);
+            carry = t >> 32;
+        }
+        result.push(carry as u32);
+        result
+    }
+
+    fn big_cmp(a: &Big, b: &Big) -> std::cmp::Ordering {
+        (0..a.len().max(b.len()))
+            .rev()
+            .map(|i| {
+                a.get(i)
+                    .copied()
+                    .unwrap_or(0)
+                    .cmp(&b.get(i).copied().unwrap_or(0))
+            })
+            .find(|o| o.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    }
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            // xorshift64*
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        fn raw_decimal(&mut self) -> i128 {
+            match self.next() % 16 {
+                0 => 0,
+                1 => i128::MAX,
+                2 => i128::MIN,
+                3 => 1,
+                4 => -1,
+                5 => DECIMAL_PART_POW,
+                6 => -DECIMAL_PART_POW,
+                _ => {
+                    let random = (i128::from(self.next()) << 64) | i128::from(self.next());
+                    // We pick a random size and sometimes round to a multiple of a power of 10
+                    let mut value = random >> (self.next() % 128);
+                    if self.next().trailing_zeros() >= 2 {
+                        let pow = 10_i128.pow((self.next() % 19) as u32);
+                        value = value / pow * pow;
+                    }
+                    value
+                }
+            }
+        }
+    }
+
+    fn assert_is_truncated_quotient(
+        quotient: Option<Decimal>,
+        negative: bool,
+        numerator: &Big,
+        denominator: &Big,
+        context: &str,
+    ) {
+        // The quotient is numerator / denominator truncated toward zero
+        let two_pow_127 = big_from(1 << 127);
+        let max_abs = if negative {
+            two_pow_127
+        } else {
+            big_from((1 << 127) - 1)
+        };
+        if let Some(quotient) = quotient {
+            let abs = quotient.value.unsigned_abs();
+            assert!(
+                quotient.value == 0 || (quotient.value < 0) == negative,
+                "{context}: wrong sign"
+            );
+            let lower = big_mul(&big_from(abs), denominator);
+            let upper = big_add(&lower, denominator);
+            assert!(
+                big_cmp(&lower, numerator).is_le() && big_cmp(numerator, &upper).is_lt(),
+                "{context}: {quotient:?} is not the truncated quotient"
+            );
+        } else {
+            // The exact quotient does not fit
+            let limit = big_mul(&big_add(&max_abs, &big_from(1)), denominator);
+            assert!(
+                big_cmp(numerator, &limit).is_ge(),
+                "{context}: no value but the quotient fits"
+            );
+        }
+    }
+
+    #[test]
+    fn mul_is_the_truncated_exact_product() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let scale = big_from(DECIMAL_PART_POW as u128);
+        let mut some = 0;
+        for _ in 0..50_000 {
+            let (left, right) = (rng.raw_decimal(), rng.raw_decimal());
+            let product = big_mul(
+                &big_from(left.unsigned_abs()),
+                &big_from(right.unsigned_abs()),
+            );
+            let result = Decimal { value: left }.checked_mul(Decimal { value: right });
+            some += usize::from(result.is_some());
+            assert_is_truncated_quotient(
+                result,
+                (left < 0) != (right < 0),
+                &product,
+                &scale,
+                &format!("{left} * {right}"),
+            );
+        }
+        assert!(some > 10_000, "Too few products in range: {some}");
+    }
+
+    #[test]
+    fn div_is_the_truncated_exact_quotient() {
+        let mut rng = Rng(0xD1B5_4A32_D192_ED03);
+        let scale = big_from(DECIMAL_PART_POW as u128);
+        let mut some = 0;
+        for _ in 0..50_000 {
+            let (left, right) = (rng.raw_decimal(), rng.raw_decimal());
+            let result = Decimal { value: left }.checked_div(Decimal { value: right });
+            if right == 0 {
+                assert_eq!(result, None);
+                continue;
+            }
+            some += usize::from(result.is_some());
+            let numerator = big_mul(&big_from(left.unsigned_abs()), &scale);
+            assert_is_truncated_quotient(
+                result,
+                (left < 0) != (right < 0),
+                &numerator,
+                &big_from(right.unsigned_abs()),
+                &format!("{left} / {right}"),
+            );
+        }
+        assert!(some > 10_000, "Too few quotients in range: {some}");
     }
 }

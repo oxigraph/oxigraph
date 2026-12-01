@@ -67,6 +67,7 @@
     :repeated_blank_node
     :arithmetic_left_associative
     :arithmetic_signed_literal
+    :decimal_arithmetic_digits
     :graph_minus_graph_variable
     :pname_local_escape
     :count_skips_errors
@@ -356,6 +357,11 @@
 :arithmetic_signed_literal rdf:type mf:QueryEvaluationTest ;
     mf:name "A signed numeric literal after an operand is added to the result of the following '*' and '/' operations" ;
     mf:action [ qt:query <arithmetic_signed_literal.rq> ] ;
+    mf:result  <true.srx> .
+
+:decimal_arithmetic_digits rdf:type mf:QueryEvaluationTest ;
+    mf:name "xsd:decimal '*' and '/' truncate to 18 fractional digits instead of returning no value" ;
+    mf:action [ qt:query <decimal_arithmetic_digits.rq> ] ;
     mf:result  <true.srx> .
 
 :graph_minus_graph_variable rdf:type mf:QueryEvaluationTest ;
