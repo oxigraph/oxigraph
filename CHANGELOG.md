@@ -8,6 +8,7 @@
 - `sparopt`: `Statistics::distinct_predicate_count` and `Statistics::named_graph_count`. A predicate or a graph name bound by the left side of a for-loop join divides the number of matching quads by them.
 - `spareval`: optional `QueryableDataset` methods that give statistics to the query optimizer: `quad_count`, `distinct_subject_count`, `distinct_object_count`, `distinct_predicate_count` and `named_graph_count`. The evaluator restricts them to the query dataset (`FROM`, `FROM NAMED`).
 - SPARQL: the in-memory store gives the query optimizer the size of its shortest index list for a pattern, when this list has at most 64 quads.
+- RocksDB: `Store::update_statistics()` refreshes persisted statistics for SPARQL join ordering. `Store::optimize()` and `oxigraph optimize` also refresh them.
 
 ### Changed
 - Rust: RDF canonicalization moved to `oxrdfcanon`. Use `CanonicalizationProcessor` to canonicalize quads or triples and to compute blank node mappings.

@@ -1,20 +1,27 @@
 use crate::model::{GraphName, NamedOrBlankNode, Quad, Term};
-use crate::storage::CorruptionError;
 pub use crate::storage::error::StorageError;
 use crate::storage::numeric_encoder::{
     Decoder, EncodedQuad, EncodedTerm, StrHash, StrHashHasher, StrLookup, insert_term,
 };
+use crate::storage::{CorruptionError, Statistic};
 use dashmap::iter::Iter;
 use dashmap::mapref::entry::Entry;
 use dashmap::{DashMap, DashSet};
 use oxstr::OxString;
 use rustc_hash::FxHasher;
+use spareval::Precision;
 use std::borrow::Borrow;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::marker::PhantomData;
 use std::mem::{take, transmute};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
+
+// The memory store has no distinct counts, so patterns with a bound variable can fall
+// back to fixed estimates (e.g., 1,000 for `?s <p> ?bound`). A larger index list
+// can appear more selective than a bound lookup and cause an expensive join order.
+// Only use small lists as evidence that a pattern is selective.
+const MAX_STATISTICS_COUNT: u64 = 64;
 
 /// In-memory storage working with MVCC
 ///
@@ -227,7 +234,24 @@ impl<'a> MemoryStorageReader<'a> {
         self.storage.id2str.contains_key(key)
     }
 
-    pub fn quad_count_upper_bound(
+    pub fn statistic(&self, statistic: &Statistic) -> Precision<u64> {
+        if let Statistic::Quads(subject, predicate, object, graph_name) = statistic {
+            let count = self.quad_count_upper_bound(
+                subject.as_ref().map(EncodedTerm::from).as_ref(),
+                predicate.as_ref().map(EncodedTerm::from).as_ref(),
+                object.as_ref().map(EncodedTerm::from).as_ref(),
+                graph_name.as_ref().map(EncodedTerm::from).as_ref(),
+            );
+            if count <= MAX_STATISTICS_COUNT {
+                return Precision::Inexact(count);
+            }
+        } else if let Statistic::NamedGraphs = statistic {
+            return Precision::Inexact(self.named_graph_count_upper_bound());
+        }
+        Precision::Absent
+    }
+
+    fn quad_count_upper_bound(
         &self,
         subject: Option<&EncodedTerm>,
         predicate: Option<&EncodedTerm>,
@@ -255,7 +279,7 @@ impl<'a> MemoryStorageReader<'a> {
         }
     }
 
-    pub fn named_graph_count_upper_bound(&self) -> u64 {
+    fn named_graph_count_upper_bound(&self) -> u64 {
         self.storage
             .content
             .graphs

@@ -91,6 +91,9 @@ Use `oxigraph --help` to see the possible options when starting the server.
 It is also possible to load RDF data offline using bulk loading:
 `oxigraph load --location my_data_storage_directory --file my_file.nq`
 
+After the last load, you can run `oxigraph optimize --location my_data_storage_directory`
+to compact the database and refresh the statistics used by the SPARQL query optimizer.
+
 ## Using a Docker image
 
 ### Display the help menu

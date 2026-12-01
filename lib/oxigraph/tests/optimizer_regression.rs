@@ -45,6 +45,23 @@ SELECT * WHERE {
 #[test]
 fn optional_on_foreign_key_is_not_quadratic() -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::new()?;
+    insert_orders(&store)?;
+    check_optional_on_foreign_key(&store)
+}
+
+#[test]
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+fn optional_on_foreign_key_with_disk_statistics() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    {
+        let store = Store::open(dir.path())?;
+        insert_orders(&store)?;
+        store.optimize()?;
+    }
+    check_optional_on_foreign_key(&Store::open_read_only(dir.path())?)
+}
+
+fn insert_orders(store: &Store) -> Result<(), Box<dyn std::error::Error>> {
     let person_type = NamedNode::new("http://schema.org/Person")?;
     let order_type = NamedNode::new("http://schema.org/Order")?;
     let address_country = NamedNode::new("http://schema.org/addressCountry")?;
@@ -105,6 +122,10 @@ fn optional_on_foreign_key_is_not_quadratic() -> Result<(), Box<dyn std::error::
         }
     }
 
+    Ok(())
+}
+
+fn check_optional_on_foreign_key(store: &Store) -> Result<(), Box<dyn std::error::Error>> {
     let total_orders = N_PERSONS * ORDERS_PER_PERSON;
     // Inner BGP, when iterated per outer person via ForLoopLeftJoin, hits
     // ~total_orders work per person if it scans `?order a Order` first
@@ -114,7 +135,7 @@ fn optional_on_foreign_key_is_not_quadratic() -> Result<(), Box<dyn std::error::
 
     let (results, explanation) = SparqlEvaluator::new()
         .parse_query(QUERY)?
-        .on_store(&store)
+        .on_store(store)
         .compute_statistics()
         .explain();
     let QueryResults::Solutions(solutions) = results? else {

@@ -834,14 +834,27 @@ impl Store {
         self.storage.flush()
     }
 
-    /// Optimizes the database for future workload.
+    /// Compacts the database and refreshes the statistics used by the SPARQL query optimizer.
     ///
     /// Useful to call after a batch upload or another similar operation.
     ///
     /// <div class="warning">Can take hours on huge databases.</div>
     #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
     pub fn optimize(&self) -> Result<(), StorageError> {
-        self.storage.compact()
+        self.storage.compact()?;
+        self.update_statistics()
+    }
+
+    /// Recomputes the statistics used to estimate SPARQL join sizes.
+    ///
+    /// Scans a snapshot of the on-disk indexes. Further writes can make the estimates stale.
+    /// The summary holds one entry per distinct predicate and per `rdf:type` class
+    /// for the default graph and for all named graphs combined.
+    /// A writable store saves the summary for subsequent opens. A read-only store keeps it in memory.
+    /// In-memory stores already estimate sizes from their indexes.
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+    pub fn update_statistics(&self) -> Result<(), StorageError> {
+        self.storage.update_statistics()
     }
 
     /// Creates database backup into the `target_directory`.
