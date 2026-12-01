@@ -4,7 +4,7 @@ use libfuzzer_sys::fuzz_target;
 use oxigraph::model::Dataset;
 use oxigraph::sparql::SparqlEvaluator;
 use oxigraph::store::Store;
-use oxrdfcanon::CanonicalizationProcessor;
+use oxigraph_fuzz::canonicalization_processor;
 use spargebra::SparqlParser;
 #[cfg(feature = "rocksdb")]
 use std::env::temp_dir;
@@ -32,10 +32,6 @@ fuzz_target!(|data: sparql_smith::Update| {
             .execute();
         disk_store.validate().unwrap();
         let dataset_disk_with_opt = disk_store.iter().collect::<Result<Dataset, _>>().unwrap();
-        let processor = CanonicalizationProcessor::default();
-        let dataset_disk_with_opt = processor
-            .canonicalize_dataset(dataset_disk_with_opt)
-            .collect::<Dataset>();
 
         let memory_store = Store::new().unwrap();
         let memory_without_opt = SparqlEvaluator::new()
@@ -46,18 +42,22 @@ fuzz_target!(|data: sparql_smith::Update| {
         memory_store.validate().unwrap();
         let dataset_memory_without_opt =
             memory_store.iter().collect::<Result<Dataset, _>>().unwrap();
-        let dataset_memory_without_opt = processor
-            .canonicalize_dataset(dataset_memory_without_opt)
-            .collect::<Dataset>();
-
         assert_eq!(
             disk_with_opt.is_ok(),
             memory_without_opt.is_ok(),
             "Worked and failed depending on using optimizations: {disk_with_opt:?} {memory_without_opt:?}"
         );
-        assert_eq!(
-            dataset_disk_with_opt, dataset_memory_without_opt,
-            "With optimizations on disk:\n{dataset_disk_with_opt}\nWithout optimizations in memory:\n{dataset_memory_without_opt}"
-        );
+        let processor = canonicalization_processor();
+        if let (Ok(disk), Ok(memory)) = (
+            processor.canonicalize_dataset(dataset_disk_with_opt),
+            processor.canonicalize_dataset(dataset_memory_without_opt),
+        ) {
+            let dataset_disk_with_opt = disk.collect::<Dataset>();
+            let dataset_memory_without_opt = memory.collect::<Dataset>();
+            assert_eq!(
+                dataset_disk_with_opt, dataset_memory_without_opt,
+                "With optimizations on disk:\n{dataset_disk_with_opt}\nWithout optimizations in memory:\n{dataset_memory_without_opt}"
+            );
+        }
     }
 });

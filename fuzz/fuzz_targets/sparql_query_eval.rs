@@ -7,10 +7,9 @@ use oxigraph::sparql::{
     DefaultServiceHandler, QueryEvaluationError, QueryResults, QuerySolutionIter, SparqlEvaluator,
 };
 use oxigraph::store::Store;
-use oxigraph_fuzz::count_triple_blank_nodes;
+use oxigraph_fuzz::canonicalization_processor;
 use oxiri::Iri;
 use oxrdf::{GraphName, Term};
-use oxrdfcanon::CanonicalizationProcessor;
 use oxstr::OxString;
 use spareval::{InternalQuad, Precision, QueryEvaluator, QueryableDataset};
 use spargebra::SparqlParser;
@@ -76,27 +75,28 @@ fuzz_target!(|data: sparql_smith::Query| {
 });
 
 fn compare_results(
-    with_opt: Result<String, QueryEvaluationError>,
-    without_opt: &Result<String, QueryEvaluationError>,
+    with_opt: Result<Option<String>, QueryEvaluationError>,
+    without_opt: &Result<Option<String>, QueryEvaluationError>,
 ) {
     match (with_opt, without_opt) {
-        (Ok(with_opt), Ok(without_opt)) => assert_eq!(&with_opt, without_opt),
+        (Ok(None), Ok(_)) | (Ok(_), Ok(None)) => (),
+        (Ok(Some(with_opt)), Ok(Some(without_opt))) => assert_eq!(&with_opt, without_opt),
         (Err(_), Err(_)) => (),
         (Ok(r), Err(e)) => {
-            if r != "false" {
+            if r.as_deref() != Some("false") {
                 panic!("with optimizations passed whereas without optimizations failed: {e}")
             }
         }
         (Err(e), Ok(r)) => {
-            if r != "false" {
+            if r.as_deref() != Some("false") {
                 panic!("without optimizations passed whereas with optimizations failed: {e}")
             }
         }
     }
 }
 
-fn query_results_key(results: QueryResults, is_reduced: bool) -> String {
-    match results {
+fn query_results_key(results: QueryResults, is_reduced: bool) -> Option<String> {
+    Some(match results {
         QueryResults::Solutions(iter) => {
             // TODO: ordering
             let mut b = iter
@@ -119,23 +119,17 @@ fn query_results_key(results: QueryResults, is_reduced: bool) -> String {
         }
         QueryResults::Graph(iter) => {
             let graph = iter.filter_map(Result::ok).collect::<Graph>();
-            if graph
-                .iter()
-                .map(|t| count_triple_blank_nodes(&t))
-                .sum::<usize>()
-                > 4
-            {
-                return String::new(); // canonicalization might be too slow
-            };
-            let mut triples = CanonicalizationProcessor::default()
+            let processor = canonicalization_processor();
+            let mut triples = processor
                 .canonicalize_graph(graph)
+                .ok()?
                 .map(|t| t.to_string())
                 .collect::<Vec<_>>();
             triples.sort_unstable();
             triples.join("\n")
         }
         QueryResults::Boolean(bool) => if bool { "true" } else { "false" }.into(),
-    }
+    })
 }
 
 #[derive(Clone)]

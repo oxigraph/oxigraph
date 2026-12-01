@@ -3,7 +3,7 @@ use oxigraph::model::{Dataset, Quad};
 use oxrdfcanon::{
     CanonicalizationAlgorithm, CanonicalizationHashAlgorithm, CanonicalizationProcessor,
 };
-use pyo3::exceptions::PyKeyError;
+use pyo3::exceptions::{PyKeyError, PyRuntimeError};
 use pyo3::prelude::*;
 use std::collections::HashMap;
 use std::fmt;
@@ -196,7 +196,12 @@ impl PyDataset {
     ///
     /// :param algorithm: the canonicalization algorithm to use.
     /// :type algorithm: CanonicalizationAlgorithm
+    /// :param complexity_limit: the work budget per blank node with a shared first-degree hash.
+    ///     The total budget applies separately to N-degree hash calls and permutations.
+    ///     Use a nonnegative integer or None for unlimited work (the default).
+    /// :type complexity_limit: int or None, optional
     /// :rtype: None
+    /// :raises RuntimeError: if the dataset is too complex to canonicalize.
     ///
     /// >>> d1 = Dataset([Quad(BlankNode(), NamedNode('http://example.com/p'), BlankNode())])
     /// >>> d2 = Dataset([Quad(BlankNode(), NamedNode('http://example.com/p'), BlankNode())])
@@ -206,10 +211,19 @@ impl PyDataset {
     /// >>> d2.canonicalize(CanonicalizationAlgorithm.UNSTABLE)
     /// >>> d1 == d2
     /// True
-    fn canonicalize(&mut self, algorithm: &PyCanonicalizationAlgorithm) {
-        self.inner = CanonicalizationProcessor::new(algorithm.inner)
+    #[pyo3(signature = (algorithm, complexity_limit = None))]
+    fn canonicalize(
+        &mut self,
+        algorithm: &PyCanonicalizationAlgorithm,
+        complexity_limit: Option<usize>,
+    ) -> PyResult<()> {
+        let canonicalized = algorithm
+            .processor(complexity_limit)
             .canonicalize_dataset(&self.inner)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
             .collect();
+        self.inner = canonicalized;
+        Ok(())
     }
 
     /// Returns a map between the current dataset blank node and the canonicalized blank node
@@ -219,20 +233,29 @@ impl PyDataset {
     ///
     /// :param algorithm: the canonicalization algorithm to use.
     /// :type algorithm: CanonicalizationAlgorithm
+    /// :param complexity_limit: the work budget per blank node with a shared first-degree hash.
+    ///     See :py:func:`canonicalize` for how the budget is applied. Defaults to None.
+    /// :type complexity_limit: int or None, optional
     /// :rtype: dict[BlankNode, BlankNode]
+    /// :raises RuntimeError: if the dataset is too complex to canonicalize.
     ///
     /// >>> d1 = Dataset([Quad(BlankNode('a'), NamedNode('http://example.com/p'), Literal('b'))])
     /// >>> d1.canonicalize_blank_nodes(CanonicalizationAlgorithm.RDFC_1_0)
     /// {<BlankNode value=a>: <BlankNode value=c14n0>}
+    #[pyo3(signature = (algorithm, complexity_limit = None))]
     fn canonicalize_blank_nodes(
         &self,
         algorithm: &PyCanonicalizationAlgorithm,
-    ) -> HashMap<PyBlankNode, PyBlankNode> {
+        complexity_limit: Option<usize>,
+    ) -> PyResult<HashMap<PyBlankNode, PyBlankNode>> {
         let quads: Vec<_> = self.inner.iter().collect();
-        CanonicalizationProcessor::canonicalize_dataset_blank_nodes(quads.iter(), algorithm.inner)
+        Ok(algorithm
+            .processor(complexity_limit)
+            .canonicalize_dataset_blank_nodes(quads.iter())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
             .into_iter()
             .map(|(k, v)| (k.into(), v.into()))
-            .collect()
+            .collect())
     }
 
     fn __bool__(&self) -> bool {
@@ -296,6 +319,17 @@ pub struct PyCanonicalizationAlgorithm {
     inner: CanonicalizationAlgorithm,
 }
 
+impl PyCanonicalizationAlgorithm {
+    fn processor(&self, complexity_limit: Option<usize>) -> CanonicalizationProcessor {
+        let mut processor = CanonicalizationProcessor::new(self.inner);
+        if let Some(limit) = complexity_limit {
+            processor = processor.with_complexity_limit(limit)
+        }
+        processor
+    }
+}
+
+#[expect(clippy::multiple_inherent_impl)]
 #[pymethods]
 impl PyCanonicalizationAlgorithm {
     /// The algorithm preferred by PyOxigraph.

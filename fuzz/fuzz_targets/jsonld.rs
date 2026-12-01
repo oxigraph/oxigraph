@@ -1,10 +1,9 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use oxigraph_fuzz::count_quad_blank_nodes;
+use oxigraph_fuzz::canonicalization_processor;
 use oxjsonld::{JsonLdParser, JsonLdProcessingMode, JsonLdProfile, JsonLdSerializer};
 use oxrdf::Dataset;
-use oxrdfcanon::CanonicalizationProcessor;
 
 fn parse(
     input: &[u8],
@@ -79,46 +78,43 @@ fuzz_target!(|data: &[u8]| {
         assert!(errors_lenient_1_1.is_empty());
     }
 
-    let bnodes_count = quads
-        .iter()
-        .map(|q| count_quad_blank_nodes(&q))
-        .sum::<usize>();
-
-    if errors_streaming.is_empty() && bnodes_count <= 4 {
-        let processor = CanonicalizationProcessor::default();
-        quads = processor.canonicalize_dataset(quads).collect::<Dataset>();
-        let quads_streaming = processor
-            .canonicalize_dataset(quads_streaming)
-            .collect::<Dataset>();
-        assert_eq!(
-            quads,
-            quads_streaming,
-            "Buffering:\n{}\nStreaming:\n{}",
-            String::from_utf8_lossy(&serialize_quads(&quads, Vec::new(), None)),
-            String::from_utf8_lossy(&serialize_quads(&quads_streaming, Vec::new(), None))
-        );
+    let processor = canonicalization_processor();
+    if errors_streaming.is_empty() {
+        let buffered = processor
+            .canonicalize_dataset(&quads)
+            .map(Iterator::collect);
+        if let (Ok(buffered), Ok(streaming)) =
+            (buffered, processor.canonicalize_dataset(quads_streaming))
+        {
+            quads = buffered;
+            let quads_streaming = streaming.collect::<Dataset>();
+            assert_eq!(
+                quads,
+                quads_streaming,
+                "Buffering:\n{}\nStreaming:\n{}",
+                String::from_utf8_lossy(&serialize_quads(&quads, Vec::new(), None)),
+                String::from_utf8_lossy(&serialize_quads(&quads_streaming, Vec::new(), None))
+            );
+        }
     }
 
     let data_str = String::from_utf8_lossy(data);
-    if bnodes_count <= 4
-        && !data_str.contains("\"@included\"")
-        && !data_str.contains("\"@direction\"")
-    {
+    if !data_str.contains("\"@included\"") && !data_str.contains("\"@direction\"") {
         // @included and @direction are ignored when processing mode is json-ld-1.0, leading to silent different outputs...
-        let processor = CanonicalizationProcessor::default();
-        let quads_lenient_1_1 = processor
-            .canonicalize_dataset(quads_lenient_1_1)
-            .collect::<Dataset>();
-        let quads_lenient_1_0 = processor
-            .canonicalize_dataset(quads_lenient_1_0)
-            .collect::<Dataset>();
-        assert_eq!(
-            quads_lenient_1_1,
-            quads_lenient_1_0,
-            "Lenient 1.1:\n{}\nLenient 1.0:\n{}",
-            String::from_utf8_lossy(&serialize_quads(&quads_lenient_1_1, Vec::new(), None)),
-            String::from_utf8_lossy(&serialize_quads(&quads_lenient_1_0, Vec::new(), None))
-        );
+        if let (Ok(lenient_1_1), Ok(lenient_1_0)) = (
+            processor.canonicalize_dataset(quads_lenient_1_1),
+            processor.canonicalize_dataset(quads_lenient_1_0),
+        ) {
+            let quads_lenient_1_1 = lenient_1_1.collect::<Dataset>();
+            let quads_lenient_1_0 = lenient_1_0.collect::<Dataset>();
+            assert_eq!(
+                quads_lenient_1_1,
+                quads_lenient_1_0,
+                "Lenient 1.1:\n{}\nLenient 1.0:\n{}",
+                String::from_utf8_lossy(&serialize_quads(&quads_lenient_1_1, Vec::new(), None)),
+                String::from_utf8_lossy(&serialize_quads(&quads_lenient_1_0, Vec::new(), None))
+            );
+        }
     }
 
     // We serialize

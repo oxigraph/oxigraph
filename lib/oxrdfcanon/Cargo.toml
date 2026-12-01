@@ -17,6 +17,7 @@ rdf-12 = ["oxrdf/rdf-12"]
 rdfc-10 = ["dep:hex", "dep:sha2"]
 
 [dependencies]
+thiserror.workspace = true
 hex = { workspace = true, optional = true }
 oxrdf.workspace = true
 oxstr.workspace = true

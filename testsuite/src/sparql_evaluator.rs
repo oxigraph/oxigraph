@@ -253,11 +253,11 @@ fn evaluate_update_evaluation_test(test: &Test) -> Result<()> {
     let store_dataset: Dataset = store.iter().collect::<Result<_, _>>()?;
     let processor = CanonicalizationProcessor::default();
     let store_dataset = processor
-        .canonicalize_dataset(store_dataset)
+        .canonicalize_dataset(store_dataset)?
         .collect::<Dataset>();
     let result_store_dataset: Dataset = result_store.iter().collect::<Result<_, _>>()?;
     let result_store_dataset = processor
-        .canonicalize_dataset(result_store_dataset)
+        .canonicalize_dataset(result_store_dataset)?
         .collect::<Dataset>();
     ensure!(
         store_dataset == result_store_dataset,
@@ -587,7 +587,7 @@ impl StaticQueryResults {
             }
         } else {
             let processor = CanonicalizationProcessor::default();
-            let graph = processor.canonicalize_graph(graph).collect::<Graph>();
+            let graph = processor.canonicalize_graph(graph)?.collect::<Graph>();
             Ok(Self::Graph(Box::new(graph)))
         }
     }

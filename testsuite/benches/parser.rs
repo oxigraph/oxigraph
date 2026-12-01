@@ -210,6 +210,7 @@ fn canonicalization_bench(c: &mut Criterion) {
                 drop(
                     processor
                         .canonicalize_dataset(&dataset)
+                        .unwrap()
                         .collect::<Dataset>(),
                 );
             });

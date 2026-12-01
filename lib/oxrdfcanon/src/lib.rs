@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256, Sha384};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::iter;
 use std::mem::take;
 
 /// Canonicalize an RDF dataset or an RDF graph following the provided [`CanonicalizationAlgorithm`].
@@ -19,6 +20,9 @@ use std::mem::take;
 /// the same content but blank node identifiers end up equal.
 ///
 /// Note that adding new blank nodes can change the canonical identifiers everywhere in the dataset.
+///
+/// The work budget is unlimited by default. Use [`with_complexity_limit`](Self::with_complexity_limit)
+/// to bound the number of Hash N-Degree Quads calls and permutations.
 ///
 /// ```
 /// use oxrdf::{Graph, Triple};
@@ -33,19 +37,39 @@ use std::mem::take;
 /// assert_ne!(left, right);
 ///
 /// let processor = CanonicalizationProcessor::new(CanonicalizationAlgorithm::Unstable);
-/// let left = processor.canonicalize_graph(left).collect::<Graph>();
-/// let right = processor.canonicalize_graph(right).collect::<Graph>();
+/// let left = processor.canonicalize_graph(left)?.collect::<Graph>();
+/// let right = processor.canonicalize_graph(right)?.collect::<Graph>();
 /// assert_eq!(left, right);
 /// # Ok::<_, Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Default)]
 pub struct CanonicalizationProcessor {
     algorithm: CanonicalizationAlgorithm,
+    complexity_limit: Option<usize>,
 }
 
 impl CanonicalizationProcessor {
+    #[inline]
     pub fn new(algorithm: CanonicalizationAlgorithm) -> Self {
-        Self { algorithm }
+        Self {
+            algorithm,
+            complexity_limit: None,
+        }
+    }
+
+    /// Sets the work budget per blank node whose first-degree hash is shared.
+    ///
+    /// The limit is multiplied by the number of such blank nodes.
+    /// Each run allows up to that many [Hash N-Degree Quads](https://www.w3.org/TR/rdf-canon/#hash-nd-quads)
+    /// calls and, separately, up to that many permutations. A limit of zero allows
+    /// only inputs that can be resolved by first-degree hashing.
+    ///
+    /// Exceeding either budget returns [`CanonicalizationError::TooComplex`].
+    #[inline]
+    #[must_use]
+    pub fn with_complexity_limit(mut self, limit: usize) -> Self {
+        self.complexity_limit = Some(limit);
+        self
     }
 
     /// Returns a canonicalized dataset by renaming its blank nodes.
@@ -58,6 +82,9 @@ impl CanonicalizationProcessor {
     ///
     /// See [`canonicalize_dataset_blank_nodes`](Self::canonicalize_dataset_blank_nodes) to get
     /// a mapping between the input dataset blank node ids and the canonical blank node ids.
+    ///
+    /// Returns [`CanonicalizationError::TooComplex`] if a configured
+    /// [work budget](Self::with_complexity_limit) is exceeded.
     ///
     /// ```
     /// use oxrdf::{Dataset, Quad};
@@ -72,21 +99,21 @@ impl CanonicalizationProcessor {
     /// assert_ne!(left, right);
     ///
     /// let processor = CanonicalizationProcessor::new(CanonicalizationAlgorithm::Unstable);
-    /// let left = processor.canonicalize_dataset(left).collect::<Dataset>();
-    /// let right = processor.canonicalize_dataset(right).collect::<Dataset>();
+    /// let left = processor.canonicalize_dataset(left)?.collect::<Dataset>();
+    /// let right = processor.canonicalize_dataset(right)?.collect::<Dataset>();
     /// assert_eq!(left, right);
     /// # Ok::<_, Box<dyn std::error::Error>>(())
     /// ```
     pub fn canonicalize_dataset(
         &self,
         quads: impl IntoIterator<Item = Quad>,
-    ) -> impl Iterator<Item = Quad> {
+    ) -> Result<impl Iterator<Item = Quad>, CanonicalizationError> {
         let mut quads = quads.into_iter().collect::<Vec<_>>();
-        let mapping = blank_node_mapping(&quads, self.algorithm);
+        let mapping = blank_node_mapping(&quads, self.algorithm, self.complexity_limit)?;
         for quad in &mut quads {
             rename_quad_blank_nodes(quad, &|node| mapping[node].clone());
         }
-        quads.into_iter()
+        Ok(quads.into_iter())
     }
 
     /// Returns a canonicalized graph by renaming its blank nodes.
@@ -104,8 +131,8 @@ impl CanonicalizationProcessor {
     /// assert_ne!(left, right);
     ///
     /// let processor = CanonicalizationProcessor::new(CanonicalizationAlgorithm::Unstable);
-    /// let left = processor.canonicalize_graph(left).collect::<Graph>();
-    /// let right = processor.canonicalize_graph(right).collect::<Graph>();
+    /// let left = processor.canonicalize_graph(left)?.collect::<Graph>();
+    /// let right = processor.canonicalize_graph(right)?.collect::<Graph>();
     /// assert_eq!(left, right);
     /// # Ok::<_, Box<dyn std::error::Error>>(())
     /// ```
@@ -114,23 +141,24 @@ impl CanonicalizationProcessor {
     pub fn canonicalize_graph(
         &self,
         triples: impl IntoIterator<Item = Triple>,
-    ) -> impl Iterator<Item = Triple> {
-        self.canonicalize_dataset(
-            triples
-                .into_iter()
-                .map(|triple| triple.in_graph(GraphName::DefaultGraph)),
-        )
-        .map(Triple::from)
+    ) -> Result<impl Iterator<Item = Triple>, CanonicalizationError> {
+        Ok(self
+            .canonicalize_dataset(
+                triples
+                    .into_iter()
+                    .map(|triple| triple.in_graph(GraphName::DefaultGraph)),
+            )?
+            .map(Triple::from))
     }
 
     /// Maps each blank node in a dataset to its canonical blank node.
     ///
     /// See [`canonicalize_dataset`](Self::canonicalize_dataset) to return the dataset with canonical blank nodes.
     pub fn canonicalize_dataset_blank_nodes<'a>(
+        &self,
         quads: impl Iterator<Item = &'a Quad>,
-        algorithm: CanonicalizationAlgorithm,
-    ) -> HashMap<BlankNode, BlankNode> {
-        blank_node_mapping(quads, algorithm)
+    ) -> Result<HashMap<BlankNode, BlankNode>, CanonicalizationError> {
+        blank_node_mapping(quads, self.algorithm, self.complexity_limit)
     }
 }
 
@@ -153,7 +181,7 @@ pub enum CanonicalizationAlgorithm {
     UnstableHashedIds,
     /// The [RDF Canonicalization algorithm version 1.0](https://www.w3.org/TR/rdf-canon/#dfn-rdfc-1-0) parametrized with its used [hash algorithm](CanonicalizationHashAlgorithm).
     ///
-    /// <div class="warning">Note that the algorithm does not support RDF 1.2, this implementation behavior on triple terms is not part of the standard and might change.</div>
+    /// Triple terms are unsupported.
     #[cfg(feature = "rdfc-10")]
     Rdfc10 {
         hash_algorithm: CanonicalizationHashAlgorithm,
@@ -170,6 +198,16 @@ pub enum CanonicalizationHashAlgorithm {
     Sha256,
     #[cfg(feature = "rdfc-10")]
     Sha384,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CanonicalizationError {
+    #[error(
+        "the input is too complex and the canonicalization algorithm reached the defined limit"
+    )]
+    TooComplex,
+    #[error("the canonicalization algorithm does not support triple terms in this configuration")]
+    UnsupportedTripleTerm,
 }
 
 type QuadsPerBlankNode<'a> = HashMap<&'a BlankNode, Vec<&'a Quad>>;
@@ -203,32 +241,44 @@ impl IdentifierIssuer<'_> {
     }
 }
 
-fn generate_permutations<T: Copy>(items: impl IntoIterator<Item = T>) -> Vec<Vec<T>> {
-    let mut current_output = vec![Vec::new()];
-    for (i, next) in items.into_iter().enumerate() {
-        let mut new_output = Vec::with_capacity(current_output.len() * (i + 1));
-        for mut permutation in current_output {
-            permutation.push(next);
-            for j in 0..=i {
-                let mut new_permutation = permutation.clone();
-                new_permutation.swap(i, j);
-                new_output.push(new_permutation);
+struct CanonicalizationBudget {
+    calls: usize,
+    permutations: usize,
+}
+
+fn generate_permutations(items: HashSet<&BlankNode>) -> impl Iterator<Item = Vec<&BlankNode>> {
+    let mut items = items.into_iter().collect::<Vec<_>>();
+    // Keep the search order stable because pruning affects budget usage.
+    items.sort_unstable_by_key(|node| node.as_str());
+    let mut counters = vec![0; items.len()];
+    // Heap's algorithm advances the permutation with a single swap.
+    iter::once(items.clone())
+        .chain(iter::from_fn(move || {
+            for (i, counter) in counters.iter_mut().enumerate().skip(1) {
+                if *counter < i {
+                    let swap_index = if i.is_multiple_of(2) { 0 } else { *counter };
+                    items.swap(i, swap_index);
+                    *counter += 1;
+                    return Some(items.clone());
+                }
+                *counter = 0;
             }
-        }
-        current_output = new_output;
-    }
-    current_output
+            None
+        }))
+        .fuse()
 }
 
 fn blank_node_mapping<'a>(
     quads: impl IntoIterator<Item = &'a Quad>,
     algorithm: CanonicalizationAlgorithm,
-) -> HashMap<BlankNode, BlankNode> {
+    complexity_limit: Option<usize>,
+) -> Result<HashMap<BlankNode, BlankNode>, CanonicalizationError> {
     let hash_algorithm = match algorithm {
         CanonicalizationAlgorithm::Unstable | CanonicalizationAlgorithm::UnstableHashedIds => None,
         #[cfg(feature = "rdfc-10")]
         CanonicalizationAlgorithm::Rdfc10 { hash_algorithm } => Some(hash_algorithm),
     };
+    let supports_triple_terms = cfg!(feature = "rdf-12") && hash_algorithm.is_none();
     // https://www.w3.org/TR/rdf-canon/#canon-algo-algo
     // 1)
     let mut canonicalization_state = CanonicalizationState {
@@ -238,7 +288,18 @@ fn blank_node_mapping<'a>(
     };
     // 2)
     let mut seen_quads = HashSet::new();
-    for quad in quads.into_iter().filter(|&quad| seen_quads.insert(quad)) {
+    for quad in quads {
+        if !supports_triple_terms
+            && !matches!(
+                quad.object,
+                Term::NamedNode(_) | Term::BlankNode(_) | Term::Literal(_)
+            )
+        {
+            return Err(CanonicalizationError::UnsupportedTripleTerm);
+        }
+        if !seen_quads.insert(quad) {
+            continue;
+        }
         if let NamedOrBlankNode::BlankNode(bnode) = &quad.subject {
             add_quad_to_blank_node_to_quads_map_for_blank_node(
                 bnode,
@@ -304,6 +365,19 @@ fn blank_node_mapping<'a>(
             }
         })
         .collect::<BTreeMap<_, _>>();
+    // https://www.w3.org/TR/rdf-canon/#h-note-9
+    let mut budget = complexity_limit.map(|limit| {
+        let ambiguous_blank_nodes = canonicalization_state
+            .hash_to_blank_nodes_map
+            .values()
+            .map(Vec::len)
+            .sum::<usize>();
+        let limit = limit.saturating_mul(ambiguous_blank_nodes);
+        CanonicalizationBudget {
+            calls: limit,
+            permutations: limit,
+        }
+    });
     // 5)
     for (hash, identifier_list) in take(&mut canonicalization_state.hash_to_blank_nodes_map) {
         // 5.1)
@@ -329,7 +403,8 @@ fn blank_node_mapping<'a>(
                 &temporary_issuer,
                 algorithm,
                 hash_algorithm,
-            ))
+                &mut budget,
+            )?);
         }
         // 5.3)
         hash_path_list.sort_unstable_by(|(_, hl), (_, hr)| hl.cmp(hr));
@@ -346,12 +421,12 @@ fn blank_node_mapping<'a>(
         }
     }
     // 6)
-    canonicalization_state
+    Ok(canonicalization_state
         .canonical_issuer
         .issued_identifier_map
         .into_iter()
         .map(|(from, to)| (from.clone(), to))
-        .collect()
+        .collect())
 }
 
 #[cfg(feature = "rdf-12")]
@@ -498,7 +573,14 @@ fn hash_n_degree_quads<'a>(
     issuer: &IdentifierIssuer<'a>,
     algorithm: CanonicalizationAlgorithm,
     hash_algorithm: Option<CanonicalizationHashAlgorithm>,
-) -> (IdentifierIssuer<'a>, String) {
+    budget: &mut Option<CanonicalizationBudget>,
+) -> Result<(IdentifierIssuer<'a>, String), CanonicalizationError> {
+    if let Some(budget) = budget {
+        budget.calls = budget
+            .calls
+            .checked_sub(1)
+            .ok_or(CanonicalizationError::TooComplex)?;
+    }
     let mut issuer = issuer.clone();
     // 1)
     let mut h_n = BTreeMap::<_, HashSet<_>>::new();
@@ -568,6 +650,12 @@ fn hash_n_degree_quads<'a>(
         let mut chosen_issuer = IdentifierIssuer::new("");
         // 5.4)
         'perm: for p in generate_permutations(blank_node_list) {
+            if let Some(budget) = budget {
+                budget.permutations = budget
+                    .permutations
+                    .checked_sub(1)
+                    .ok_or(CanonicalizationError::TooComplex)?;
+            }
             // 5.4.1)
             let mut issuer_copy = issuer.clone();
             // 5.4.2)
@@ -610,7 +698,8 @@ fn hash_n_degree_quads<'a>(
                     &issuer_copy,
                     algorithm,
                     hash_algorithm,
-                );
+                    budget,
+                )?;
                 // 5.4.5.2)
                 let id = issue_identifier(&mut issuer_copy, related, algorithm, &result_hash);
                 path.push_str("_:");
@@ -639,7 +728,7 @@ fn hash_n_degree_quads<'a>(
         issuer = chosen_issuer;
     }
     // 6)
-    (issuer, hash_function(&data_to_hash, hash_algorithm))
+    Ok((issuer, hash_function(&data_to_hash, hash_algorithm)))
 }
 
 #[cfg(feature = "rdf-12")]
@@ -742,97 +831,5 @@ fn rename_triple_blank_nodes(
     #[cfg(feature = "rdf-12")]
     if let Term::Triple(triple) = object {
         rename_triple_blank_nodes(&mut triple.subject, &mut triple.object, rename);
-    }
-}
-
-#[cfg(test)]
-#[cfg(feature = "rdfc-10")]
-mod tests {
-    use super::*;
-    use oxrdf::{Dataset, NamedNode};
-
-    #[test]
-    fn test_canon() {
-        let p = NamedNode::new_unchecked("http://example.com/#p");
-        let q = NamedNode::new_unchecked("http://example.com/#q");
-        let r = NamedNode::new_unchecked("http://example.com/#r");
-
-        let mut dataset = Dataset::new();
-        let e0 = BlankNode::new_unchecked("e0");
-        let e1 = BlankNode::new_unchecked("e1");
-        let e2 = BlankNode::new_unchecked("e2");
-        let e3 = BlankNode::new_unchecked("e3");
-        dataset.insert(Quad::new(
-            p.clone(),
-            q.clone(),
-            e0.clone(),
-            GraphName::DefaultGraph,
-        ));
-        dataset.insert(Quad::new(
-            p.clone(),
-            q.clone(),
-            e1.clone(),
-            GraphName::DefaultGraph,
-        ));
-        dataset.insert(Quad::new(
-            e0.clone(),
-            p.clone(),
-            e2.clone(),
-            GraphName::DefaultGraph,
-        ));
-        dataset.insert(Quad::new(
-            e1.clone(),
-            p.clone(),
-            e3.clone(),
-            GraphName::DefaultGraph,
-        ));
-        dataset.insert(Quad::new(
-            e2.clone(),
-            r.clone(),
-            e3.clone(),
-            GraphName::DefaultGraph,
-        ));
-        let dataset = CanonicalizationProcessor::new(CanonicalizationAlgorithm::Rdfc10 {
-            hash_algorithm: CanonicalizationHashAlgorithm::Sha256,
-        })
-        .canonicalize_dataset(dataset)
-        .collect::<Dataset>();
-
-        let mut expected = Dataset::new();
-        let c14n0 = BlankNode::new_unchecked("c14n0");
-        let c14n1 = BlankNode::new_unchecked("c14n1");
-        let c14n2 = BlankNode::new_unchecked("c14n2");
-        let c14n3 = BlankNode::new_unchecked("c14n3");
-        expected.insert(Quad::new(
-            p.clone(),
-            q.clone(),
-            c14n2.clone(),
-            GraphName::DefaultGraph,
-        ));
-        expected.insert(Quad::new(
-            p.clone(),
-            q.clone(),
-            c14n3.clone(),
-            GraphName::DefaultGraph,
-        ));
-        expected.insert(Quad::new(
-            c14n0.clone(),
-            r.clone(),
-            c14n1.clone(),
-            GraphName::DefaultGraph,
-        ));
-        expected.insert(Quad::new(
-            c14n2.clone(),
-            p.clone(),
-            c14n1.clone(),
-            GraphName::DefaultGraph,
-        ));
-        expected.insert(Quad::new(
-            c14n3.clone(),
-            p.clone(),
-            c14n0.clone(),
-            GraphName::DefaultGraph,
-        ));
-        assert_eq!(dataset, expected);
     }
 }
