@@ -3,7 +3,7 @@ use crate::storage::numeric_encoder::{
     Decoder, EncodedQuad, EncodedTerm, EncodedTriple, StrHash, StrHashHasher, StrLookup,
     insert_term,
 };
-use crate::storage::{CorruptionError, StorageError, StorageReader};
+use crate::storage::{CorruptionError, Statistic, StorageError, StorageReader};
 use oxsdatatypes::Boolean;
 use oxstr::OxString;
 use rustc_hash::FxHashMap;
@@ -17,27 +17,10 @@ use std::hash::BuildHasherDefault;
 #[cfg(feature = "rdf-12")]
 use std::sync::Arc;
 
-// The memory store has no distinct counts, so patterns with a bound variable can fall
-// back to fixed estimates (e.g., 1,000 for `?s <p> ?bound`). A larger index list
-// can appear more selective than a bound lookup and cause an expensive join order.
-// Only use small lists as evidence that a pattern is selective.
-const MAX_STATISTICS_COUNT: u64 = 64;
-
 pub struct DatasetView<'a> {
     reader: StorageReader<'a>,
     extra: RefCell<HashMap<StrHash, OxString, BuildHasherDefault<StrHashHasher>>>,
     statistics: RefCell<FxHashMap<Statistic, Precision<u64>>>,
-}
-
-#[derive(Eq, PartialEq, Hash)]
-enum Statistic {
-    QuadCount(
-        Option<Term>,
-        Option<NamedNode>,
-        Option<Term>,
-        Option<GraphName>,
-    ),
-    NamedGraphCount,
 }
 
 impl<'a> DatasetView<'a> {
@@ -65,27 +48,9 @@ impl<'a> DatasetView<'a> {
         if let Some(value) = self.statistics.borrow().get(&statistic) {
             return *value;
         }
-        let value = self.compute_statistic(&statistic);
+        let value = self.reader.statistic(&statistic);
         self.statistics.borrow_mut().insert(statistic, value);
         value
-    }
-
-    fn compute_statistic(&self, statistic: &Statistic) -> Precision<u64> {
-        if let Statistic::QuadCount(subject, predicate, object, graph_name) = statistic {
-            self.reader
-                .quad_count_upper_bound(
-                    subject.as_ref(),
-                    predicate.as_ref(),
-                    object.as_ref(),
-                    graph_name.as_ref(),
-                )
-                .filter(|count| *count <= MAX_STATISTICS_COUNT)
-                .map_or(Precision::Absent, Precision::Inexact)
-        } else {
-            self.reader
-                .named_graph_count_upper_bound()
-                .map_or(Precision::Absent, Precision::Inexact)
-        }
     }
 }
 
@@ -140,7 +105,7 @@ impl<'a> QueryableDataset<'a> for DatasetView<'a> {
         graph_name: Option<&GraphName>,
     ) -> Precision<u64> {
         self.statistic(|| {
-            Statistic::QuadCount(
+            Statistic::Quads(
                 subject.cloned(),
                 predicate.cloned(),
                 object.cloned(),
@@ -149,8 +114,28 @@ impl<'a> QueryableDataset<'a> for DatasetView<'a> {
         })
     }
 
+    fn distinct_subject_count(
+        &self,
+        predicate: Option<&NamedNode>,
+        graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        self.statistic(|| Statistic::DistinctSubjects(predicate.cloned(), graph_name.cloned()))
+    }
+
+    fn distinct_object_count(
+        &self,
+        predicate: Option<&NamedNode>,
+        graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        self.statistic(|| Statistic::DistinctObjects(predicate.cloned(), graph_name.cloned()))
+    }
+
+    fn distinct_predicate_count(&self, graph_name: Option<&GraphName>) -> Precision<u64> {
+        self.statistic(|| Statistic::DistinctPredicates(graph_name.cloned()))
+    }
+
     fn named_graph_count(&self) -> Precision<u64> {
-        self.statistic(|| Statistic::NamedGraphCount)
+        self.statistic(|| Statistic::NamedGraphs)
     }
 
     fn internalize_term(&self, term: Term) -> Result<EncodedTerm, StorageError> {
@@ -291,5 +276,86 @@ impl StrLookup for DatasetView<'_> {
         } else {
             self.reader.get_str(key)?
         })
+    }
+}
+
+#[cfg(test)]
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+mod tests {
+    use super::*;
+    use crate::model::{Quad, vocab::rdf};
+    use crate::storage::Storage;
+    use spareval::Precision::{Absent, Exact, Inexact};
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn rocksdb_statistics() -> Result<(), StorageError> {
+        let dir = tempfile::tempdir()?;
+        let s = NamedNode::new_unchecked("urn:s");
+        let p = NamedNode::new_unchecked("urn:p");
+        let class = NamedNode::new_unchecked("urn:class");
+        let g1 = NamedNode::new_unchecked("urn:g1");
+        let g2 = NamedNode::new_unchecked("urn:g2");
+        let default = Some(&GraphName::DefaultGraph);
+        {
+            let storage = Storage::open(dir.path())?;
+            let mut writer = storage.start_transaction()?;
+            for graph in [
+                GraphName::DefaultGraph,
+                g1.clone().into(),
+                g2.clone().into(),
+            ] {
+                writer.insert(Quad::new(s.clone(), rdf::TYPE, class.clone(), graph));
+            }
+            writer.insert(Quad::new(s.clone(), p.clone(), class.clone(), g1.clone()));
+            writer.insert_named_graph(NamedNode::new_unchecked("urn:empty").into());
+            writer.commit()?;
+
+            let before = DatasetView::new(storage.snapshot());
+            assert_eq!(before.named_graph_count(), Absent);
+            storage.update_statistics()?;
+            let mut writer = storage.start_transaction()?;
+            writer.insert(Quad::new(
+                s.clone(),
+                p.clone(),
+                s.clone(),
+                GraphName::DefaultGraph,
+            ));
+            writer.commit()?;
+        }
+        let storage = Storage::open_read_only(dir.path())?;
+        let dataset = DatasetView::new(storage.snapshot());
+        assert_eq!(dataset.named_graph_count(), Inexact(3));
+        assert_eq!(dataset.quad_count(None, None, None, default), Inexact(1));
+        assert_eq!(dataset.quad_count(None, None, None, None), Inexact(3));
+        assert_eq!(
+            dataset.quad_count(None, None, None, Some(&g1.into())),
+            Absent
+        );
+        assert_eq!(dataset.distinct_predicate_count(None), Inexact(2));
+        assert_eq!(dataset.distinct_subject_count(None, None), Inexact(1));
+        assert_eq!(
+            dataset.distinct_subject_count(Some(&rdf::TYPE), None),
+            Inexact(1)
+        );
+        assert_eq!(
+            dataset.distinct_object_count(Some(&rdf::TYPE), None),
+            Inexact(1)
+        );
+        assert_eq!(
+            dataset.quad_count(None, Some(&rdf::TYPE), Some(&class.into()), None),
+            Inexact(2)
+        );
+        let missing = NamedNode::new_unchecked("urn:missing").into();
+        assert_eq!(
+            dataset.quad_count(Some(&missing), Some(&p), None, default),
+            Exact(0)
+        );
+
+        storage.update_statistics()?;
+        let updated = DatasetView::new(storage.snapshot());
+        assert_eq!(updated.quad_count(None, None, None, default), Inexact(2));
+        assert_eq!(dataset.quad_count(None, None, None, default), Inexact(1));
+        Ok(())
     }
 }

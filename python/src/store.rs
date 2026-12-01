@@ -836,7 +836,7 @@ impl PyStore {
         py.detach(|| self.inner.flush().map_err(map_storage_error))
     }
 
-    /// Optimizes the database for future workload.
+    /// Compacts an on-disk database and refreshes its SPARQL optimizer statistics.
     ///
     /// Useful to call after a batch upload or another similar operation.
     ///

@@ -16,6 +16,7 @@ use crate::storage::numeric_encoder::{
     Decoder, EncodedQuad, EncodedTerm, EncodedTriple, StrHash, StrHashHasher, StrLookup,
     insert_term,
 };
+use crate::storage::rocksdb_statistics::{GraphStatistics, RocksDbStatistics};
 use crate::storage::rocksdb_wrapper::{
     ColumnFamily, ColumnFamilyDefinition, Db, DbOptions, Iter, ReadableTransaction, Reader,
     Transaction,
@@ -34,7 +35,7 @@ use std::hash::Hash;
 use std::mem::take;
 use std::path::{Path, PathBuf};
 use std::str::Utf8Error;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::{io, thread};
 
@@ -52,6 +53,7 @@ const DPOS_CF: &str = "dpos";
 const DOSP_CF: &str = "dosp";
 const GRAPHS_CF: &str = "graphs";
 const DEFAULT_CF: &str = "default";
+const STATISTICS_KEY: &[u8] = b"oxstats";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RocksDbStorageOptions {
@@ -84,6 +86,7 @@ pub struct RocksDbStorage {
     dpos_cf: ColumnFamily,
     dosp_cf: ColumnFamily,
     graphs_cf: ColumnFamily,
+    statistics: Arc<Mutex<Option<Arc<RocksDbStatistics>>>>,
 }
 
 impl RocksDbStorage {
@@ -178,8 +181,14 @@ impl RocksDbStorage {
     }
 
     fn setup(db: Db) -> Result<Self, StorageError> {
+        let default_cf = db.column_family(DEFAULT_CF)?;
+        let statistics = db
+            .get(&default_cf, STATISTICS_KEY)?
+            .and_then(|value| RocksDbStatistics::decode(&value))
+            .map(Arc::new);
         let this = Self {
-            default_cf: db.column_family(DEFAULT_CF)?,
+            default_cf,
+            statistics: Arc::new(Mutex::new(statistics)),
             id2str_cf: db.column_family(ID2STR_CF)?,
             spog_cf: db.column_family(SPOG_CF)?,
             posg_cf: db.column_family(POSG_CF)?,
@@ -427,8 +436,17 @@ impl RocksDbStorage {
     }
 
     pub fn snapshot(&self) -> RocksDbStorageReader<'static> {
+        self.reader(self.db.snapshot())
+    }
+
+    fn reader<'a>(&self, reader: Reader<'a>) -> RocksDbStorageReader<'a> {
         RocksDbStorageReader {
-            reader: self.db.snapshot(),
+            reader,
+            statistics: self
+                .statistics
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
             storage: self.clone(),
         }
     }
@@ -453,6 +471,33 @@ impl RocksDbStorage {
 
     pub fn flush(&self) -> Result<(), StorageError> {
         self.db.flush()
+    }
+
+    pub fn update_statistics(&self) -> Result<(), StorageError> {
+        let reader = self.snapshot();
+        let summary = RocksDbStatistics {
+            default_graph: GraphStatistics::collect(
+                reader.dspo_quads(&[]),
+                reader.dpos_quads(&[]),
+            )?,
+            named_graphs: GraphStatistics::collect(reader.spog_quads(&[]), reader.posg_quads(&[]))?,
+            named_graph_count: reader
+                .reader
+                .len(&self.graphs_cf)?
+                .try_into()
+                .unwrap_or(u64::MAX),
+        };
+        let bytes = self.db.is_writable().then(|| summary.encode());
+        // Publish the same summary to the store and to new readers.
+        let mut statistics = self
+            .statistics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(bytes) = bytes {
+            self.db.insert(&self.default_cf, STATISTICS_KEY, &bytes)?;
+        }
+        *statistics = Some(Arc::new(summary));
+        Ok(())
     }
 
     pub fn compact(&self) -> Result<(), StorageError> {
@@ -490,11 +535,16 @@ impl RocksDbStorage {
 #[derive(Clone)]
 #[must_use]
 pub struct RocksDbStorageReader<'a> {
+    statistics: Option<Arc<RocksDbStatistics>>,
     reader: Reader<'a>,
     storage: RocksDbStorage,
 }
 
 impl<'a> RocksDbStorageReader<'a> {
+    pub(super) fn statistics(&self) -> Option<&RocksDbStatistics> {
+        self.statistics.as_deref()
+    }
+
     pub fn len(&self) -> Result<usize, StorageError> {
         Ok(self.reader.len(&self.storage.gspo_cf)? + self.reader.len(&self.storage.dspo_cf)?)
     }
@@ -1353,10 +1403,7 @@ pub struct RocksDbStorageReadableTransaction<'a> {
 
 impl RocksDbStorageReadableTransaction<'_> {
     pub fn reader(&self) -> RocksDbStorageReader<'_> {
-        RocksDbStorageReader {
-            reader: self.transaction.reader(),
-            storage: self.storage.clone(),
-        }
+        self.storage.reader(self.transaction.reader())
     }
 
     pub fn insert(&mut self, quad: Quad) {

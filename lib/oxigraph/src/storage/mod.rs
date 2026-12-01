@@ -15,6 +15,7 @@ use crate::storage::rocksdb::{
 };
 use oxstr::OxString;
 use rustc_hash::{FxBuildHasher, FxHashSet};
+use spareval::Precision;
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 use std::path::Path;
 #[cfg(not(target_family = "wasm"))]
@@ -27,6 +28,8 @@ mod memory;
 pub mod numeric_encoder;
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 mod rocksdb;
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+mod rocksdb_statistics;
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 mod rocksdb_wrapper;
 pub mod small_string;
@@ -162,6 +165,14 @@ impl Storage {
             StorageKind::RocksDb(storage) => storage.compact(),
             StorageKind::Memory(_) => Ok(()),
         }
+    }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+    pub fn update_statistics(&self) -> Result<(), StorageError> {
+        if let StorageKind::RocksDb(storage) = &self.kind {
+            storage.update_statistics()?;
+        }
+        Ok(())
     }
 
     #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
@@ -339,35 +350,38 @@ impl<'a> StorageReader<'a> {
     }
 
     pub fn has_statistics(&self) -> bool {
-        matches!(self.kind, StorageReaderKind::Memory(_))
-    }
-
-    pub fn quad_count_upper_bound(
-        &self,
-        subject: Option<&Term>,
-        predicate: Option<&NamedNode>,
-        object: Option<&Term>,
-        graph_name: Option<&GraphName>,
-    ) -> Option<u64> {
         match &self.kind {
             #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
-            StorageReaderKind::RocksDb(_) => None,
-            StorageReaderKind::Memory(reader) => Some(reader.quad_count_upper_bound(
-                subject.map(EncodedTerm::from).as_ref(),
-                predicate.map(EncodedTerm::from).as_ref(),
-                object.map(EncodedTerm::from).as_ref(),
-                graph_name.map(EncodedTerm::from).as_ref(),
-            )),
+            StorageReaderKind::RocksDb(reader) => reader.statistics().is_some(),
+            StorageReaderKind::Memory(_) => true,
         }
     }
 
-    pub fn named_graph_count_upper_bound(&self) -> Option<u64> {
+    pub fn statistic(&self, statistic: &Statistic) -> Precision<u64> {
         match &self.kind {
             #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
-            StorageReaderKind::RocksDb(_) => None,
-            StorageReaderKind::Memory(reader) => Some(reader.named_graph_count_upper_bound()),
+            StorageReaderKind::RocksDb(reader) => {
+                reader.statistics().map_or(Precision::Absent, |summary| {
+                    summary.estimate(statistic, reader)
+                })
+            }
+            StorageReaderKind::Memory(reader) => reader.statistic(statistic),
         }
     }
+}
+
+#[derive(Eq, PartialEq, Hash)]
+pub enum Statistic {
+    Quads(
+        Option<Term>,
+        Option<NamedNode>,
+        Option<Term>,
+        Option<GraphName>,
+    ),
+    DistinctSubjects(Option<NamedNode>, Option<GraphName>),
+    DistinctObjects(Option<NamedNode>, Option<GraphName>),
+    DistinctPredicates(Option<GraphName>),
+    NamedGraphs,
 }
 
 fn hash_deduplicate<T: Eq + std::hash::Hash + Clone, E>(
