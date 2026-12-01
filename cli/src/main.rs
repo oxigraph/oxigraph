@@ -245,8 +245,6 @@ pub fn main() -> anyhow::Result<()> {
                     bail!("One or more files failed to load");
                 }
             }
-            eprintln!("Computing SPARQL optimizer statistics");
-            store.update_statistics()?;
             eprintln!(
                 "If you plan to run a read-heavy workload, consider running `oxigraph optimize -l {}` before",
                 location.display()
