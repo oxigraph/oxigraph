@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@v2.90.6
+      - uses: taiki-e/install-action@v2.90.8
         with: { tool: taplo }
       - run: taplo check
 
@@ -176,7 +176,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@v2.90.6
+      - uses: taiki-e/install-action@v2.90.8
         with: { tool: cargo-deny }
       - run: cargo deny check
 
@@ -188,7 +188,7 @@ jobs:
           submodules: true
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
-      - uses: taiki-e/install-action@v2.90.6
+      - uses: taiki-e/install-action@v2.90.8
         with: { tool: cargo-semver-checks }
       - uses: actions/cache@v6.1.0
         with:
@@ -311,7 +311,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
         with:
           target: wasm32-wasip1
-      - uses: taiki-e/install-action@v2.90.6
+      - uses: taiki-e/install-action@v2.90.8
         with: { tool: "wasmtime" }
       - run: cargo test --target wasm32-wasip1 --workspace --exclude oxigraph-js --exclude oxigraph-cli --exclude oxigraph-testsuite --exclude oxrocksdb-sys --exclude pyoxigraph
         env:
@@ -407,7 +407,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@v2.90.6
+      - uses: taiki-e/install-action@v2.90.8
         with: { tool: typos-cli }
       - run: typos
 
@@ -510,10 +510,10 @@ jobs:
           key: bench-data-${{ hashFiles('lib/oxigraph/benches/data') }}
           restore-keys: |
             bench-data
-      - uses: taiki-e/install-action@v2.90.6
+      - uses: taiki-e/install-action@v2.90.8
         with: { tool: cargo-codspeed }
       - run: cargo codspeed build -p oxigraph --features http-client-native-tls
-      - uses: CodSpeedHQ/action@v5.6.3
+      - uses: CodSpeedHQ/action@v5.8.0
         with:
           run: cargo codspeed run
           mode: simulation
@@ -529,10 +529,10 @@ jobs:
           submodules: true
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
-      - uses: taiki-e/install-action@v2.90.6
+      - uses: taiki-e/install-action@v2.90.8
         with: { tool: cargo-codspeed }
       - run: cargo codspeed build -p oxigraph-testsuite
-      - uses: CodSpeedHQ/action@v5.6.3
+      - uses: CodSpeedHQ/action@v5.8.0
         with:
           run: cargo codspeed run
           mode: simulation
@@ -550,7 +550,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
         with:
           component: llvm-tools-preview
-      - uses: taiki-e/install-action@v2.90.6
+      - uses: taiki-e/install-action@v2.90.8
         with: { tool: cargo-llvm-cov }
       - run: cargo llvm-cov --features oxrdfio/async-tokio,sparesults/async-tokio --codecov --output-path codecov.json
         env:
@@ -570,6 +570,6 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: zizmorcore/zizmor-action@v0.9.0
+      - uses: zizmorcore/zizmor-action@v0.9.2
         with:
           strict-collection: true
