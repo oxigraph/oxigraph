@@ -1,6 +1,7 @@
 # [Unreleased]
 
 ### Added
+- `sparopt`: inner hash joins can use `JoinAlgorithm::HashBuildRightProbeLeft` to build the hash table from the input estimated to have fewer rows.
 - `sparopt`: the `Statistics` trait and `Optimizer::optimize_query_expression_with`. The join reordering then estimates the size of each quad pattern from the number of matching quads, and of distinct subjects and objects of its predicate, in the queried graph. Without statistics, the estimates don't change.
 - `oxigraph`: `Store::count_quads_for_pattern`, `Snapshot::count_quads_for_pattern` and `Transaction::count_quads_for_pattern`, returning how many quads match a pattern without building the `Quad`s.
 - Python: the `Store.count_quads_for_pattern` method, counting the quads matching a pattern without building the `Quad` objects.

@@ -1436,6 +1436,44 @@ mod tests {
     }
 
     #[test]
+    fn hash_join_builds_the_smaller_right_input() {
+        let dataset = Dataset::from_iter(["urn:p", "urn:q"].map(|predicate| {
+            Quad::new(
+                NamedNode::new_unchecked("urn:a"),
+                NamedNode::new_unchecked(predicate),
+                Literal::from(1),
+                GraphName::DefaultGraph,
+            )
+        }));
+        let query = SparqlParser::new()
+            .parse_query(
+                "SELECT * WHERE {
+                    VALUES ?x { <urn:a> <urn:a> }
+                    ?x ?p ?y
+                    { SELECT DISTINCT ?y WHERE { VALUES ?y { 1 2 3 } } }
+                }",
+            )
+            .unwrap();
+        let (results, explanation) = QueryEvaluator::new()
+            .compute_statistics()
+            .prepare(&query)
+            .explain(&dataset);
+        let QueryResults::Solutions(mut solutions) = results.unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(
+            solutions.next().unwrap().unwrap().get("y"),
+            Some(&Literal::from(1).into())
+        );
+        // The first answer consumes the entire build input and only one probe row.
+        let join = &explanation.inner.children[0];
+        assert_eq!(join.label, "Join(HashBuildRightProbeLeft, keys = ?y)");
+        assert_eq!(join.children[0].exec_count.get(), 1);
+        assert_eq!(join.children[1].exec_count.get(), 3);
+        assert_eq!(solutions.collect::<Result<Vec<_>, _>>().unwrap().len(), 3);
+    }
+
+    #[test]
     fn explain_formats_expressions() {
         let query = SparqlParser::new()
             .parse_query("SELECT * WHERE { ?s ?p ?o FILTER(?o IN (1, 2)) }")

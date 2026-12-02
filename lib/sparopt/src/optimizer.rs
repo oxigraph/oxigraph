@@ -974,21 +974,23 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                                     &output_types,
                                 ),
                             ),
-                            _ => QueryExpression::join(
-                                output,
-                                self.plan_join_operand(
+                            _ => {
+                                let next = self.plan_join_operand(
                                     to_reorder[next_id].clone(),
                                     original,
                                     input_types,
-                                ),
-                                JoinAlgorithm::HashBuildLeftProbeRight {
-                                    keys: join_key_variables(
+                                );
+                                let algorithm = hash_join_algorithm(
+                                    left_rows,
+                                    estimate(&next, input_types, self.statistics).rows,
+                                    join_key_variables(
                                         &output_types,
                                         &to_reorder_types[next_id],
                                         input_types,
                                     ),
-                                },
-                            ),
+                                );
+                                QueryExpression::join(output, next, algorithm)
+                            }
                         };
                         output_types.intersect_with(to_reorder_types[next_id].clone());
                     }
@@ -1002,21 +1004,12 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                             &infer_query_expression_types(&right, input_types.clone()),
                             input_types,
                         );
-                        if estimate(&left, input_types, self.statistics).rows
-                            <= estimate(&right, input_types, self.statistics).rows
-                        {
-                            QueryExpression::join(
-                                left,
-                                right,
-                                JoinAlgorithm::HashBuildLeftProbeRight { keys },
-                            )
-                        } else {
-                            QueryExpression::join(
-                                right,
-                                left,
-                                JoinAlgorithm::HashBuildLeftProbeRight { keys },
-                            )
-                        }
+                        let algorithm = hash_join_algorithm(
+                            estimate(&left, input_types, self.statistics).rows,
+                            estimate(&right, input_types, self.statistics).rows,
+                            keys,
+                        );
+                        QueryExpression::join(left, right, algorithm)
                     })
                     .unwrap()
             }
@@ -1642,7 +1635,9 @@ fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
         QueryExpression::Join {
             left,
             right,
-            algorithm: JoinAlgorithm::HashBuildLeftProbeRight { keys },
+            algorithm:
+                JoinAlgorithm::HashBuildLeftProbeRight { keys }
+                | JoinAlgorithm::HashBuildRightProbeLeft { keys },
         } => child(left, input_types).hash_join(child(right, input_types), keys),
         QueryExpression::LeftJoin {
             left,
@@ -1753,6 +1748,14 @@ fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
                 ..inner
             }
         }
+    }
+}
+
+fn hash_join_algorithm(left_size: u64, right_size: u64, keys: Vec<Variable>) -> JoinAlgorithm {
+    if left_size <= right_size {
+        JoinAlgorithm::HashBuildLeftProbeRight { keys }
+    } else {
+        JoinAlgorithm::HashBuildRightProbeLeft { keys }
     }
 }
 
