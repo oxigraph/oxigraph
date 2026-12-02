@@ -32,6 +32,7 @@
     :empty_union
     :implicit_grouping_on_empty
     :bgp_join_reordering
+    :cartesian_product_order
     :optional_lateral_reordering
     :nested_bind_lateral_reordering
     :lateral_optional_service
@@ -168,6 +169,11 @@
     mf:name "BGP join reordering" ;
     mf:action <bgp_join_reordering_input.rq> ;
     mf:result <bgp_join_reordering_output.rq> .
+
+:cartesian_product_order rdf:type ox:QueryOptimizationTest ;
+    mf:name "Building a Cartesian product from the right preserves the order of its operands" ;
+    mf:action <cartesian_product_order_input.rq> ;
+    mf:result <cartesian_product_order_output.rq> .
 
 :optional_lateral_reordering rdf:type ox:QueryOptimizationTest ;
     mf:name "OPTIONAL converted to LATERAL reorders inner BGP by bound input" ;
