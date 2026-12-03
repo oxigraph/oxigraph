@@ -79,6 +79,7 @@ pub struct QueryEvaluator {
     without_optimizations: bool,
     run_stats: bool,
     cancellation_token: Option<CancellationToken>,
+    now: Option<DateTime>,
 }
 
 impl Default for QueryEvaluator {
@@ -103,6 +104,7 @@ impl QueryEvaluator {
             without_optimizations: false,
             run_stats: false,
             cancellation_token: None,
+            now: None,
         }
     }
 
@@ -333,6 +335,16 @@ impl QueryEvaluator {
         self
     }
 
+    /// Sets the date and time returned by SPARQL `NOW()` for evaluations
+    /// using this evaluator, including standalone expressions.
+    ///
+    /// By default, each evaluation uses the current date and time.
+    #[must_use]
+    pub fn with_now(mut self, now: DateTime) -> Self {
+        self.now = Some(now);
+        self
+    }
+
     // Internal helper: evaluates a SPARQL expression to an ExpressionTerm against an empty dataset
     fn eval_expression_term_with_substitutions<'a>(
         &self,
@@ -427,7 +439,7 @@ impl QueryEvaluator {
         build_expression_evaluator(
             expression,
             &mut Context {
-                now: None,
+                now: self.now,
                 custom_functions: &self.custom_functions,
             },
         )
@@ -531,6 +543,7 @@ impl QueryEvaluator {
         SimpleEvaluator::new(
             dataset,
             base_iri.cloned(),
+            self.now,
             Rc::new(self.service_handler.clone()),
             Rc::new(self.custom_functions.clone()),
             Rc::new(self.custom_aggregate_functions.clone()),
@@ -1074,6 +1087,67 @@ mod tests {
     use spargebra::SparqlParser;
     use spargebra::vocab::sparql;
     use sparopt::algebra::{Expression, QueryExpression};
+
+    #[test]
+    fn now_is_shared_across_rows_and_calls() {
+        let query = SparqlParser::new()
+            .parse_query(
+                "PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+                SELECT ?first ?second ?overdue WHERE {
+                    VALUES ?row { 1 2 }
+                    BIND(NOW() AS ?first)
+                    BIND(NOW() AS ?second)
+                    BIND(?first > \"2026-12-02T12:00:00Z\"^^xsd:dateTime AS ?overdue)
+                }",
+            )
+            .unwrap();
+        let dataset = Dataset::new();
+        let first: DateTime = "2026-12-01T12:00:00Z".parse().unwrap();
+        let deadline: DateTime = "2026-12-02T12:00:00Z".parse().unwrap();
+        let second: DateTime = "2026-12-03T12:00:00Z".parse().unwrap();
+        let evaluator = QueryEvaluator::new();
+        for (evaluator, expected) in [
+            (evaluator.clone().with_now(first), Some((first, false))),
+            (
+                evaluator.clone().with_now(deadline),
+                Some((deadline, false)),
+            ),
+            (evaluator.clone().with_now(second), Some((second, true))),
+            (evaluator, None),
+        ] {
+            let QueryResults::Solutions(solutions) =
+                evaluator.prepare(&query).execute(&dataset).unwrap()
+            else {
+                panic!("expected SELECT solutions");
+            };
+            let rows = solutions.collect::<Result<Vec<_>, _>>().unwrap();
+            assert_eq!(rows.len(), 2);
+            let result = rows[0].get("first").unwrap();
+            assert!(
+                matches!(result, Term::Literal(literal) if literal.datatype() == &xsd::DATE_TIME)
+            );
+            for row in &rows {
+                assert_eq!(row.get("first"), Some(result));
+                assert_eq!(row.get("second"), Some(result));
+                if let Some((now, overdue)) = expected {
+                    assert_eq!(result, &Term::from(Literal::from(now)));
+                    assert_eq!(row.get("overdue"), Some(&Literal::from(overdue).into()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn standalone_now_uses_the_supplied_time() {
+        let now: DateTime = "2026-12-01T12:00:00Z".parse().unwrap();
+        let expression = Expression::FunctionCall(sparql::NOW, Vec::new());
+        assert_eq!(
+            QueryEvaluator::new()
+                .with_now(now)
+                .evaluate_expression(&expression, []),
+            Some(Literal::from(now).into()),
+        );
+    }
 
     struct FailingDataset {
         fail_reads: bool,

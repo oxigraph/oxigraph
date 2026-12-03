@@ -17,6 +17,7 @@ pub use crate::sparql::error::UpdateEvaluationError;
 use crate::sparql::http::HttpServiceHandler;
 pub use crate::sparql::update::{BoundPreparedSparqlUpdate, PreparedSparqlUpdate};
 use crate::store::{Store, Transaction};
+use oxsdatatypes::DateTime;
 pub use spareval::{
     AggregateFunctionAccumulator, CancellationToken, DefaultServiceHandler,
     QueryDatasetSpecification, QueryEvaluationError, QueryExplanation, QueryResults, QuerySolution,
@@ -350,6 +351,39 @@ impl SparqlEvaluator {
     /// ```
     pub fn with_cancellation_token(mut self, cancellation_token: CancellationToken) -> Self {
         self.inner = self.inner.with_cancellation_token(cancellation_token);
+        self
+    }
+
+    /// Sets the date and time returned by SPARQL `NOW()` in queries and
+    /// update expressions evaluated with this evaluator.
+    ///
+    /// By default, each evaluation uses the current date and time.
+    ///
+    /// ```
+    /// use oxigraph::model::{GraphName, Literal, NamedNode, Quad};
+    /// use oxigraph::sparql::SparqlEvaluator;
+    /// use oxigraph::store::Store;
+    ///
+    /// let now = "2026-12-01T12:00:00Z".parse()?;
+    /// let store = Store::new()?;
+    /// SparqlEvaluator::new()
+    ///     .with_now(now)
+    ///     .parse_update(
+    ///         "INSERT { <urn:example:loan> <urn:example:checkedAt> ?t }
+    ///          WHERE { BIND(NOW() AS ?t) }",
+    ///     )?
+    ///     .on_store(&store)
+    ///     .execute()?;
+    /// assert!(store.contains(&Quad::new(
+    ///     NamedNode::new("urn:example:loan")?,
+    ///     NamedNode::new("urn:example:checkedAt")?,
+    ///     Literal::from(now),
+    ///     GraphName::DefaultGraph,
+    /// ))?);
+    /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
+    /// ```
+    pub fn with_now(mut self, now: DateTime) -> Self {
+        self.inner = self.inner.with_now(now);
         self
     }
 
