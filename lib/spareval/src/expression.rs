@@ -1950,6 +1950,13 @@ fn partial_cmp(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Ordering> {
 
 pub fn partial_cmp_literals(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Ordering> {
     match a {
+        ExpressionTerm::BooleanLiteral(a) => {
+            if let ExpressionTerm::BooleanLiteral(b) = b {
+                a.partial_cmp(b)
+            } else {
+                None
+            }
+        }
         ExpressionTerm::StringLiteral(a) => {
             if let ExpressionTerm::StringLiteral(b) = b {
                 a.partial_cmp(b)
