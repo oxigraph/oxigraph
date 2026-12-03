@@ -70,6 +70,7 @@
     :graph_minus_graph_variable
     :pname_local_escape
     :count_skips_errors
+    :replace_replacement_string
     ) .
 
 :eq_dirLangString rdf:type mf:QueryEvaluationTest ;
@@ -380,3 +381,8 @@
     mf:name "COUNT of an expression skips the solutions where the expression is an error" ;
     mf:action [ qt:query <count_skips_errors.rq> ] ;
     mf:result <count_skips_errors.srx> .
+
+:replace_replacement_string rdf:type mf:QueryEvaluationTest ;
+    mf:name "The replacement string of REPLACE uses the XPath fn:replace syntax" ;
+    mf:action [ qt:query <replace_replacement_string.rq> ] ;
+    mf:result <true.srx> .
