@@ -2450,6 +2450,13 @@ pub(crate) fn partial_cmp(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Orde
         return Some(Ordering::Equal);
     }
     match a {
+        ExpressionTerm::BooleanLiteral(a) => {
+            if let ExpressionTerm::BooleanLiteral(b) = b {
+                a.partial_cmp(b)
+            } else {
+                None
+            }
+        }
         ExpressionTerm::StringLiteral(a) => {
             if let ExpressionTerm::StringLiteral(b) = b {
                 a.partial_cmp(b)
