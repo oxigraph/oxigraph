@@ -1,0 +1,20 @@
+# The replacement string of REPLACE follows XPath fn:replace: "\$" is a "$", "\\" is a "\", "$N" refers to a group and the 'q' flag makes it literal
+ASK {
+    VALUES (?pattern ?flags ?quoteFlag) { ("(b)" "" "q") }
+    FILTER(REPLACE("abc", ?pattern, "$1\\$1", ?flags) = "ab$1c")
+    FILTER(REPLACE("a.c", ".", "$1\\", ?quoteFlag) = "a$1\\c")
+    FILTER(REPLACE("abc", "b", "\\$") = "a$c")
+    FILTER(REPLACE("abc", "b", "\\\\") = "a\\c")
+    FILTER(REPLACE("abc", "(b)", "$1x") = "abxc")
+    FILTER(REPLACE("abc", "(b)", "$1\\$1") = "ab$1c")
+    FILTER(REPLACE("abc", "(b)", "$10") = "ab0c")
+    FILTER(REPLACE("abc", "(b)", "[$2]") = "a[]c")
+    FILTER(REPLACE("abc", "b", "[$0]") = "a[b]c")
+    FILTER(REPLACE("abc", "(b)", "[$01]") = "a[b]c")
+    FILTER(REPLACE("abcdefghijk", "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)", "$10$11") = "ja1k")
+    FILTER(REPLACE("a.c", ".", "$1\\", "q") = "a$1\\c")
+    BIND(REPLACE("abc", "b", "$x") AS ?dollarNotFollowedByDigit)
+    BIND(REPLACE("abc", "b", "$") AS ?trailingDollar)
+    BIND(REPLACE("abc", "b", "\\x") AS ?invalidEscape)
+    FILTER(!BOUND(?dollarNotFollowedByDigit) && !BOUND(?trailingDollar) && !BOUND(?invalidEscape))
+}

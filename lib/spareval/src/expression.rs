@@ -1021,6 +1021,12 @@ where
                 let arg = build_expression_evaluator(arg, context)?;
                 let replacement = build_expression_evaluator(replacement, context)?;
                 if let Some(regex) = compile_static_pattern_if_exists(pattern, flags) {
+                    // The flags are a literal if the pattern has been statically compiled
+                    let literal_replacement = if let Some(Expression::Literal(flags)) = flags {
+                        flags.value().contains('q')
+                    } else {
+                        false
+                    };
                     return Ok(Rc::new(move |tuple| {
                         let (text, language) =
                             try_or_ok!(to_string_and_language(try_or_ok!(arg(tuple)?)));
@@ -1029,8 +1035,13 @@ where
                         else {
                             return Ok(None);
                         };
+                        let replacement = try_or_ok!(to_regex_replacement(
+                            &replacement,
+                            &regex,
+                            literal_replacement
+                        ));
                         Ok(Some(build_plain_literal(
-                            match regex.replace_all(text.as_str(), replacement.as_str()) {
+                            match regex.replace_all(text.as_str(), replacement.as_ref()) {
                                 Cow::Owned(replaced) => replaced.into(),
                                 Cow::Borrowed(_) => text,
                             },
@@ -1063,8 +1074,15 @@ where
                     else {
                         return Ok(None);
                     };
+                    let replacement = try_or_ok!(to_regex_replacement(
+                        &replacement,
+                        &regex,
+                        options
+                            .as_deref()
+                            .is_some_and(|options| options.contains('q'))
+                    ));
                     Ok(Some(build_plain_literal(
-                        match regex.replace_all(text.as_str(), replacement.as_str()) {
+                        match regex.replace_all(text.as_str(), replacement.as_ref()) {
                             Cow::Owned(replaced) => replaced.into(),
                             Cow::Borrowed(_) => text,
                         },
@@ -2294,6 +2312,69 @@ fn compile_pattern(pattern: &str, flags: Option<&str>) -> Option<Regex> {
         }
     }
     regex_builder.build().ok()
+}
+
+/// Converts an XPath `fn:replace` replacement string into the syntax of [`Regex::replace_all`]
+///
+/// In XPath, `\$` is a literal `$`, `\\` is a literal `\` and `$N` refers to a captured group.
+/// If `literal` is set (the `q` flag), the replacement string is used as is.
+/// Returns `None` if the replacement string is invalid (XPath error FORX0004).
+fn to_regex_replacement<'a>(
+    replacement: &'a str,
+    regex: &Regex,
+    literal: bool,
+) -> Option<Cow<'a, str>> {
+    if literal {
+        return Some(if replacement.contains('$') {
+            replacement.replace('$', "$$").into()
+        } else {
+            replacement.into()
+        });
+    }
+    if !replacement.contains(['$', '\\']) {
+        return Some(replacement.into());
+    }
+    let max_group = (regex.captures_len() - 1).max(9);
+    let mut output = String::with_capacity(replacement.len());
+    let mut rest = replacement;
+    while let Some(i) = rest.find(['$', '\\']) {
+        output.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        if rest[i..].starts_with('\\') {
+            match after.bytes().next()? {
+                b'\\' => output.push('\\'),
+                b'$' => output.push_str("$$"),
+                _ => return None,
+            }
+            rest = &after[1..];
+        } else {
+            // Following digits are part of the group number while it is at most 9 or the number
+            // of groups, the remaining ones are literal digits
+            let mut group = None;
+            let mut group_len = 0;
+            for digit in after.bytes().take_while(u8::is_ascii_digit) {
+                let Some(next) = group
+                    .unwrap_or(0_usize)
+                    .checked_mul(10)
+                    .and_then(|g| g.checked_add(usize::from(digit - b'0')))
+                    .filter(|g| *g <= max_group)
+                else {
+                    break;
+                };
+                group = Some(next);
+                group_len += 1;
+            }
+            let group = group?;
+            if group < regex.captures_len() {
+                output.push_str("${");
+                output.push_str(&group.to_string());
+                output.push('}');
+            } // Otherwise, the group does not exist and is replaced by the empty string
+            rest = &after[group_len..];
+        }
+    }
+    output.push_str(rest);
+    Some(output.into())
 }
 
 /// Equality operator (=)
