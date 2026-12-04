@@ -26,7 +26,7 @@ use std::mem::take;
 ///
 /// ```
 /// use oxrdf::{Graph, Triple};
-/// use oxrdfcanon::{CanonicalizationAlgorithm, CanonicalizationProcessor};
+/// use oxrdfcanon::{CanonicalizationAlgorithm, RdfCanonicalizer};
 ///
 /// let left: Graph = ["_:left <http://example.com/p> _:left".parse::<Triple>()?]
 ///     .into_iter()
@@ -36,19 +36,19 @@ use std::mem::take;
 ///     .collect();
 /// assert_ne!(left, right);
 ///
-/// let processor = CanonicalizationProcessor::new(CanonicalizationAlgorithm::Unstable);
-/// let left = processor.canonicalize_graph(left)?.collect::<Graph>();
-/// let right = processor.canonicalize_graph(right)?.collect::<Graph>();
+/// let canonicalizer = RdfCanonicalizer::new(CanonicalizationAlgorithm::Unstable);
+/// let left = canonicalizer.canonicalize_graph(left)?.collect::<Graph>();
+/// let right = canonicalizer.canonicalize_graph(right)?.collect::<Graph>();
 /// assert_eq!(left, right);
 /// # Ok::<_, Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Default)]
-pub struct CanonicalizationProcessor {
+pub struct RdfCanonicalizer {
     algorithm: CanonicalizationAlgorithm,
     complexity_limit: Option<usize>,
 }
 
-impl CanonicalizationProcessor {
+impl RdfCanonicalizer {
     #[inline]
     pub fn new(algorithm: CanonicalizationAlgorithm) -> Self {
         Self {
@@ -88,7 +88,7 @@ impl CanonicalizationProcessor {
     ///
     /// ```
     /// use oxrdf::{Dataset, Quad};
-    /// use oxrdfcanon::{CanonicalizationAlgorithm, CanonicalizationProcessor};
+    /// use oxrdfcanon::{CanonicalizationAlgorithm, RdfCanonicalizer};
     ///
     /// let left: Dataset = ["_:left <http://example.com/p> _:left".parse::<Quad>()?]
     ///     .into_iter()
@@ -98,9 +98,13 @@ impl CanonicalizationProcessor {
     ///     .collect();
     /// assert_ne!(left, right);
     ///
-    /// let processor = CanonicalizationProcessor::new(CanonicalizationAlgorithm::Unstable);
-    /// let left = processor.canonicalize_dataset(left)?.collect::<Dataset>();
-    /// let right = processor.canonicalize_dataset(right)?.collect::<Dataset>();
+    /// let canonicalizer = RdfCanonicalizer::new(CanonicalizationAlgorithm::Unstable);
+    /// let left = canonicalizer
+    ///     .canonicalize_dataset(left)?
+    ///     .collect::<Dataset>();
+    /// let right = canonicalizer
+    ///     .canonicalize_dataset(right)?
+    ///     .collect::<Dataset>();
     /// assert_eq!(left, right);
     /// # Ok::<_, Box<dyn std::error::Error>>(())
     /// ```
@@ -120,7 +124,7 @@ impl CanonicalizationProcessor {
     ///
     /// ```
     /// use oxrdf::{Graph, Triple};
-    /// use oxrdfcanon::{CanonicalizationAlgorithm, CanonicalizationProcessor};
+    /// use oxrdfcanon::{CanonicalizationAlgorithm, RdfCanonicalizer};
     ///
     /// let left: Graph = ["_:left <http://example.com/p> _:left".parse::<Triple>()?]
     ///     .into_iter()
@@ -130,9 +134,9 @@ impl CanonicalizationProcessor {
     ///     .collect();
     /// assert_ne!(left, right);
     ///
-    /// let processor = CanonicalizationProcessor::new(CanonicalizationAlgorithm::Unstable);
-    /// let left = processor.canonicalize_graph(left)?.collect::<Graph>();
-    /// let right = processor.canonicalize_graph(right)?.collect::<Graph>();
+    /// let canonicalizer = RdfCanonicalizer::new(CanonicalizationAlgorithm::Unstable);
+    /// let left = canonicalizer.canonicalize_graph(left)?.collect::<Graph>();
+    /// let right = canonicalizer.canonicalize_graph(right)?.collect::<Graph>();
     /// assert_eq!(left, right);
     /// # Ok::<_, Box<dyn std::error::Error>>(())
     /// ```
@@ -164,7 +168,7 @@ impl CanonicalizationProcessor {
 
 /// An algorithm used to canonicalize graphs and datasets.
 ///
-/// See [`CanonicalizationProcessor`].
+/// See [`RdfCanonicalizer`].
 #[derive(Default, Debug, Clone, Copy, Eq, PartialEq, Hash)]
 #[non_exhaustive]
 pub enum CanonicalizationAlgorithm {
@@ -190,7 +194,7 @@ pub enum CanonicalizationAlgorithm {
 
 /// The hash function to use to canonicalize graphs and datasets.
 ///
-/// See [`CanonicalizationProcessor`].
+/// See [`RdfCanonicalizer`].
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 #[non_exhaustive]
 pub enum CanonicalizationHashAlgorithm {
@@ -200,11 +204,11 @@ pub enum CanonicalizationHashAlgorithm {
     Sha384,
 }
 
-/// Error returned by the [`CanonicalizationProcessor`]
-#[derive(Debug, thiserror::Error)]
+/// Error returned by the [`RdfCanonicalizer`]
+#[derive(Debug, thiserror::Error, Clone)]
 #[non_exhaustive]
 pub enum CanonicalizationError {
-    /// Returned when the input is too complex according to the constant set in [`CanonicalizationProcessor::with_complexity_limit`]
+    /// Returned when the input is too complex according to the constant set in [`RdfCanonicalizer::with_complexity_limit`]
     #[error(
         "the input is too complex and the canonicalization algorithm reached the defined limit"
     )]

@@ -1,8 +1,6 @@
 use crate::model::{PyBlankNode, PyGraphName, PyNamedNode, PyNamedOrBlankNode, PyQuad, PyTerm};
 use oxigraph::model::{Dataset, Quad};
-use oxrdfcanon::{
-    CanonicalizationAlgorithm, CanonicalizationHashAlgorithm, CanonicalizationProcessor,
-};
+use oxrdfcanon::{CanonicalizationAlgorithm, CanonicalizationHashAlgorithm, RdfCanonicalizer};
 use pyo3::exceptions::{PyKeyError, PyRuntimeError};
 use pyo3::prelude::*;
 use std::collections::HashMap;
@@ -320,8 +318,8 @@ pub struct PyCanonicalizationAlgorithm {
 }
 
 impl PyCanonicalizationAlgorithm {
-    fn processor(&self, complexity_limit: Option<usize>) -> CanonicalizationProcessor {
-        let mut processor = CanonicalizationProcessor::new(self.inner);
+    fn processor(&self, complexity_limit: Option<usize>) -> RdfCanonicalizer {
+        let mut processor = RdfCanonicalizer::new(self.inner);
         if let Some(limit) = complexity_limit {
             processor = processor.with_complexity_limit(limit)
         }
