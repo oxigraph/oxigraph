@@ -1,0 +1,92 @@
+{
+  "@context": [
+    {
+      ":cycle": "cycle:example:",
+      ":example": "urn:example:"
+    },
+    {
+      "@base": "http://example.com/doc",
+      "cycle": ":cycle",
+      "example": ":example",
+      "http": "http://example.org/http/",
+      "mailto": "http://example.org/mail/",
+      "urn": "http://example.org/"
+    }
+  ],
+  "@graph": [
+    {
+      "@id": "#s",
+      "http://example.com/p": [
+        {"@id": "#o"},
+        {
+          "@context": {"urn": null},
+          "@id": "urn:example:o"
+        }
+      ]
+    },
+    {
+      "@context": {"urn": null},
+      "@id": "urn:example:s",
+      "http://example.com/p": [
+        {"@id": "#o"}
+      ]
+    },
+    {
+      "@context": {"urn": null},
+      "@id": "#s",
+      "urn:example:p": [
+        {"@id": "#o"},
+        {"@id": "urn:example:o"}
+      ]
+    },
+    {
+      "@id": "#s",
+      "http://example.com/p": [
+        {
+          "@context": {"urn": null},
+          "@type": "urn:example:datatype",
+          "@value": "value"
+        },
+        {
+          "@context": {"mailto": null},
+          "@id": "mailto:s@example.com"
+        },
+        {
+          "@context": {"http": null},
+          "@id": "http:opaque"
+        }
+      ]
+    },
+    {
+      "@context": {"cycle": null},
+      "@id": "cycle:example:s",
+      "http://example.com/p": [
+        {"@id": "#o"}
+      ]
+    },
+    {
+      "@context": {"urn": null},
+      "@id": "urn:example:g",
+      "@graph": [
+        {
+          "@id": "#s",
+          "http://example.com/p": [
+            {"@id": "#o"}
+          ],
+          "urn:example:p": [
+            {"@id": "urn:example:o"}
+          ]
+        },
+        {
+          "@id": "#s",
+          "http://example.com/p": [
+            {
+              "@context": {"mailto": null},
+              "@id": "mailto:s@example.com"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

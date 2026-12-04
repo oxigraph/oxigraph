@@ -91,6 +91,13 @@
       "name": "Preserve explicitly typed literals with reserved language string datatypes",
       "input": "explicit_lang_string_datatype.jsonld",
       "expect": "explicit_lang_string_datatype_output.nq"
+    },
+    {
+      "@id": "#prefix_scheme_collision",
+      "@type": ["jld:PositiveEvaluationTest", "jld:FromRDFTest"],
+      "name": "Preserve absolute IRIs and prefix mappings when prefix names match IRI schemes",
+      "input": "prefix_scheme_collision.trig",
+      "expect": "prefix_scheme_collision.jsonld"
     }
   ]
 }
