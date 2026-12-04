@@ -357,7 +357,7 @@ impl PyCanonicalizationAlgorithm {
     /// The `RDF Canonicalization algorithm version 1.0 <https://www.w3.org/TR/rdf-canon/#dfn-rdfc-1-0>`_ with the SHA-256 hash function (this is the default version of the algorithm).
     #[classattr]
     const RDFC_1_0_SHA_256: Self = Self {
-        inner: CanonicalizationAlgorithm::Rdfc10 {
+        inner: CanonicalizationAlgorithm::Rdfc1_0 {
             hash_algorithm: CanonicalizationHashAlgorithm::Sha256,
         },
     };
@@ -365,7 +365,7 @@ impl PyCanonicalizationAlgorithm {
     /// The `RDF Canonicalization algorithm version 1.0 <https://www.w3.org/TR/rdf-canon/#dfn-rdfc-1-0>`_ with the SHA-384 hash function.
     #[classattr]
     const RDFC_1_0_SHA_384: Self = Self {
-        inner: CanonicalizationAlgorithm::Rdfc10 {
+        inner: CanonicalizationAlgorithm::Rdfc1_0 {
             hash_algorithm: CanonicalizationHashAlgorithm::Sha384,
         },
     };
@@ -376,13 +376,13 @@ impl PyCanonicalizationAlgorithm {
             match self.inner {
                 CanonicalizationAlgorithm::Unstable => "unstable",
                 CanonicalizationAlgorithm::UnstableHashedIds => "unstable with ids based on hashes",
-                CanonicalizationAlgorithm::Rdfc10 {
+                CanonicalizationAlgorithm::Rdfc1_0 {
                     hash_algorithm: CanonicalizationHashAlgorithm::Sha256,
                 } => "RDFC-1.0 (SHA-256)",
-                CanonicalizationAlgorithm::Rdfc10 {
+                CanonicalizationAlgorithm::Rdfc1_0 {
                     hash_algorithm: CanonicalizationHashAlgorithm::Sha384,
                 } => "RDFC-1.0 (SHA-384)",
-                CanonicalizationAlgorithm::Rdfc10 { .. } => "RDFC-1.0",
+                CanonicalizationAlgorithm::Rdfc1_0 { .. } => "RDFC-1.0",
                 _ => "unknown",
             }
         )
