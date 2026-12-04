@@ -18,7 +18,7 @@ Use the `with_complexity_limit` to bound the computation cost per blank node.
 
 ```rust
 use oxrdf::{Dataset, Quad};
-use oxrdfcanon::{CanonicalizationAlgorithm, CanonicalizationProcessor};
+use oxrdfcanon::{CanonicalizationAlgorithm, RdfCanonicalizer};
 
 let left: Dataset = ["_:left <http://example.com/p> _:left".parse::<Quad>()?]
      .into_iter()
@@ -29,9 +29,9 @@ let right: Dataset = ["_:right <http://example.com/p> _:right".parse::<Quad>()?]
 assert_ne!(left, right);
 
 assert_ne!(left, right);
-let processor = CanonicalizationProcessor::new(CanonicalizationAlgorithm::Unstable);
-let left = processor.canonicalize_dataset(left)?.collect::<Dataset>();
-let right = processor.canonicalize_dataset(right)?.collect::<Dataset>();
+let canonicalizer = RdfCanonicalizer::new(CanonicalizationAlgorithm::Unstable);
+let left = canonicalizer.canonicalize_dataset(left)?.collect::<Dataset>();
+let right = canonicalizer.canonicalize_dataset(right)?.collect::<Dataset>();
 assert_eq!(left, right);
 # Ok::<_, Box<dyn std::error::Error>>(())
 ```
