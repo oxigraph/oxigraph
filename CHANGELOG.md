@@ -11,10 +11,11 @@
 - RocksDB: `Store::update_statistics()` refreshes persisted statistics for SPARQL join ordering. `Store::optimize()` and `oxigraph optimize` also refresh them.
 
 ### Changed
-- Rust: RDF canonicalization moved to `oxrdfcanon`. Use `CanonicalizationProcessor` to canonicalize quads or triples and to compute blank node mappings.
+- Rust: RDF canonicalization moved to `oxrdfcanon`. Use `RdfCanonicalizer` to canonicalize quads or triples and to compute blank node mappings.
 - `oxrdf`: Removed the model's `*Ref` types. Pass Rust references such as `&Quad` to dataset and graph lookups. `sparopt::Statistics` and `sparesults::QuerySolution` lookups also use ordinary references.
 
 ### Fixed
+- Rust: RDFC-1.0 counts repeated blank node relationships across distinct quads. Canonical labels and digests can change for affected datasets.
 - RDF/XML: the serializer no longer writes a typed node when the type IRI can only be split inside its local name, like `http://example.org/1Class`, unless that namespace has a declared prefix. It writes `rdf:type` as a property instead of inventing the `http://example.org/1` namespace.
 - Turtle, TriG, N-Triples, N-Quads, RDF/XML and SPARQL JSON and XML results: a triple term nested more than 128 deep is now a syntax error, the same limit as `Term::from_str`. Very deeply nested terms overflowed the stack when they were cloned, dropped or printed. A SPARQL XML results `<triple>` must have exactly one subject, predicate and object.
 - `oxrdf`: `Term::from_str`, `Triple::from_str` and `Quad::from_str` fail past 128 nested triple terms. `Term::from_str` counted each triple term twice and failed at 64, and `Triple::from_str` and `Quad::from_str` had no limit and overflowed the stack.

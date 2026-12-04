@@ -1,10 +1,10 @@
 use oxrdf::{Quad, Term, Triple};
-use oxrdfcanon::CanonicalizationProcessor;
+use oxrdfcanon::RdfCanonicalizer;
 
 pub mod result_format;
 
-pub fn canonicalization_processor() -> CanonicalizationProcessor {
-    CanonicalizationProcessor::default().with_complexity_limit(100)
+pub fn canonicalization_processor() -> RdfCanonicalizer {
+    RdfCanonicalizer::default().with_complexity_limit(100)
 }
 
 pub fn triple_has_blank_nodes(triple: &Triple) -> bool {

@@ -26,7 +26,7 @@ use std::mem::take;
 ///
 /// ```
 /// use oxrdf::{Graph, Triple};
-/// use oxrdfcanon::{CanonicalizationAlgorithm, CanonicalizationProcessor};
+/// use oxrdfcanon::{CanonicalizationAlgorithm, RdfCanonicalizer};
 ///
 /// let left: Graph = ["_:left <http://example.com/p> _:left".parse::<Triple>()?]
 ///     .into_iter()
@@ -36,19 +36,19 @@ use std::mem::take;
 ///     .collect();
 /// assert_ne!(left, right);
 ///
-/// let processor = CanonicalizationProcessor::new(CanonicalizationAlgorithm::Unstable);
-/// let left = processor.canonicalize_graph(left)?.collect::<Graph>();
-/// let right = processor.canonicalize_graph(right)?.collect::<Graph>();
+/// let canonicalizer = RdfCanonicalizer::new(CanonicalizationAlgorithm::Unstable);
+/// let left = canonicalizer.canonicalize_graph(left)?.collect::<Graph>();
+/// let right = canonicalizer.canonicalize_graph(right)?.collect::<Graph>();
 /// assert_eq!(left, right);
 /// # Ok::<_, Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Default)]
-pub struct CanonicalizationProcessor {
+pub struct RdfCanonicalizer {
     algorithm: CanonicalizationAlgorithm,
     complexity_limit: Option<usize>,
 }
 
-impl CanonicalizationProcessor {
+impl RdfCanonicalizer {
     #[inline]
     pub fn new(algorithm: CanonicalizationAlgorithm) -> Self {
         Self {
@@ -88,7 +88,7 @@ impl CanonicalizationProcessor {
     ///
     /// ```
     /// use oxrdf::{Dataset, Quad};
-    /// use oxrdfcanon::{CanonicalizationAlgorithm, CanonicalizationProcessor};
+    /// use oxrdfcanon::{CanonicalizationAlgorithm, RdfCanonicalizer};
     ///
     /// let left: Dataset = ["_:left <http://example.com/p> _:left".parse::<Quad>()?]
     ///     .into_iter()
@@ -98,9 +98,13 @@ impl CanonicalizationProcessor {
     ///     .collect();
     /// assert_ne!(left, right);
     ///
-    /// let processor = CanonicalizationProcessor::new(CanonicalizationAlgorithm::Unstable);
-    /// let left = processor.canonicalize_dataset(left)?.collect::<Dataset>();
-    /// let right = processor.canonicalize_dataset(right)?.collect::<Dataset>();
+    /// let canonicalizer = RdfCanonicalizer::new(CanonicalizationAlgorithm::Unstable);
+    /// let left = canonicalizer
+    ///     .canonicalize_dataset(left)?
+    ///     .collect::<Dataset>();
+    /// let right = canonicalizer
+    ///     .canonicalize_dataset(right)?
+    ///     .collect::<Dataset>();
     /// assert_eq!(left, right);
     /// # Ok::<_, Box<dyn std::error::Error>>(())
     /// ```
@@ -120,7 +124,7 @@ impl CanonicalizationProcessor {
     ///
     /// ```
     /// use oxrdf::{Graph, Triple};
-    /// use oxrdfcanon::{CanonicalizationAlgorithm, CanonicalizationProcessor};
+    /// use oxrdfcanon::{CanonicalizationAlgorithm, RdfCanonicalizer};
     ///
     /// let left: Graph = ["_:left <http://example.com/p> _:left".parse::<Triple>()?]
     ///     .into_iter()
@@ -130,9 +134,9 @@ impl CanonicalizationProcessor {
     ///     .collect();
     /// assert_ne!(left, right);
     ///
-    /// let processor = CanonicalizationProcessor::new(CanonicalizationAlgorithm::Unstable);
-    /// let left = processor.canonicalize_graph(left)?.collect::<Graph>();
-    /// let right = processor.canonicalize_graph(right)?.collect::<Graph>();
+    /// let canonicalizer = RdfCanonicalizer::new(CanonicalizationAlgorithm::Unstable);
+    /// let left = canonicalizer.canonicalize_graph(left)?.collect::<Graph>();
+    /// let right = canonicalizer.canonicalize_graph(right)?.collect::<Graph>();
     /// assert_eq!(left, right);
     /// # Ok::<_, Box<dyn std::error::Error>>(())
     /// ```
@@ -164,7 +168,7 @@ impl CanonicalizationProcessor {
 
 /// An algorithm used to canonicalize graphs and datasets.
 ///
-/// See [`CanonicalizationProcessor`].
+/// See [`RdfCanonicalizer`].
 #[derive(Default, Debug, Clone, Copy, Eq, PartialEq, Hash)]
 #[non_exhaustive]
 pub enum CanonicalizationAlgorithm {
@@ -183,14 +187,14 @@ pub enum CanonicalizationAlgorithm {
     ///
     /// Triple terms are unsupported.
     #[cfg(feature = "rdfc-10")]
-    Rdfc10 {
+    Rdfc1_0 {
         hash_algorithm: CanonicalizationHashAlgorithm,
     },
 }
 
 /// The hash function to use to canonicalize graphs and datasets.
 ///
-/// See [`CanonicalizationProcessor`].
+/// See [`RdfCanonicalizer`].
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 #[non_exhaustive]
 pub enum CanonicalizationHashAlgorithm {
@@ -200,12 +204,16 @@ pub enum CanonicalizationHashAlgorithm {
     Sha384,
 }
 
-#[derive(Debug, thiserror::Error)]
+/// Error returned by the [`RdfCanonicalizer`]
+#[derive(Debug, thiserror::Error, Clone)]
+#[non_exhaustive]
 pub enum CanonicalizationError {
+    /// Returned when the input is too complex according to the constant set in [`RdfCanonicalizer::with_complexity_limit`]
     #[error(
         "the input is too complex and the canonicalization algorithm reached the defined limit"
     )]
     TooComplex,
+    /// Returned when the selected algorithm does not support triple terms
     #[error("the canonicalization algorithm does not support triple terms in this configuration")]
     UnsupportedTripleTerm,
 }
@@ -246,26 +254,23 @@ struct CanonicalizationBudget {
     permutations: usize,
 }
 
-fn generate_permutations(items: HashSet<&BlankNode>) -> impl Iterator<Item = Vec<&BlankNode>> {
-    let mut items = items.into_iter().collect::<Vec<_>>();
-    // Keep the search order stable because pruning affects budget usage.
+fn generate_permutations(mut items: Vec<&BlankNode>) -> impl Iterator<Item = Vec<&BlankNode>> {
+    // Starting from sorted items, lexicographic order visits each distinct permutation once.
     items.sort_unstable_by_key(|node| node.as_str());
-    let mut counters = vec![0; items.len()];
-    // Heap's algorithm advances the permutation with a single swap.
-    iter::once(items.clone())
-        .chain(iter::from_fn(move || {
-            for (i, counter) in counters.iter_mut().enumerate().skip(1) {
-                if *counter < i {
-                    let swap_index = if i.is_multiple_of(2) { 0 } else { *counter };
-                    items.swap(i, swap_index);
-                    *counter += 1;
-                    return Some(items.clone());
-                }
-                *counter = 0;
-            }
-            None
-        }))
-        .fuse()
+    // TODO: use array_windows when bumping MSRV to 1.94
+    #[expect(clippy::missing_asserts_for_indexing)]
+    iter::successors(Some(items), |items| {
+        let pivot = items
+            .windows(2)
+            .rposition(|pair| pair[0].as_str() < pair[1].as_str())?;
+        // The suffix is descending, so its last item greater than the pivot is its successor.
+        let successor = pivot
+            + items[pivot + 1..].partition_point(|node| node.as_str() > items[pivot].as_str());
+        let mut next = items.clone();
+        next.swap(pivot, successor);
+        next[pivot + 1..].reverse();
+        Some(next)
+    })
 }
 
 fn blank_node_mapping<'a>(
@@ -276,7 +281,7 @@ fn blank_node_mapping<'a>(
     let hash_algorithm = match algorithm {
         CanonicalizationAlgorithm::Unstable | CanonicalizationAlgorithm::UnstableHashedIds => None,
         #[cfg(feature = "rdfc-10")]
-        CanonicalizationAlgorithm::Rdfc10 { hash_algorithm } => Some(hash_algorithm),
+        CanonicalizationAlgorithm::Rdfc1_0 { hash_algorithm } => Some(hash_algorithm),
     };
     let supports_triple_terms = cfg!(feature = "rdf-12") && hash_algorithm.is_none();
     // https://www.w3.org/TR/rdf-canon/#canon-algo-algo
@@ -583,7 +588,7 @@ fn hash_n_degree_quads<'a>(
     }
     let mut issuer = issuer.clone();
     // 1)
-    let mut h_n = BTreeMap::<_, HashSet<_>>::new();
+    let mut h_n = BTreeMap::<_, Vec<_>>::new();
     // 2)
     let quads = &canonicalization_state.blank_node_to_quads_map[&identifier];
     // 3)
@@ -738,7 +743,7 @@ fn hash_related_blank_node_on_possible_triple<'a>(
     identifier: &'a BlankNode,
     quad: &'a Quad,
     issuer: &IdentifierIssuer<'a>,
-    h_n: &mut BTreeMap<String, HashSet<&'a BlankNode>>,
+    h_n: &mut BTreeMap<String, Vec<&'a BlankNode>>,
     hash_algorithm: Option<CanonicalizationHashAlgorithm>,
 ) {
     if let NamedOrBlankNode::BlankNode(component) = &triple.subject {
@@ -774,7 +779,7 @@ fn hash_related_blank_node_on_possible_component<'a>(
     quad: &'a Quad,
     issuer: &IdentifierIssuer<'a>,
     position: &str,
-    h_n: &mut BTreeMap<String, HashSet<&'a BlankNode>>,
+    h_n: &mut BTreeMap<String, Vec<&'a BlankNode>>,
     hash_algorithm: Option<CanonicalizationHashAlgorithm>,
 ) {
     if component != identifier {
@@ -788,7 +793,7 @@ fn hash_related_blank_node_on_possible_component<'a>(
             hash_algorithm,
         );
         // 3.1.2)
-        h_n.entry(hash).or_default().insert(component);
+        h_n.entry(hash).or_default().push(component);
     }
 }
 
