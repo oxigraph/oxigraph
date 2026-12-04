@@ -10,7 +10,9 @@ use crate::toolkit::{
 };
 #[cfg(feature = "async-tokio")]
 use crate::trig::TokioAsyncWriterTriGSerializer;
-use crate::trig::{LowLevelTriGSerializer, TriGSerializer, WriterTriGSerializer};
+use crate::trig::{
+    LowLevelTriGSerializer, TriGSerializer, TurtlePrefixError, WriterTriGSerializer,
+};
 use crate::{DEFAULT_MAX_BUFFER_SIZE, MIN_PARALLEL_CHUNK_SIZE};
 use oxiri::{Iri, IriParseError};
 use oxrdf::Triple;
@@ -832,12 +834,15 @@ impl TurtleSerializer {
         Self::default()
     }
 
+    /// Adds a prefix to the serialization. Use an empty name for the default prefix.
+    ///
+    /// Returns an error if the name is invalid or the namespace is not an absolute IRI.
     #[inline]
     pub fn with_prefix(
         mut self,
         prefix_name: &str,
         prefix_iri: &str,
-    ) -> Result<Self, IriParseError> {
+    ) -> Result<Self, TurtlePrefixError> {
         self.inner = self.inner.with_prefix(prefix_name, prefix_iri)?;
         Ok(self)
     }

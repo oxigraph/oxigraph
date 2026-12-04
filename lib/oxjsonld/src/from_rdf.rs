@@ -1,4 +1,5 @@
 use crate::context::has_keyword_form;
+use crate::error::JsonLdPrefixError;
 #[cfg(feature = "async-tokio")]
 use json_event_parser::TokioAsyncWriterJsonSerializer;
 use json_event_parser::{JsonEvent, WriterJsonSerializer};
@@ -63,12 +64,18 @@ impl JsonLdSerializer {
         }
     }
 
-    #[inline]
+    /// Adds a prefix to the JSON-LD context. Use an empty name to set `@vocab`.
+    ///
+    /// Returns an error if the name looks like a keyword, contains a colon or slash,
+    /// or the mapping is not an absolute IRI.
     pub fn with_prefix(
         mut self,
         prefix_name: &str,
         prefix_iri: &str,
-    ) -> Result<Self, IriParseError> {
+    ) -> Result<Self, JsonLdPrefixError> {
+        if has_keyword_form(prefix_name) || prefix_name.contains([':', '/']) {
+            return Err(JsonLdPrefixError::InvalidName(prefix_name.into()));
+        }
         self.prefixes.insert(
             prefix_name.into(),
             Iri::parse(prefix_iri.into())?.into_inner(),

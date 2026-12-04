@@ -19,7 +19,7 @@ pub use crate::n3::N3Parser;
 pub use crate::nquads::{NQuadsParser, NQuadsSerializer};
 pub use crate::ntriples::{NTriplesParser, NTriplesSerializer};
 pub use crate::toolkit::{TextPosition, TurtleParseError, TurtleSyntaxError};
-pub use crate::trig::{TriGParser, TriGSerializer};
+pub use crate::trig::{TriGParser, TriGSerializer, TurtlePrefixError};
 pub use crate::turtle::{TurtleParser, TurtleSerializer};
 
 pub(crate) const MIN_BUFFER_SIZE: usize = 4096;

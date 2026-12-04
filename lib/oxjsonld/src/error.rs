@@ -1,5 +1,6 @@
 pub use json_event_parser::TextPosition;
 use json_event_parser::{JsonParseError, JsonSyntaxError};
+use oxiri::IriParseError;
 use std::fmt::Formatter;
 use std::ops::Range;
 use std::{fmt, io};
@@ -257,4 +258,15 @@ impl fmt::Display for JsonLdErrorCode {
             Self::ProtectedTermRedefinition => "protected term redefinition",
         })
     }
+}
+
+/// An error encountered when configuring a JSON-LD serializer prefix.
+#[derive(Debug, thiserror::Error)]
+pub enum JsonLdPrefixError {
+    /// The name cannot be used as a JSON-LD prefix.
+    #[error("Invalid JSON-LD prefix name {0:?}")]
+    InvalidName(String),
+    /// The prefix mapping is not a valid absolute IRI.
+    #[error("Invalid prefix IRI: {0}")]
+    InvalidIri(#[from] IriParseError),
 }
