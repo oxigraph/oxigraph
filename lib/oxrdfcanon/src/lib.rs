@@ -183,7 +183,7 @@ pub enum CanonicalizationAlgorithm {
     ///
     /// Triple terms are unsupported.
     #[cfg(feature = "rdfc-10")]
-    Rdfc10 {
+    Rdfc1_0 {
         hash_algorithm: CanonicalizationHashAlgorithm,
     },
 }
@@ -200,12 +200,16 @@ pub enum CanonicalizationHashAlgorithm {
     Sha384,
 }
 
+/// Error returned by the [`CanonicalizationProcessor`]
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum CanonicalizationError {
+    /// Returned when the input is too complex according to the constant set in [`CanonicalizationProcessor::with_complexity_limit`]
     #[error(
         "the input is too complex and the canonicalization algorithm reached the defined limit"
     )]
     TooComplex,
+    /// Returned when the selected algorithm does not support triple terms
     #[error("the canonicalization algorithm does not support triple terms in this configuration")]
     UnsupportedTripleTerm,
 }
@@ -276,7 +280,7 @@ fn blank_node_mapping<'a>(
     let hash_algorithm = match algorithm {
         CanonicalizationAlgorithm::Unstable | CanonicalizationAlgorithm::UnstableHashedIds => None,
         #[cfg(feature = "rdfc-10")]
-        CanonicalizationAlgorithm::Rdfc10 { hash_algorithm } => Some(hash_algorithm),
+        CanonicalizationAlgorithm::Rdfc1_0 { hash_algorithm } => Some(hash_algorithm),
     };
     let supports_triple_terms = cfg!(feature = "rdf-12") && hash_algorithm.is_none();
     // https://www.w3.org/TR/rdf-canon/#canon-algo-algo

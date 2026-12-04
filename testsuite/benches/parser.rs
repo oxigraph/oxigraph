@@ -198,7 +198,7 @@ fn canonicalization_bench(c: &mut Criterion) {
     for (alg, alg_name) in [
         (CanonicalizationAlgorithm::Unstable, "unstable"),
         (
-            CanonicalizationAlgorithm::Rdfc10 {
+            CanonicalizationAlgorithm::Rdfc1_0 {
                 hash_algorithm: CanonicalizationHashAlgorithm::Sha256,
             },
             "RDFC-1.0 (SHA256)",
