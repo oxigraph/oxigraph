@@ -250,26 +250,23 @@ struct CanonicalizationBudget {
     permutations: usize,
 }
 
-fn generate_permutations(items: HashSet<&BlankNode>) -> impl Iterator<Item = Vec<&BlankNode>> {
-    let mut items = items.into_iter().collect::<Vec<_>>();
-    // Keep the search order stable because pruning affects budget usage.
+fn generate_permutations(mut items: Vec<&BlankNode>) -> impl Iterator<Item = Vec<&BlankNode>> {
+    // Starting from sorted items, lexicographic order visits each distinct permutation once.
     items.sort_unstable_by_key(|node| node.as_str());
-    let mut counters = vec![0; items.len()];
-    // Heap's algorithm advances the permutation with a single swap.
-    iter::once(items.clone())
-        .chain(iter::from_fn(move || {
-            for (i, counter) in counters.iter_mut().enumerate().skip(1) {
-                if *counter < i {
-                    let swap_index = if i.is_multiple_of(2) { 0 } else { *counter };
-                    items.swap(i, swap_index);
-                    *counter += 1;
-                    return Some(items.clone());
-                }
-                *counter = 0;
-            }
-            None
-        }))
-        .fuse()
+    // TODO: use array_windows when bumping MSRV to 1.94
+    #[expect(clippy::missing_asserts_for_indexing)]
+    iter::successors(Some(items), |items| {
+        let pivot = items
+            .windows(2)
+            .rposition(|pair| pair[0].as_str() < pair[1].as_str())?;
+        // The suffix is descending, so its last item greater than the pivot is its successor.
+        let successor = pivot
+            + items[pivot + 1..].partition_point(|node| node.as_str() > items[pivot].as_str());
+        let mut next = items.clone();
+        next.swap(pivot, successor);
+        next[pivot + 1..].reverse();
+        Some(next)
+    })
 }
 
 fn blank_node_mapping<'a>(
@@ -587,7 +584,7 @@ fn hash_n_degree_quads<'a>(
     }
     let mut issuer = issuer.clone();
     // 1)
-    let mut h_n = BTreeMap::<_, HashSet<_>>::new();
+    let mut h_n = BTreeMap::<_, Vec<_>>::new();
     // 2)
     let quads = &canonicalization_state.blank_node_to_quads_map[&identifier];
     // 3)
@@ -742,7 +739,7 @@ fn hash_related_blank_node_on_possible_triple<'a>(
     identifier: &'a BlankNode,
     quad: &'a Quad,
     issuer: &IdentifierIssuer<'a>,
-    h_n: &mut BTreeMap<String, HashSet<&'a BlankNode>>,
+    h_n: &mut BTreeMap<String, Vec<&'a BlankNode>>,
     hash_algorithm: Option<CanonicalizationHashAlgorithm>,
 ) {
     if let NamedOrBlankNode::BlankNode(component) = &triple.subject {
@@ -778,7 +775,7 @@ fn hash_related_blank_node_on_possible_component<'a>(
     quad: &'a Quad,
     issuer: &IdentifierIssuer<'a>,
     position: &str,
-    h_n: &mut BTreeMap<String, HashSet<&'a BlankNode>>,
+    h_n: &mut BTreeMap<String, Vec<&'a BlankNode>>,
     hash_algorithm: Option<CanonicalizationHashAlgorithm>,
 ) {
     if component != identifier {
@@ -792,7 +789,7 @@ fn hash_related_blank_node_on_possible_component<'a>(
             hash_algorithm,
         );
         // 3.1.2)
-        h_n.entry(hash).or_default().insert(component);
+        h_n.entry(hash).or_default().push(component);
     }
 }
 

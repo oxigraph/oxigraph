@@ -26,6 +26,7 @@ cargo test -p oxigraph-testsuite
 
 When feasible, prefer adding a test case under `testsuite/oxigraph-tests/` over adding a plain Rust unit test. Use these directories:
 
+- `oxrdfcanon`: `canon`
 - `oxttl` and `oxrdfxml`: `parser`, `parser-error`, `parser-lenient` or `parser-recovery`
 - `oxjsonld`: `jsonld`
 - `spargeo`: `geosparql`
