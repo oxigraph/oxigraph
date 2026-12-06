@@ -14,17 +14,17 @@
                               ] ;
                   rs:index  2
                 ] ;
-    rs:solution [ rs:binding  [ rs:value    "2020-30-29T00:00:00"^^<http://www.w3.org/2001/XMLSchema#dateTime> ;
+    rs:solution [ rs:binding  [ rs:value    4.0 ;
                                 rs:variable "o"
                               ] ;
                   rs:index  3
                 ] ;
-    rs:solution [ rs:binding  [ rs:value    "2021-30-30"^^<http://www.w3.org/2001/XMLSchema#date> ;
+    rs:solution [ rs:binding  [ rs:value    "2020-30-29T00:00:00"^^<http://www.w3.org/2001/XMLSchema#dateTime> ;
                                 rs:variable "o"
                               ] ;
                   rs:index  4
                 ] ;
-    rs:solution [ rs:binding  [ rs:value    4.0 ;
+    rs:solution [ rs:binding  [ rs:value    "2021-30-30"^^<http://www.w3.org/2001/XMLSchema#date> ;
                                 rs:variable "o"
                               ] ;
                   rs:index  5

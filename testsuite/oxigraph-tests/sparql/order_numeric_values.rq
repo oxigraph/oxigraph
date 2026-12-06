@@ -1,0 +1,23 @@
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?label WHERE {
+    VALUES (?label ?key) {
+        ("positive-tenth-decimal" 0.1)
+        ("large-integer" 9007199254740993)
+        ("zero-2" 0.0)
+        ("positive-infinity" "INF"^^xsd:double)
+        ("zero-3" -0e0)
+        ("double-max" 1.7976931348623157e308)
+        ("a-above-large-double" 10000000000000000.000000000000000001)
+        ("large-rounded-double" 9007199254740992e0)
+        ("negative-infinity" "-INF"^^xsd:double)
+        ("subnormal-positive" 5e-324)
+        ("double-positive-tenth" 1e-1)
+        ("large-double" 1e16)
+        ("zz-negative-subnormal" -5e-324)
+        ("z-below-large-double" 9999999999999999.999999999999999999)
+        ("zero-1" -0e0)
+        ("nan" "NaN"^^xsd:double)
+    }
+}
+ORDER BY ?key ?label
