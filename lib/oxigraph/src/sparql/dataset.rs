@@ -283,7 +283,8 @@ impl StrLookup for DatasetView<'_> {
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 mod tests {
     use super::*;
-    use crate::model::{Quad, vocab::rdf};
+    use crate::model::Quad;
+    use crate::model::vocab::rdf;
     use crate::storage::Storage;
     use spareval::Precision::{Absent, Exact, Inexact};
 

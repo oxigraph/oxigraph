@@ -6,6 +6,8 @@ use chumsky::pratt::{infix, left, postfix, prefix};
 use chumsky::prelude::*;
 use chumsky::span::WrappingSpan;
 
+// TODO: use `Spanned::new` and `Spanned::map` when retargeting Chumsky 0.14+
+
 type ParserInput<'src> = MappedInput<'src, Token<'src>, SimpleSpan, &'src [Spanned<Token<'src>>]>;
 
 trait CParserError<'src>:

@@ -1264,10 +1264,12 @@ pub enum TurtlePrefixError {
 
 fn validate_prefix_name(prefix_name: &str) -> Result<(), TurtlePrefixError> {
     let mut chars = prefix_name.chars();
-    if let Some(first) = chars.next()
-        && (!N3Lexer::is_possible_pn_chars_base(first)
-            || prefix_name.ends_with('.')
-            || !chars.all(|c| c == '.' || N3Lexer::is_possible_pn_chars(c)))
+    let Some(first) = chars.next() else {
+        return Ok(());
+    };
+    if !N3Lexer::is_possible_pn_chars_base(first)
+        || prefix_name.ends_with('.')
+        || !chars.all(|c| c == '.' || N3Lexer::is_possible_pn_chars(c))
     {
         return Err(TurtlePrefixError::InvalidName(prefix_name.into()));
     }
