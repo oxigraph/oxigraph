@@ -5,10 +5,10 @@
 use crate::error::{QueryResultsParseError, QueryResultsSyntaxError};
 use oxrdf::vocab::{rdf, xsd};
 use oxrdf::*;
-use quick_xml::escape::{escape, unescape};
-use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
+use quick_xml::escape::{EscapeError, escape, resolve_xml_entity};
+use quick_xml::events::{BytesDecl, BytesEnd, BytesRef, BytesStart, BytesText, Event};
 use quick_xml::reader::Config;
-use quick_xml::{Decoder, Error, Reader, Writer};
+use quick_xml::{Error, Reader, Writer, XmlVersion};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
@@ -253,7 +253,8 @@ impl<R: Read> ReaderXmlQueryResultsParserOutput<R> {
         let mut inner = XmlInnerQueryResultsParser {
             state: ResultsState::Start,
             variables: Vec::new(),
-            decoder: reader.decoder(),
+            text_buffer: String::new(),
+            xml_version: XmlVersion::Implicit1_0,
         };
         loop {
             reader_buffer.clear();
@@ -317,7 +318,8 @@ impl<R: AsyncRead + Unpin> TokioAsyncReaderXmlQueryResultsParserOutput<R> {
         let mut inner = XmlInnerQueryResultsParser {
             state: ResultsState::Start,
             variables: Vec::new(),
-            decoder: reader.decoder(),
+            text_buffer: String::new(),
+            xml_version: XmlVersion::Implicit1_0,
         };
         loop {
             reader_buffer.clear();
@@ -395,7 +397,8 @@ impl<'a> SliceXmlQueryResultsParserOutput<'a> {
         let mut inner = XmlInnerQueryResultsParser {
             state: ResultsState::Start,
             variables: Vec::new(),
-            decoder: reader.decoder(),
+            text_buffer: String::new(),
+            xml_version: XmlVersion::Implicit1_0,
         };
         loop {
             reader_buffer.clear();
@@ -470,12 +473,12 @@ enum ResultsState {
 struct XmlInnerQueryResultsParser {
     state: ResultsState,
     variables: Vec<Variable>,
-    decoder: Decoder,
+    text_buffer: String,
+    xml_version: XmlVersion,
 }
 
 impl XmlInnerQueryResultsParser {
     fn set_options(config: &mut Config) {
-        config.trim_text(true);
         config.expand_empty_elements = true;
     }
 
@@ -486,28 +489,28 @@ impl XmlInnerQueryResultsParser {
         match event {
             Event::Start(event) => match self.state {
                 ResultsState::Start => {
-                    if event.local_name().as_ref() == b"sparql" {
+                    if event.local_name().into_inner() == "sparql" {
                         self.state = ResultsState::Sparql;
                         Ok(None)
                     } else {
-                        Err(QueryResultsSyntaxError::msg(format!("Expecting <sparql> tag, found <{}>", self.decoder.decode(event.name().as_ref())?)).into())
+                        Err(QueryResultsSyntaxError::msg(format!("Expecting <sparql> tag, found <{}>", event.name().into_inner())).into())
                     }
                 }
                 ResultsState::Sparql => {
-                    if event.local_name().as_ref() == b"head" {
+                    if event.local_name().into_inner() == "head" {
                         self.state = ResultsState::Head;
                         Ok(None)
                     } else {
-                        Err(QueryResultsSyntaxError::msg(format!("Expecting <head> tag, found <{}>", self.decoder.decode(event.name().as_ref())?)).into())
+                        Err(QueryResultsSyntaxError::msg(format!("Expecting <head> tag, found <{}>", event.name().into_inner())).into())
                     }
                 }
                 ResultsState::Head => {
-                    if event.local_name().as_ref() == b"variable" {
+                    if event.local_name().into_inner() == "variable" {
                         let name = event.attributes()
                             .filter_map(Result::ok)
-                            .find(|attr| attr.key.local_name().as_ref() == b"name")
+                            .find(|attr| attr.key.local_name().into_inner() == "name")
                             .ok_or_else(|| QueryResultsSyntaxError::msg("No name attribute found for the <variable> tag"))?;
-                        let name = unescape(&self.decoder.decode(&name.value)?)?.into_owned();
+                        let name = name.normalized_value(self.xml_version)?;
                         let variable = Variable::new(name).map_err(|e| QueryResultsSyntaxError::msg(format!("Invalid variable name: {e}")))?;
                         if self.variables.contains(&variable) {
                             return Err(QueryResultsSyntaxError::msg(format!(
@@ -517,18 +520,18 @@ impl XmlInnerQueryResultsParser {
                         }
                         self.variables.push(variable);
                         Ok(None)
-                    } else if event.local_name().as_ref() == b"link" {
+                    } else if event.local_name().into_inner() == "link" {
                         // no op
                         Ok(None)
                     } else {
-                        Err(QueryResultsSyntaxError::msg(format!("Expecting <variable> or <link> tag, found <{}>", self.decoder.decode(event.name().as_ref())?)).into())
+                        Err(QueryResultsSyntaxError::msg(format!("Expecting <variable> or <link> tag, found <{}>", event.name().into_inner())).into())
                     }
                 }
                 ResultsState::AfterHead => {
-                    if event.local_name().as_ref() == b"boolean" {
+                    if event.local_name().into_inner() == "boolean" {
                         self.state = ResultsState::Boolean;
                         Ok(None)
-                    } else if event.local_name().as_ref() == b"results" {
+                    } else if event.local_name().into_inner() == "results" {
                         let mut mapping = HashMap::new();
                         for (i, var) in self.variables.iter().enumerate() {
                             mapping.insert(var.clone().into_string(), i);
@@ -536,7 +539,6 @@ impl XmlInnerQueryResultsParser {
                         Ok(Some(XmlInnerQueryResults::Solutions {
                             variables: take(&mut self.variables),
                             solutions: XmlInnerSolutionsParser {
-                                decoder: self.decoder,
                                 mapping,
                                 state_stack: vec![State::Start, State::Start],
                                 new_bindings: Vec::new(),
@@ -549,18 +551,29 @@ impl XmlInnerQueryResultsParser {
                                 subject_stack: Vec::new(),
                                 predicate_stack: Vec::new(),
                                 object_stack: Vec::new(),
+                                text_buffer: String::new(),
+                                xml_version: self.xml_version,
                             },
                         }))
-                    } else if event.local_name().as_ref() != b"link" && event.local_name().as_ref() != b"results" && event.local_name().as_ref() != b"boolean" {
-                        Err(QueryResultsSyntaxError::msg(format!("Expecting sparql tag, found <{}>", self.decoder.decode(event.name().as_ref())?)).into())
+                    } else if event.local_name().into_inner() != "link" && event.local_name().into_inner() != "results" && event.local_name().into_inner() != "boolean" {
+                        Err(QueryResultsSyntaxError::msg(format!("Expecting sparql tag, found <{}>", event.name().into_inner())).into())
                     } else {
                         Ok(None)
                     }
                 }
-                ResultsState::Boolean => Err(QueryResultsSyntaxError::msg(format!("Unexpected tag inside of <boolean> tag: <{}>", self.decoder.decode(event.name().as_ref())?)).into())
+                ResultsState::Boolean => Err(QueryResultsSyntaxError::msg(format!("Unexpected tag inside of <boolean> tag: <{}>", event.name().into_inner())).into())
             },
             Event::Text(event) => {
-                let value = event.unescape()?;
+                self.text_buffer.push_str(&event.xml_content(self.xml_version));
+                Ok(None)
+            }
+            Event::GeneralRef(event) => {
+                decode_xml_entity(&event, &mut self.text_buffer, self.xml_version)?;
+                Ok(None)
+            }
+            Event::End(event) => {
+                let value = take(&mut self.text_buffer);
+                let value = value.trim_matches(|c| matches!(c, '\t' | '\n' | '\r' | ' '));
                 match self.state {
                     ResultsState::Boolean => {
                         if value == "true" {
@@ -571,21 +584,25 @@ impl XmlInnerQueryResultsParser {
                             Err(QueryResultsSyntaxError::msg(format!("Unexpected boolean value. Found '{value}'")).into())
                         }
                     }
-                    _ => Err(QueryResultsSyntaxError::msg(format!("Unexpected textual value found: '{value}'")).into())
-                }
-            }
-            Event::End(event) => {
-                if let ResultsState::Head = self.state {
-                    if event.local_name().as_ref() == b"head" {
-                        self.state = ResultsState::AfterHead
+                    ResultsState::Head => {
+                        if event.local_name().into_inner() == "head" {
+                            self.state = ResultsState::AfterHead;
+                        }
+                        Ok(None)
                     }
-                    Ok(None)
-                } else {
-                    Err(QueryResultsSyntaxError::msg("Unexpected early file end. All results file must have a <head> and a <result> or <boolean> tag").into())
+                    _ => if value.is_empty() {
+                        Err(QueryResultsSyntaxError::msg("Unexpected early file end. All results file must have a <head> and a <result> or <boolean> tag").into())
+                    } else {
+                        Err(QueryResultsSyntaxError::msg(format!("Unexpected textual value found: '{value}'")).into())
+                    }
                 }
             }
             Event::Eof => Err(QueryResultsSyntaxError::msg("Unexpected early file end. All results file must have a <head> and a <result> or <boolean> tag").into()),
-            Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_) => {
+            Event::Decl(event) => {
+                self.xml_version = event.xml_version()?;
+                Ok(None)
+            }
+            Event::Comment(_) | Event::PI(_) | Event::DocType(_) => {
                 Ok(None)
             }
             Event::Empty(_) => unreachable!("Empty events are expended"),
@@ -613,7 +630,6 @@ enum State {
 }
 
 struct XmlInnerSolutionsParser {
-    decoder: Decoder,
     mapping: HashMap<String, usize>,
     state_stack: Vec<State>,
     new_bindings: Vec<Option<Term>>,
@@ -626,6 +642,8 @@ struct XmlInnerSolutionsParser {
     subject_stack: Vec<Term>,
     predicate_stack: Vec<Term>,
     object_stack: Vec<Term>,
+    text_buffer: String,
+    xml_version: XmlVersion,
 }
 
 impl XmlInnerSolutionsParser {
@@ -638,24 +656,24 @@ impl XmlInnerSolutionsParser {
                 QueryResultsSyntaxError::msg("Extra XML is not allowed at the end of the document")
             })? {
                 State::Start => {
-                    if event.local_name().as_ref() == b"result" {
+                    if event.local_name().into_inner() == "result" {
                         self.new_bindings = vec![None; self.mapping.len()];
                         self.state_stack.push(State::Result);
                         Ok(None)
                     } else {
                         Err(QueryResultsSyntaxError::msg(format!(
                             "Expecting <result>, found <{}>",
-                            self.decoder.decode(event.name().as_ref())?
+                            event.name().into_inner()
                         ))
                         .into())
                     }
                 }
                 State::Result => {
-                    if event.local_name().as_ref() == b"binding" {
+                    if event.local_name().into_inner() == "binding" {
                         let Some(attr) = event
                             .attributes()
                             .filter_map(Result::ok)
-                            .find(|attr| attr.key.local_name().as_ref() == b"name")
+                            .find(|attr| attr.key.local_name().into_inner() == "name")
                         else {
                             return Err(QueryResultsSyntaxError::msg(
                                 "No name attribute found for the <binding> tag",
@@ -663,13 +681,13 @@ impl XmlInnerSolutionsParser {
                             .into());
                         };
                         self.current_var =
-                            Some(unescape(&self.decoder.decode(&attr.value)?)?.into_owned());
+                            Some(attr.normalized_value(self.xml_version)?.into_owned());
                         self.state_stack.push(State::Binding);
                         Ok(None)
                     } else {
                         Err(QueryResultsSyntaxError::msg(format!(
                             "Expecting <binding>, found <{}>",
-                            self.decoder.decode(event.name().as_ref())?
+                            event.name().into_inner()
                         ))
                         .into())
                     }
@@ -681,22 +699,20 @@ impl XmlInnerSolutionsParser {
                         )
                         .into());
                     }
-                    if event.local_name().as_ref() == b"uri" {
+                    if event.local_name().into_inner() == "uri" {
                         self.state_stack.push(State::Uri);
                         Ok(None)
-                    } else if event.local_name().as_ref() == b"bnode" {
+                    } else if event.local_name().into_inner() == "bnode" {
                         self.state_stack.push(State::BNode);
                         Ok(None)
-                    } else if event.local_name().as_ref() == b"literal" {
+                    } else if event.local_name().into_inner() == "literal" {
                         for attr in event.attributes() {
                             let attr = attr.map_err(Error::from)?;
-                            if attr.key.as_ref() == b"xml:lang" {
-                                self.lang = Some(
-                                    unescape(&self.decoder.decode(&attr.value)?)?.into_owned(),
-                                );
-                            } else if attr.key.local_name().as_ref() == b"datatype" {
-                                let iri = self.decoder.decode(&attr.value)?;
-                                let iri = unescape(&iri)?;
+                            if attr.key.into_inner() == "xml:lang" {
+                                self.lang =
+                                    Some(attr.normalized_value(self.xml_version)?.into_owned());
+                            } else if attr.key.local_name().into_inner() == "datatype" {
+                                let iri = attr.normalized_value(self.xml_version)?;
                                 self.datatype =
                                     Some(NamedNode::new(iri.as_ref()).map_err(|e| {
                                         QueryResultsSyntaxError::msg(format!(
@@ -705,90 +721,139 @@ impl XmlInnerSolutionsParser {
                                     })?);
                             }
                             #[cfg(feature = "sparql-12")]
-                            if attr.key.as_ref() == b"its:dir" {
-                                self.direction = Some(
-                                    unescape(&self.decoder.decode(&attr.value)?)?.into_owned(),
-                                );
+                            if attr.key.into_inner() == "its:dir" {
+                                self.direction =
+                                    Some(attr.normalized_value(self.xml_version)?.into_owned());
                             }
                         }
                         self.state_stack.push(State::Literal);
                         Ok(None)
-                    } else if event.local_name().as_ref() == b"triple" {
+                    } else if event.local_name().into_inner() == "triple" {
                         self.state_stack.push(State::Triple);
                         Ok(None)
                     } else {
                         Err(QueryResultsSyntaxError::msg(format!(
                             "Expecting <uri>, <bnode> or <literal> found <{}>",
-                            self.decoder.decode(event.name().as_ref())?
+                            event.name().into_inner()
                         ))
                         .into())
                     }
                 }
                 State::Triple => {
-                    if event.local_name().as_ref() == b"subject" {
+                    if event.local_name().into_inner() == "subject" {
                         self.state_stack.push(State::Subject);
                         Ok(None)
-                    } else if event.local_name().as_ref() == b"predicate" {
+                    } else if event.local_name().into_inner() == "predicate" {
                         self.state_stack.push(State::Predicate);
                         Ok(None)
-                    } else if event.local_name().as_ref() == b"object" {
+                    } else if event.local_name().into_inner() == "object" {
                         self.state_stack.push(State::Object);
                         Ok(None)
                     } else {
                         Err(QueryResultsSyntaxError::msg(format!(
                             "Expecting <subject>, <predicate> or <object> found <{}>",
-                            self.decoder.decode(event.name().as_ref())?
+                            event.name().into_inner()
                         ))
                         .into())
                     }
                 }
                 State::Uri => Err(QueryResultsSyntaxError::msg(format!(
                     "<uri> must only contain a string, found <{}>",
-                    self.decoder.decode(event.name().as_ref())?
+                    event.name().into_inner()
                 ))
                 .into()),
                 State::BNode => Err(QueryResultsSyntaxError::msg(format!(
                     "<bnode> must only contain a string, found <{}>",
-                    self.decoder.decode(event.name().as_ref())?
+                    event.name().into_inner()
                 ))
                 .into()),
                 State::Literal => Err(QueryResultsSyntaxError::msg(format!(
                     "<literal> must only contain a string, found <{}>",
-                    self.decoder.decode(event.name().as_ref())?
+                    event.name().into_inner()
                 ))
                 .into()),
             },
             Event::Text(event) => {
-                let data = event.unescape()?;
-                match self.state_stack.last() {
-                    Some(State::Uri) => {
+                self.text_buffer
+                    .push_str(&event.xml_content(self.xml_version));
+                Ok(None)
+            }
+            Event::End(_) => {
+                let value = take(&mut self.text_buffer);
+                let value = value.trim_matches(|c| matches!(c, '\t' | '\n' | '\r' | ' '));
+                match self.state_stack.pop().ok_or_else(|| {
+                    QueryResultsSyntaxError::msg(
+                        "Extra XML is not allowed at the end of the document",
+                    )
+                })? {
+                    State::Start => Ok(None),
+                    State::Result => Ok(Some(take(&mut self.new_bindings))),
+                    State::Binding => {
+                        if let Some(var) = &self.current_var {
+                            if let Some(var) = self.mapping.get(var) {
+                                self.new_bindings[*var] = self.term.take()
+                            } else {
+                                return Err(
+                                    QueryResultsSyntaxError::msg(format!("The variable '{var}' is used in a binding but not declared in the variables list")).into()
+                                );
+                            }
+                        } else {
+                            return Err(QueryResultsSyntaxError::msg(
+                                "No name found for <binding> tag",
+                            )
+                            .into());
+                        }
+                        Ok(None)
+                    }
+                    State::Subject => {
+                        if let Some(subject) = self.term.take() {
+                            self.subject_stack.push(subject)
+                        }
+                        Ok(None)
+                    }
+                    State::Predicate => {
+                        if let Some(predicate) = self.term.take() {
+                            self.predicate_stack.push(predicate)
+                        }
+                        Ok(None)
+                    }
+                    State::Object => {
+                        if let Some(object) = self.term.take() {
+                            self.object_stack.push(object)
+                        }
+                        Ok(None)
+                    }
+                    State::Uri => {
                         self.term = Some(
-                            NamedNode::new(data.to_string())
+                            NamedNode::new(value)
                                 .map_err(|e| {
                                     QueryResultsSyntaxError::msg(format!(
-                                        "Invalid IRI value '{data}': {e}"
+                                        "Invalid IRI value '{value}': {e}"
                                     ))
                                 })?
                                 .into(),
                         );
                         Ok(None)
                     }
-                    Some(State::BNode) => {
+                    State::BNode => {
                         self.term = Some(
-                            BlankNode::new(data.to_string())
-                                .map_err(|e| {
+                            if value.is_empty() {
+                                BlankNode::default()
+                            } else {
+                                BlankNode::new(value).map_err(|e| {
                                     QueryResultsSyntaxError::msg(format!(
-                                        "Invalid blank node value '{data}': {e}"
+                                        "Invalid blank node value '{value}': {e}"
                                     ))
                                 })?
-                                .into(),
+                            }
+                            .into(),
                         );
                         Ok(None)
                     }
-                    Some(State::Literal) => {
+                    State::Literal => {
                         self.term = Some(
                             build_literal(
-                                data,
+                                value,
                                 self.lang.take(),
                                 #[cfg(feature = "sparql-12")]
                                 self.direction.take(),
@@ -798,129 +863,67 @@ impl XmlInnerSolutionsParser {
                         );
                         Ok(None)
                     }
-                    _ => Err(QueryResultsSyntaxError::msg(format!(
-                        "Unexpected textual value found: {data}"
-                    ))
-                    .into()),
+                    State::Triple => {
+                        #[cfg(feature = "sparql-12")]
+                        if let (Some(subject), Some(predicate), Some(object)) = (
+                            self.subject_stack.pop(),
+                            self.predicate_stack.pop(),
+                            self.object_stack.pop(),
+                        ) {
+                            self.term = Some(
+                                Triple::new(
+                                    match subject {
+                                        Term::NamedNode(subject) => NamedOrBlankNode::from(subject),
+                                        Term::BlankNode(subject) => NamedOrBlankNode::from(subject),
+                                        Term::Triple(_) => {
+                                            return Err(QueryResultsSyntaxError::msg(
+                                                "The <subject> value cannot be a <triple>",
+                                            )
+                                            .into());
+                                        }
+                                        Term::Literal(_) => {
+                                            return Err(QueryResultsSyntaxError::msg(
+                                                "The <subject> value cannot be a <literal>",
+                                            )
+                                            .into());
+                                        }
+                                    },
+                                    if let Term::NamedNode(predicate) = predicate {
+                                        predicate
+                                    } else {
+                                        return Err(QueryResultsSyntaxError::msg(
+                                            "The <predicate> value must be an <uri>",
+                                        )
+                                        .into());
+                                    },
+                                    object,
+                                )
+                                .into(),
+                            );
+                            Ok(None)
+                        } else {
+                            Err(QueryResultsSyntaxError::msg(
+                                "A <triple> must contain a <subject>, a <predicate> and an <object>",
+                            )
+                                .into())
+                        }
+                        #[cfg(not(feature = "sparql-12"))]
+                        {
+                            Err(QueryResultsSyntaxError::msg(
+                                "The <triple> tag is only supported in RDF 1.2",
+                            )
+                            .into())
+                        }
+                    }
                 }
             }
-            Event::End(_) => match self.state_stack.pop().ok_or_else(|| {
-                QueryResultsSyntaxError::msg("Extra XML is not allowed at the end of the document")
-            })? {
-                State::Start | State::Uri => Ok(None),
-                State::Result => Ok(Some(take(&mut self.new_bindings))),
-                State::Binding => {
-                    if let Some(var) = &self.current_var {
-                        if let Some(var) = self.mapping.get(var) {
-                            self.new_bindings[*var] = self.term.take()
-                        } else {
-                            return Err(
-                                QueryResultsSyntaxError::msg(format!("The variable '{var}' is used in a binding but not declared in the variables list")).into()
-                            );
-                        }
-                    } else {
-                        return Err(QueryResultsSyntaxError::msg(
-                            "No name found for <binding> tag",
-                        )
-                        .into());
-                    }
-                    Ok(None)
-                }
-                State::Subject => {
-                    if let Some(subject) = self.term.take() {
-                        self.subject_stack.push(subject)
-                    }
-                    Ok(None)
-                }
-                State::Predicate => {
-                    if let Some(predicate) = self.term.take() {
-                        self.predicate_stack.push(predicate)
-                    }
-                    Ok(None)
-                }
-                State::Object => {
-                    if let Some(object) = self.term.take() {
-                        self.object_stack.push(object)
-                    }
-                    Ok(None)
-                }
-                State::BNode => {
-                    if self.term.is_none() {
-                        // We default to a random bnode
-                        self.term = Some(BlankNode::default().into())
-                    }
-                    Ok(None)
-                }
-                State::Literal => {
-                    if self.term.is_none() {
-                        // We default to the empty literal
-                        self.term = Some(
-                            build_literal(
-                                "",
-                                self.lang.take(),
-                                #[cfg(feature = "sparql-12")]
-                                self.direction.take(),
-                                self.datatype.take(),
-                            )?
-                            .into(),
-                        )
-                    }
-                    Ok(None)
-                }
-                State::Triple => {
-                    #[cfg(feature = "sparql-12")]
-                    if let (Some(subject), Some(predicate), Some(object)) = (
-                        self.subject_stack.pop(),
-                        self.predicate_stack.pop(),
-                        self.object_stack.pop(),
-                    ) {
-                        self.term = Some(
-                            Triple::new(
-                                match subject {
-                                    Term::NamedNode(subject) => NamedOrBlankNode::from(subject),
-                                    Term::BlankNode(subject) => NamedOrBlankNode::from(subject),
-                                    Term::Triple(_) => {
-                                        return Err(QueryResultsSyntaxError::msg(
-                                            "The <subject> value cannot be a <triple>",
-                                        )
-                                        .into());
-                                    }
-                                    Term::Literal(_) => {
-                                        return Err(QueryResultsSyntaxError::msg(
-                                            "The <subject> value cannot be a <literal>",
-                                        )
-                                        .into());
-                                    }
-                                },
-                                if let Term::NamedNode(predicate) = predicate {
-                                    predicate
-                                } else {
-                                    return Err(QueryResultsSyntaxError::msg(
-                                        "The <predicate> value must be an <uri>",
-                                    )
-                                    .into());
-                                },
-                                object,
-                            )
-                            .into(),
-                        );
-                        Ok(None)
-                    } else {
-                        Err(QueryResultsSyntaxError::msg(
-                            "A <triple> must contain a <subject>, a <predicate> and an <object>",
-                        )
-                        .into())
-                    }
-                    #[cfg(not(feature = "sparql-12"))]
-                    {
-                        Err(QueryResultsSyntaxError::msg(
-                            "The <triple> tag is only supported in RDF 1.2",
-                        )
-                        .into())
-                    }
-                }
-            },
-            Event::Eof | Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_) => {
+            Event::Decl(event) => {
+                self.xml_version = event.xml_version()?;
+                Ok(None)
+            }
+            Event::Eof | Event::Comment(_) | Event::PI(_) | Event::DocType(_) => Ok(None),
+            Event::GeneralRef(event) => {
+                decode_xml_entity(&event, &mut self.text_buffer, self.xml_version)?;
                 Ok(None)
             }
             Event::Empty(_) => unreachable!("Empty events are expended"),
@@ -1023,6 +1026,23 @@ fn escape_including_bound_whitespaces(value: &str) -> Cow<'_, str> {
         }
     }
     output.into()
+}
+
+fn decode_xml_entity(
+    event: &BytesRef<'_>,
+    buffer: &mut String,
+    xml_version: XmlVersion,
+) -> Result<(), Error> {
+    if let Some(char_ref) = event.resolve_char_ref()? {
+        buffer.push(char_ref);
+        return Ok(());
+    }
+    let reference = event.xml_content(xml_version);
+    let Some(value) = resolve_xml_entity(&reference) else {
+        return Err(EscapeError::UnrecognizedEntity(0..event.len(), reference.into()).into());
+    };
+    buffer.push_str(value);
+    Ok(())
 }
 
 #[cfg(feature = "async-tokio")]
