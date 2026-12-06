@@ -1499,7 +1499,8 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                                     ExpressionTerm::DurationLiteral(value) =>
                                         value.try_into().ok()?,
                                     ExpressionTerm::DayTimeDurationLiteral(value) => value,
-                                    ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
+                                    ExpressionTerm::StringLiteral(value) =>
+                                        from_string_cast(&value)?,
                                     _ => return None,
                                 }
                             ))

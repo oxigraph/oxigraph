@@ -2736,7 +2736,12 @@ enum LiteralSortKey<'a> {
     Calendar(NamedNodeRef<'static>, i128, bool),
     #[cfg(feature = "sep-0002")]
     Duration(i128, Decimal),
-    Lexical(&'a str, NamedNodeRef<'a>, Option<&'a str>, Option<&'static str>),
+    Lexical(
+        &'a str,
+        NamedNodeRef<'a>,
+        Option<&'a str>,
+        Option<&'static str>,
+    ),
 }
 
 impl<'a> LiteralSortKey<'a> {
