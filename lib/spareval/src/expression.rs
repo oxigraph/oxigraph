@@ -1934,6 +1934,8 @@ fn triple_equals(a: &ExpressionTriple, b: &ExpressionTriple) -> Option<bool> {
 }
 
 /// Comparison for <, >, <= and >= operators
+///
+/// Must be a sub order of the one used for ORDER BY
 fn partial_cmp(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Ordering> {
     if a == b {
         return Some(Ordering::Equal);
@@ -1949,7 +1951,7 @@ fn partial_cmp(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Ordering> {
     partial_cmp_literals(a, b)
 }
 
-pub fn partial_cmp_literals(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Ordering> {
+fn partial_cmp_literals(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Ordering> {
     match a {
         ExpressionTerm::BooleanLiteral(a) => {
             if let ExpressionTerm::BooleanLiteral(b) = b {

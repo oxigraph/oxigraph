@@ -4,7 +4,7 @@ use crate::dataset::{ExpressionTerm, InternalQuad, QueryableDataset};
 use crate::error::QueryEvaluationError;
 use crate::expression::{
     CustomFunctionRegistry, ExpressionEvaluator, ExpressionEvaluatorContext, NumericBinaryOperands,
-    build_expression_evaluator, partial_cmp_literals, try_build_internal_expression_evaluator,
+    build_expression_evaluator, try_build_internal_expression_evaluator,
 };
 use crate::model::{QuerySolutionIter, QueryTripleIter};
 use crate::service::ServiceHandlerRegistry;
@@ -13,10 +13,13 @@ use crate::{
 };
 use json_event_parser::{JsonEvent, WriterJsonSerializer};
 use oxiri::Iri;
+use oxrdf::vocab::{rdf, xsd};
 #[cfg(feature = "sparql-12")]
 use oxrdf::{BaseDirection, NamedOrBlankNode};
-use oxrdf::{BlankNode, GraphName, Literal, NamedNode, Term, Triple, Variable};
+use oxrdf::{BlankNode, GraphName, Literal, NamedNode, NamedNodeRef, Term, Triple, Variable};
 use oxsdatatypes::{DateTime, DayTimeDuration, Decimal, Double, Float, Integer};
+#[cfg(feature = "sep-0002")]
+use oxsdatatypes::{Duration, YearMonthDuration};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet, FxHasher};
 use spargebra::algebra::{AggregateFunction, PropertyPathExpression};
 #[cfg(feature = "sparql-12")]
@@ -2693,51 +2696,242 @@ fn slice_key<T: Eq>(slice: &[T], element: &T) -> Option<usize> {
 }
 
 /// Comparison for ordering
+///
+/// Must be a super order of the one used for the <= operator
 fn cmp_terms(a: Option<&ExpressionTerm>, b: Option<&ExpressionTerm>) -> Ordering {
     match (a, b) {
-        (Some(a), Some(b)) => {
-            match a {
-                ExpressionTerm::BlankNode(a) => match b {
-                    ExpressionTerm::BlankNode(b) => a.as_str().cmp(b.as_str()),
-                    _ => Ordering::Less,
-                },
-                ExpressionTerm::NamedNode(a) => match b {
-                    ExpressionTerm::BlankNode(_) => Ordering::Greater,
-                    ExpressionTerm::NamedNode(b) => a.as_str().cmp(b.as_str()),
-                    _ => Ordering::Less,
-                },
+        (Some(a), Some(b)) => match a {
+            ExpressionTerm::BlankNode(a) => match b {
+                ExpressionTerm::BlankNode(b) => a.as_str().cmp(b.as_str()),
+                _ => Ordering::Less,
+            },
+            ExpressionTerm::NamedNode(a) => match b {
+                ExpressionTerm::BlankNode(_) => Ordering::Greater,
+                ExpressionTerm::NamedNode(b) => a.as_str().cmp(b.as_str()),
+                _ => Ordering::Less,
+            },
+            #[cfg(feature = "sparql-12")]
+            ExpressionTerm::Triple(a) => match b {
+                ExpressionTerm::Triple(b) => cmp_triples(a, b),
+                _ => Ordering::Greater,
+            },
+            _ => match b {
+                ExpressionTerm::NamedNode(_) | ExpressionTerm::BlankNode(_) => Ordering::Greater,
                 #[cfg(feature = "sparql-12")]
-                ExpressionTerm::Triple(a) => match b {
-                    ExpressionTerm::Triple(b) => cmp_triples(a, b),
-                    _ => Ordering::Greater,
-                },
-                _ => match b {
-                    ExpressionTerm::NamedNode(_) | ExpressionTerm::BlankNode(_) => {
-                        Ordering::Greater
-                    }
-                    #[cfg(feature = "sparql-12")]
-                    ExpressionTerm::Triple(_) => Ordering::Less,
-                    _ => {
-                        if let Some(ord) = partial_cmp_literals(a, b) {
-                            ord
-                        } else if let (Term::Literal(a), Term::Literal(b)) =
-                            (a.clone().into(), b.clone().into())
-                        {
-                            (a.value(), a.datatype(), a.language()).cmp(&(
-                                b.value(),
-                                b.datatype(),
-                                b.language(),
-                            ))
-                        } else {
-                            Ordering::Equal // Should never happen
-                        }
-                    }
-                },
-            }
-        }
+                ExpressionTerm::Triple(_) => Ordering::Less,
+                _ => LiteralSortKey::new(a).cmp(&LiteralSortKey::new(b)),
+            },
+        },
         (Some(_), None) => Ordering::Greater,
         (None, Some(_)) => Ordering::Less,
         (None, None) => Ordering::Equal,
+    }
+}
+
+// Each literal belongs to a fixed group. Comparing by value within a group and
+// by group between them keeps the order transitive.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum LiteralSortKey<'a> {
+    Numeric(NumericSortKey),
+    Calendar(NamedNodeRef<'static>, i128, bool),
+    #[cfg(feature = "sep-0002")]
+    Duration(i128, Decimal),
+    Lexical(&'a str, NamedNodeRef<'a>, Option<&'a str>, Option<&'static str>),
+}
+
+impl<'a> LiteralSortKey<'a> {
+    fn new(term: &'a ExpressionTerm) -> Self {
+        match term {
+            ExpressionTerm::IntegerLiteral(value) => {
+                Self::Numeric(NumericSortKey::Decimal((*value).into()))
+            }
+            ExpressionTerm::DecimalLiteral(value) => Self::Numeric(NumericSortKey::Decimal(*value)),
+            ExpressionTerm::FloatLiteral(value) => {
+                Self::Numeric(NumericSortKey::Double((*value).into()))
+            }
+            ExpressionTerm::DoubleLiteral(value) => Self::Numeric(NumericSortKey::Double(*value)),
+            ExpressionTerm::BooleanLiteral(value) => {
+                Self::Numeric(NumericSortKey::Decimal((*value).into()))
+            }
+            ExpressionTerm::DateTimeLiteral(value) => {
+                Self::calendar(xsd::DATE_TIME, value.to_be_bytes())
+            }
+            #[cfg(feature = "sep-0002")]
+            ExpressionTerm::DateLiteral(value) => Self::calendar(xsd::DATE, value.to_be_bytes()),
+            #[cfg(feature = "sep-0002")]
+            ExpressionTerm::TimeLiteral(value) => Self::calendar(xsd::TIME, value.to_be_bytes()),
+            #[cfg(feature = "calendar-ext")]
+            ExpressionTerm::GYearLiteral(value) => Self::calendar(xsd::G_YEAR, value.to_be_bytes()),
+            #[cfg(feature = "calendar-ext")]
+            ExpressionTerm::GYearMonthLiteral(value) => {
+                Self::calendar(xsd::G_YEAR_MONTH, value.to_be_bytes())
+            }
+            #[cfg(feature = "calendar-ext")]
+            ExpressionTerm::GMonthLiteral(value) => {
+                Self::calendar(xsd::G_MONTH, value.to_be_bytes())
+            }
+            #[cfg(feature = "calendar-ext")]
+            ExpressionTerm::GMonthDayLiteral(value) => {
+                Self::calendar(xsd::G_MONTH_DAY, value.to_be_bytes())
+            }
+            #[cfg(feature = "calendar-ext")]
+            ExpressionTerm::GDayLiteral(value) => Self::calendar(xsd::G_DAY, value.to_be_bytes()),
+            #[cfg(feature = "sep-0002")]
+            ExpressionTerm::DurationLiteral(value) => Self::duration(*value),
+            #[cfg(feature = "sep-0002")]
+            ExpressionTerm::YearMonthDurationLiteral(value) => Self::duration((*value).into()),
+            #[cfg(feature = "sep-0002")]
+            ExpressionTerm::DayTimeDurationLiteral(value) => Self::duration((*value).into()),
+            ExpressionTerm::StringLiteral(value) => Self::Lexical(value, xsd::STRING, None, None),
+            ExpressionTerm::LangStringLiteral { value, language } => {
+                Self::Lexical(value, rdf::LANG_STRING, Some(language), None)
+            }
+            #[cfg(feature = "sparql-12")]
+            ExpressionTerm::DirLangStringLiteral {
+                value,
+                language,
+                direction,
+            } => Self::Lexical(
+                value,
+                rdf::DIR_LANG_STRING,
+                Some(language),
+                Some(match direction {
+                    BaseDirection::Ltr => "ltr",
+                    BaseDirection::Rtl => "rtl",
+                }),
+            ),
+            ExpressionTerm::OtherTypedLiteral { value, datatype } => {
+                Self::Lexical(value, datatype.as_ref(), None, None)
+            }
+            ExpressionTerm::BlankNode(_) | ExpressionTerm::NamedNode(_) => {
+                unreachable!("expected a literal")
+            }
+            #[cfg(feature = "sparql-12")]
+            ExpressionTerm::Triple(_) => unreachable!("expected a literal"),
+        }
+    }
+
+    fn calendar(datatype: NamedNodeRef<'static>, bytes: [u8; 18]) -> Self {
+        // The encoded timestamp is UTC-normalized when a timezone is present.
+        // Use UTC for ordering unzoned values, breaking ties by timezone presence.
+        let (timestamp, timezone) = bytes.split_first_chunk::<16>().unwrap();
+        Self::Calendar(
+            datatype,
+            i128::from_be_bytes(*timestamp),
+            timezone != i16::MIN.to_be_bytes(),
+        )
+    }
+
+    #[cfg(feature = "sep-0002")]
+    fn duration(duration: Duration) -> Self {
+        const MONTHS_PER_CYCLE: i64 = 400 * 12;
+        const DAYS_PER_CYCLE: i128 = 146_097;
+        const SECONDS_PER_DAY: i64 = 86_400;
+        // Measure months from a fixed calendar date. A Gregorian cycle has an exact
+        // length, so only the remaining months need date arithmetic.
+        let reference = DateTime::from_be_bytes([0; 18]); // 0001-01-01T00:00:00Z
+        let months = duration.years() * 12 + duration.months();
+        let cycles = i128::from(months.div_euclid(MONTHS_PER_CYCLE));
+        let remaining_months = YearMonthDuration::new(months.rem_euclid(MONTHS_PER_CYCLE));
+        let remaining_days = reference
+            .checked_add_year_month_duration(remaining_months)
+            .unwrap()
+            .checked_sub(reference)
+            .unwrap()
+            .days();
+        let seconds = duration
+            .seconds()
+            .checked_add(duration.hours() * 3600 + duration.minutes() * 60)
+            .unwrap();
+
+        // Keep the seconds within a day nonnegative so the tuple sorts chronologically.
+        Self::Duration(
+            cycles * DAYS_PER_CYCLE + i128::from(remaining_days) + i128::from(duration.days())
+                - i128::from(seconds.is_negative()),
+            seconds.checked_rem_euclid(SECONDS_PER_DAY).unwrap(),
+        )
+    }
+}
+
+enum NumericSortKey {
+    Decimal(Decimal),
+    Double(Double),
+}
+
+impl Ord for NumericSortKey {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Decimal(a), Self::Decimal(b)) => a.cmp(b),
+            (Self::Decimal(a), Self::Double(b)) => cmp_decimal_and_double(*a, *b),
+            (Self::Double(a), Self::Decimal(b)) => cmp_decimal_and_double(*b, *a).reverse(),
+            (Self::Double(a), Self::Double(b)) => a
+                .partial_cmp(b)
+                .unwrap_or_else(|| a.is_nan().cmp(&b.is_nan())),
+        }
+    }
+}
+
+impl PartialOrd for NumericSortKey {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for NumericSortKey {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for NumericSortKey {}
+
+fn cmp_decimal_and_double(decimal: Decimal, double: Double) -> Ordering {
+    // Decimal encodes a signed integer in units of 10^-18.
+    const DECIMAL_SCALE: u128 = 1_000_000_000_000_000_000;
+
+    let double = f64::from(double);
+    if double.is_nan() || double == f64::INFINITY {
+        return Ordering::Less;
+    }
+    if double == f64::NEG_INFINITY {
+        return Ordering::Greater;
+    }
+
+    let value = i128::from_be_bytes(decimal.to_be_bytes());
+    let negative = value < 0;
+    let double_negative = double < 0.0;
+    if negative != double_negative {
+        return double_negative.cmp(&negative);
+    }
+
+    // Express the double's magnitude in decimal units as scaled × 2^exponent.
+    let bits = double.to_bits();
+    let biased_exponent = i32::try_from((bits >> 52) & 0x7ff).unwrap();
+    let fraction = bits & ((1 << 52) - 1);
+    let significand = fraction | (u64::from(biased_exponent != 0) << 52);
+    let scaled = u128::from(significand) * DECIMAL_SCALE;
+    let magnitude = value.unsigned_abs();
+    let exponent = biased_exponent.max(1) - 1023 - 52;
+
+    // Move the power of two to the numerator where it becomes a right shift.
+    // A nonzero remainder puts the shifted value above its integer quotient.
+    let swapped = exponent < 0;
+    let (numerator, integer) = if swapped {
+        (scaled, magnitude)
+    } else {
+        (magnitude, scaled)
+    };
+    let shift = exponent.unsigned_abs();
+    let quotient = numerator.checked_shr(shift).unwrap_or_default();
+    let has_remainder = numerator != 0 && shift > numerator.trailing_zeros();
+    let order = (quotient, has_remainder).cmp(&(integer, false));
+    if swapped == negative {
+        order
+    } else {
+        order.reverse()
     }
 }
 

@@ -1,0 +1,15 @@
+@prefix rs: <http://www.w3.org/2001/sw/DataAccess/tests/result-set#> .
+
+[] a rs:ResultSet ;
+    rs:resultVariable "label" ;
+    rs:solution
+        [ rs:index 1 ; rs:binding [ rs:variable "label" ; rs:value "minimum" ] ],
+        [ rs:index 2 ; rs:binding [ rs:variable "label" ; rs:value "negative-fraction" ] ],
+        [ rs:index 3 ; rs:binding [ rs:variable "label" ; rs:value "negative-days" ] ],
+        [ rs:index 4 ; rs:binding [ rs:variable "label" ; rs:value "zero" ] ],
+        [ rs:index 5 ; rs:binding [ rs:variable "label" ; rs:value "361-days" ] ],
+        [ rs:index 6 ; rs:binding [ rs:variable "label" ; rs:value "year" ] ],
+        [ rs:index 7 ; rs:binding [ rs:variable "label" ; rs:value "cycle-1" ] ],
+        [ rs:index 8 ; rs:binding [ rs:variable "label" ; rs:value "cycle-2" ] ],
+        [ rs:index 9 ; rs:binding [ rs:variable "label" ; rs:value "cycle-3" ] ],
+        [ rs:index 10 ; rs:binding [ rs:variable "label" ; rs:value "maximum" ] ] .
