@@ -10,6 +10,7 @@ mod eval;
 mod expression;
 mod model;
 mod service;
+mod statistics;
 mod update;
 
 #[cfg(feature = "sparql-12")]
@@ -24,6 +25,7 @@ use crate::expression::{
 pub use crate::model::{QueryResults, QuerySolution, QuerySolutionIter, QueryTripleIter};
 use crate::service::ServiceHandlerRegistry;
 pub use crate::service::{DefaultServiceHandler, ServiceHandler};
+use crate::statistics::QueryDatasetStatistics;
 pub use crate::update::{DeleteInsertIter, DeleteInsertQuad};
 use json_event_parser::{JsonEvent, WriterJsonSerializer};
 use oxiri::Iri;
@@ -36,6 +38,7 @@ use spargebra::update::DeleteInsertOperation;
 #[cfg(feature = "geosparql")]
 use spargeo::GEOSPARQL_EXTENSION_FUNCTIONS;
 use sparopt::Optimizer;
+pub use sparopt::Precision;
 use sparopt::algebra::QueryExpression;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -232,7 +235,7 @@ impl QueryEvaluator {
     ///     }
     ///
     ///     fn finish(&mut self) -> Option<Term> {
-    ///         Some(Literal::new_simple_literal(take(&mut self.value)).into())
+    ///         Some(Literal::from(take(&mut self.value)).into())
     ///     }
     /// }
     ///
@@ -254,7 +257,7 @@ impl QueryEvaluator {
     /// {
     ///     assert_eq!(
     ///         solutions.next().unwrap()?.get("r"),
-    ///         Some(&Literal::new_simple_literal("1 2 3").into())
+    ///         Some(&Literal::from("1 2 3").into())
     ///     );
     /// }
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
@@ -649,7 +652,10 @@ impl PreparedQuery<'_> {
             Query::Select(query) => {
                 let mut pattern = QueryExpression::from(&query.expression);
                 if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression(pattern);
+                    pattern = Optimizer::optimize_query_expression_with(
+                        pattern,
+                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
+                    );
                 }
                 let planning_duration = start_planning.elapsed();
                 let (results, explanation) = match self.evaluator.simple_evaluator(
@@ -670,7 +676,10 @@ impl PreparedQuery<'_> {
             Query::Ask(query) => {
                 let mut pattern = QueryExpression::from(&query.expression);
                 if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression(pattern);
+                    pattern = Optimizer::optimize_query_expression_with(
+                        pattern,
+                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
+                    );
                 }
                 let planning_duration = start_planning.elapsed();
                 let (results, explanation) = match self.evaluator.simple_evaluator(
@@ -691,7 +700,10 @@ impl PreparedQuery<'_> {
             Query::Construct(query) => {
                 let mut pattern = QueryExpression::from(&query.expression);
                 if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression(pattern);
+                    pattern = Optimizer::optimize_query_expression_with(
+                        pattern,
+                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
+                    );
                 }
                 let planning_duration = start_planning.elapsed();
                 let (results, explanation) = match self.evaluator.simple_evaluator(
@@ -714,7 +726,10 @@ impl PreparedQuery<'_> {
             Query::Describe(query) => {
                 let mut pattern = QueryExpression::from(&query.pattern);
                 if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression(pattern);
+                    pattern = Optimizer::optimize_query_expression_with(
+                        pattern,
+                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
+                    );
                 }
                 let planning_duration = start_planning.elapsed();
                 let (results, explanation) = match self.evaluator.simple_evaluator(
@@ -817,7 +832,10 @@ impl<'a> PreparedDeleteInsertUpdate<'a> {
     ) -> Result<DeleteInsertIter<'b, 'a>, QueryEvaluationError> {
         let mut pattern = QueryExpression::from(&*self.operation.pattern);
         if !self.evaluator.without_optimizations {
-            pattern = Optimizer::optimize_query_expression(pattern);
+            pattern = Optimizer::optimize_query_expression_with(
+                pattern,
+                &QueryDatasetStatistics::new(&dataset, &self.dataset),
+            );
         }
         let (solutions, _) = self
             .evaluator
@@ -1314,7 +1332,7 @@ mod tests {
         );
 
         // dateTime literal has no EBV
-        let dt = Literal::new_typed_literal("2020-01-01T00:00:00Z", xsd::DATE_TIME);
+        let dt = Literal::new_typed_unchecked("2020-01-01T00:00:00Z", xsd::DATE_TIME);
         let expr = Expression::from(dt);
         assert_eq!(
             evaluator.evaluate_effective_boolean_value_expression(&expr, std::iter::empty()),
@@ -1325,8 +1343,8 @@ mod tests {
     #[test]
     fn evaluate_effective_boolean_value_expression_boolean_lexical_forms() {
         let evaluator = QueryEvaluator::new();
-        let one = Expression::from(Literal::new_typed_literal("1", xsd::BOOLEAN));
-        let zero = Expression::from(Literal::new_typed_literal("0", xsd::BOOLEAN));
+        let one = Expression::from(Literal::new_typed_unchecked("1", xsd::BOOLEAN));
+        let zero = Expression::from(Literal::new_typed_unchecked("0", xsd::BOOLEAN));
         assert_eq!(
             evaluator.evaluate_effective_boolean_value_expression(&one, std::iter::empty()),
             Some(true)

@@ -1,11 +1,10 @@
 use crate::evaluator::TestEvaluator;
 use crate::files::*;
 use crate::manifest::*;
-use crate::report::{dataset_diff, format_diff};
+use crate::report::{format_diff, rdf_diff};
 use crate::vocab::*;
 use anyhow::{Context, Result, bail, ensure};
 use oxigraph::io::RdfParser;
-use oxigraph::model::dataset::CanonicalizationAlgorithm;
 use oxigraph::model::vocab::rdf;
 use oxigraph::model::{
     BlankNode, Dataset, Graph, GraphName, Literal, NamedNode, NamedOrBlankNode, Quad, Term, Triple,
@@ -17,6 +16,7 @@ use oxigraph::sparql::results::{
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use oxigraph::store::Store;
 use oxiri::Iri;
+use oxrdfcanon::RdfCanonicalizer;
 use oxstr::OxString;
 use spareval::{DefaultServiceHandler, QueryEvaluationError, QueryEvaluator, QuerySolutionIter};
 use spargebra::SparqlParser;
@@ -250,14 +250,19 @@ fn evaluate_update_evaluation_test(test: &Test) -> Result<()> {
         .on_store(&store)
         .execute()
         .context("Failure to execute update")?;
-    let mut store_dataset: Dataset = store.iter().collect::<Result<_, _>>()?;
-    store_dataset.canonicalize(CanonicalizationAlgorithm::Unstable);
-    let mut result_store_dataset: Dataset = result_store.iter().collect::<Result<_, _>>()?;
-    result_store_dataset.canonicalize(CanonicalizationAlgorithm::Unstable);
+    let store_dataset: Dataset = store.iter().collect::<Result<_, _>>()?;
+    let processor = RdfCanonicalizer::default();
+    let store_dataset = processor
+        .canonicalize_dataset(store_dataset)?
+        .collect::<Dataset>();
+    let result_store_dataset: Dataset = result_store.iter().collect::<Result<_, _>>()?;
+    let result_store_dataset = processor
+        .canonicalize_dataset(result_store_dataset)?
+        .collect::<Dataset>();
     ensure!(
         store_dataset == result_store_dataset,
         "Not isomorphic result dataset.\nDiff:\n{}\nParsed update:\n{}\n",
-        dataset_diff(&result_store_dataset, &store_dataset),
+        rdf_diff(result_store_dataset, store_dataset, "quads"),
         update
     );
     Ok(())
@@ -275,7 +280,7 @@ fn load_sparql_query_result(url: &str) -> Result<StaticQueryResults> {
             false,
         )
     } else {
-        StaticQueryResults::from_graph(&load_graph(url, guess_rdf_format(url)?, false)?)
+        StaticQueryResults::from_graph(load_graph(url, guess_rdf_format(url)?, false)?)
     }
 }
 
@@ -361,7 +366,7 @@ fn to_graph(result: QueryResults<'_>, with_order: bool) -> Result<Graph> {
                 graph.insert(Triple::new(
                     result_set.clone(),
                     rs::RESULT_VARIABLE,
-                    Literal::new_simple_literal(variable.clone().into_string()),
+                    Literal::from(variable.clone().into_string()),
                 ));
             }
             for (i, solution) in solutions.enumerate() {
@@ -383,7 +388,7 @@ fn to_graph(result: QueryResults<'_>, with_order: bool) -> Result<Graph> {
                     graph.insert(Triple::new(
                         binding,
                         rs::VARIABLE,
-                        Literal::new_simple_literal(variable.clone().into_string()),
+                        Literal::from(variable.clone().into_string()),
                     ));
                 }
                 if with_order {
@@ -498,16 +503,16 @@ enum StaticQueryResults {
 
 impl StaticQueryResults {
     fn from_query_results(results: QueryResults<'_>, with_order: bool) -> Result<Self> {
-        Self::from_graph(&to_graph(results, with_order)?)
+        Self::from_graph(to_graph(results, with_order)?)
     }
 
-    fn from_graph(graph: &Graph) -> Result<Self> {
+    fn from_graph(graph: Graph) -> Result<Self> {
         // Hack to normalize literals
         let store = Store::new()?;
         for t in graph {
             store.insert(t.in_graph(GraphName::DefaultGraph))?;
         }
-        let mut graph = store
+        let graph = store
             .iter()
             .map(|q| Ok(Triple::from(q?)))
             .collect::<Result<Graph>>()?;
@@ -581,7 +586,8 @@ impl StaticQueryResults {
                 })
             }
         } else {
-            graph.canonicalize(CanonicalizationAlgorithm::Unstable);
+            let processor = RdfCanonicalizer::default();
+            let graph = processor.canonicalize_graph(graph)?.collect::<Graph>();
             Ok(Self::Graph(Box::new(graph)))
         }
     }
@@ -646,17 +652,7 @@ fn results_diff(expected: StaticQueryResults, actual: StaticQueryResults) -> Str
             StaticQueryResults::Boolean(actual) => {
                 format!("Expecting a graph but found the boolean {actual}")
             }
-            StaticQueryResults::Graph(actual) => {
-                let expected = expected
-                    .into_iter()
-                    .map(|t| t.in_graph(GraphName::DefaultGraph))
-                    .collect();
-                let actual = actual
-                    .into_iter()
-                    .map(|t| t.in_graph(GraphName::DefaultGraph))
-                    .collect();
-                dataset_diff(&expected, &actual)
-            }
+            StaticQueryResults::Graph(actual) => rdf_diff(*expected, *actual, "triples"),
         },
         StaticQueryResults::Boolean(expected) => match actual {
             StaticQueryResults::Solutions { .. } => {
@@ -841,6 +837,28 @@ impl Statistics for DatasetStatistics<'_> {
         Precision::Exact(
             self.quads(None, predicate, None, graph_name)
                 .map(|quad| quad.object)
+                .collect::<HashSet<_>>()
+                .len()
+                .try_into()
+                .unwrap(),
+        )
+    }
+
+    fn distinct_predicate_count(&self, graph_name: Option<&GraphName>) -> Precision<u64> {
+        Precision::Exact(
+            self.quads(None, None, None, graph_name)
+                .map(|quad| quad.predicate)
+                .collect::<HashSet<_>>()
+                .len()
+                .try_into()
+                .unwrap(),
+        )
+    }
+
+    fn named_graph_count(&self) -> Precision<u64> {
+        Precision::Exact(
+            self.quads(None, None, None, None)
+                .map(|quad| quad.graph_name)
                 .collect::<HashSet<_>>()
                 .len()
                 .try_into()

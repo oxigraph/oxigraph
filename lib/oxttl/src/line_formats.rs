@@ -6,7 +6,6 @@ use crate::lexer::{N3Lexer, N3LexerMode, N3LexerOptions, N3Token, to_lowercase};
 use crate::toolkit::{Lexer, Parser, RuleRecognizer, RuleRecognizerError, TokenOrLineJump};
 #[cfg(feature = "rdf-12")]
 use oxrdf::Triple;
-use oxrdf::vocab::rdf;
 use oxrdf::{BlankNode, GraphName, Literal, NamedNode, NamedOrBlankNode, Quad, Term};
 use oxstr::OxString;
 
@@ -196,16 +195,13 @@ impl RuleRecognizer for NQuadsRecognizer {
                 }) => {
                     self.objects.push(
                         if let Some(direction) = direction {
-                            Literal::new_directional_language_tagged_literal_unchecked(
+                            Literal::new_directional_language_tagged_unchecked(
                                 value,
                                 to_lowercase(language),
                                 direction,
                             )
                         } else {
-                            Literal::new_language_tagged_literal_unchecked(
-                                value,
-                                to_lowercase(language),
-                            )
+                            Literal::new_language_tagged_unchecked(value, to_lowercase(language))
                         }
                         .into(),
                     );
@@ -215,11 +211,8 @@ impl RuleRecognizer for NQuadsRecognizer {
                 #[cfg(not(feature = "rdf-12"))]
                 TokenOrLineJump::Token(N3Token::LangTag { language }) => {
                     self.objects.push(
-                        Literal::new_language_tagged_literal_unchecked(
-                            value,
-                            to_lowercase(language),
-                        )
-                        .into(),
+                        Literal::new_language_tagged_unchecked(value, to_lowercase(language))
+                            .into(),
                     );
                     self.stack
                         .push(NQuadsState::ExpectPossibleGraphOrEndOfQuotedTriple);
@@ -229,7 +222,7 @@ impl RuleRecognizer for NQuadsRecognizer {
                         .push(NQuadsState::ExpectLiteralDatatype { value });
                 }
                 _ => {
-                    self.objects.push(Literal::new_simple_literal(value).into());
+                    self.objects.push(Literal::from(value).into());
                     self.stack
                         .push(NQuadsState::ExpectPossibleGraphOrEndOfQuotedTriple);
                     self.recognize_next(token, context, results, errors)
@@ -238,16 +231,20 @@ impl RuleRecognizer for NQuadsRecognizer {
             NQuadsState::ExpectLiteralDatatype { value } => match token {
                 TokenOrLineJump::Token(token) => match token {
                     N3Token::IriRef(d) => {
-                        if !self.lenient && d == *rdf::LANG_STRING.as_str() {
-                            errors.push("The datatype of a literal without a language tag must not be rdf:langString".into());
-                        }
-                        #[cfg(feature = "rdf-12")]
-                        if !self.lenient && d == *rdf::DIR_LANG_STRING.as_str() {
-                            errors.push("The datatype of a literal without a base direction must not be rdf:dirLangString".into());
-                        }
-                        self.objects.push(
-                            Literal::new_typed_literal(value, NamedNode::new_unchecked(d)).into(),
-                        );
+                        let datatype = NamedNode::new_unchecked(d);
+                        let literal = if self.lenient {
+                            Literal::new_typed_unchecked(value, datatype)
+                        } else {
+                            match Literal::new_typed(value, datatype) {
+                                Ok(literal) => literal,
+                                Err(e) => {
+                                    errors.push(e.to_string().into());
+                                    self.set_error_recovery_state();
+                                    return;
+                                }
+                            }
+                        };
+                        self.objects.push(literal.into());
                         self.stack
                             .push(NQuadsState::ExpectPossibleGraphOrEndOfQuotedTriple);
                     }
@@ -365,8 +362,7 @@ impl RuleRecognizer for NQuadsRecognizer {
                 errors.push("Triples must be followed by a dot".into())
             }
             [NQuadsState::ExpectLiteralAnnotationOrGraphNameOrDot { value }] => {
-                self.objects
-                    .push(Literal::new_simple_literal(value.clone()).into());
+                self.objects.push(Literal::from(value.clone()).into());
                 self.emit_quad(results, GraphName::DefaultGraph);
                 errors.push("Triples must be followed by a dot".into())
             }

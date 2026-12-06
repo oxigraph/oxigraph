@@ -39,6 +39,7 @@
     :filter_projection_scope
     :graph_minus_graph_variable
     :nested_optional_for_loop
+    :optional_bound_graph_for_loop
     :nested_optional_bind_from_input
     :lateral_subquery_input_bindings
     :lateral_union_reordering
@@ -48,6 +49,8 @@
     :statistics_type_instances
     :statistics_named_graph
     :statistics_service
+    :statistics_bound_graph
+    :statistics_bound_predicate
     ) .
 
 
@@ -201,6 +204,11 @@
     mf:action <nested_optional_for_loop_input.rq> ;
     mf:result <nested_optional_for_loop_output.rq> .
 
+:optional_bound_graph_for_loop rdf:type ox:QueryOptimizationTest ;
+    mf:name "OPTIONAL over GRAPH with a bound graph variable is evaluated with a for loop" ;
+    mf:action <optional_bound_graph_for_loop_input.rq> ;
+    mf:result <optional_bound_graph_for_loop_output.rq> .
+
 :lateral_subquery_input_bindings rdf:type ox:QueryOptimizationTest ;
     mf:name "Variables bound before a LATERAL sub-query are kept bound after it" ;
     mf:action <lateral_subquery_input_bindings_input.rq> ;
@@ -245,3 +253,13 @@
     mf:name "Join reordering does not use the statistics of the queried dataset inside SERVICE" ;
     mf:action [ qt:query <statistics_service_input.rq> ; qt:data <statistics_service.ttl> ] ;
     mf:result <statistics_service_output.rq> .
+
+:statistics_bound_graph rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join reordering divides the triple count of the named graphs by their number when the graph is bound" ;
+    mf:action [ qt:query <statistics_bound_graph_input.rq> ; qt:data <statistics_bound_graph.trig> ] ;
+    mf:result <statistics_bound_graph_output.rq> .
+
+:statistics_bound_predicate rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join reordering divides the triple count by the number of distinct predicates when the predicate is bound" ;
+    mf:action [ qt:query <statistics_bound_predicate_input.rq> ; qt:data <statistics_bound_predicate.ttl> ] ;
+    mf:result <statistics_bound_predicate_output.rq> .

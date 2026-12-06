@@ -2374,7 +2374,13 @@ fn optional_end<T>(
 
 fn validate_day_of_month(year: Option<i64>, month: u8, day: u8) -> Result<(), ParseDateTimeError> {
     // Constraint: Day-of-month Values
-    if day > days_in_month(year, month) {
+    // gMonthDay has no year and its own constraint allows February 29 (XSD 1.1 §3.3.12.1)
+    let max_day = if year.is_none() && month == 2 {
+        29
+    } else {
+        days_in_month(year, month)
+    };
+    if day > max_day {
         return Err(ParseDateTimeError(
             ParseDateTimeErrorKind::InvalidDayOfMonth { day, month },
         ));
@@ -2570,6 +2576,14 @@ mod tests {
             "--01-01+01:00"
         );
         assert_eq!(GMonthDay::from_str("--01-01")?.to_string(), "--01-01");
+        assert_eq!(GMonthDay::from_str("--02-29")?.to_string(), "--02-29");
+        GMonthDay::from_str("--02-30").unwrap_err();
+        GMonthDay::from_str("--04-31").unwrap_err();
+        assert_eq!(
+            GMonthDay::from(Date::from_str("2020-02-29")?),
+            GMonthDay::from_str("--02-29")?
+        );
+        Date::from_str("2001-02-29").unwrap_err();
         assert_eq!(GDay::from_str("---01+01:00")?.to_string(), "---01+01:00");
         assert_eq!(GDay::from_str("---01")?.to_string(), "---01");
         assert_eq!(GMonth::from_str("--01+01:00")?.to_string(), "--01+01:00");

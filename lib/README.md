@@ -4,6 +4,7 @@ Oxigraph Rust crates
 Oxigraph is implemented in Rust.
 It is composed on a main library, [`oxigraph`](./oxigraph) and a set of smaller crates used by the `oxigraph` crate:
 * [`oxrdf`](./oxrdf), datastructures encoding RDF basic concepts (the `model` module of the `oxigraph` crate).
+* [`oxrdfcanon`](./oxrdfcanon), canonicalization of RDF datasets and graphs.
 * [`oxrdfio`](./oxrdfio), a unified parser and serializer API for RDF formats (the `io` module of the `oxigraph` crate). It itself relies on:
     * [`oxttl`](./oxttl), N-Triple, N-Quad, Turtle, TriG and N3 parsing and serialization.
     * [`oxrdfxml`](./oxrdfxml), RDF/XML parsing and serialization.

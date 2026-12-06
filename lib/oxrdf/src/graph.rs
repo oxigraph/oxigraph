@@ -25,8 +25,7 @@
 //!
 //! See also [`Dataset`] if you want to get support of multiple RDF graphs at the same time.
 
-use crate::dataset::*;
-pub use crate::dataset::{CanonicalizationAlgorithm, CanonicalizationHashAlgorithm};
+use crate::dataset::{GraphView, GraphViewIter, GraphViewMut};
 use crate::*;
 use std::fmt;
 
@@ -61,15 +60,18 @@ impl Graph {
         Self::default()
     }
 
+    #[inline]
     fn graph(&self) -> GraphView<'_> {
         self.dataset.graph(&GraphName::DefaultGraph)
     }
 
+    #[inline]
     fn graph_mut(&mut self) -> GraphViewMut<'_> {
         self.dataset.graph_mut(GraphName::DefaultGraph)
     }
 
     /// Returns all the triples contained by the graph.
+    #[inline]
     pub fn iter(&self) -> Iter<'_> {
         Iter {
             inner: self.graph().iter(),
@@ -146,11 +148,13 @@ impl Graph {
     }
 
     /// Returns the number of triples in this graph.
+    #[inline]
     pub fn len(&self) -> usize {
         self.dataset.len()
     }
 
     /// Checks if this graph contains a triple.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.dataset.is_empty()
     }
@@ -169,40 +173,6 @@ impl Graph {
     pub fn clear(&mut self) {
         self.dataset.clear()
     }
-
-    /// Canonicalizes the dataset by renaming blank nodes.
-    ///
-    /// Usage example ([Graph isomorphism](https://www.w3.org/TR/rdf11-concepts/#dfn-graph-isomorphism)):
-    /// ```
-    /// use oxrdf::graph::CanonicalizationAlgorithm;
-    /// use oxrdf::*;
-    ///
-    /// let iri = NamedNode::new("http://example.com")?;
-    ///
-    /// let mut graph1 = Graph::new();
-    /// let bnode1 = BlankNode::default();
-    /// graph1.insert(Triple::new(iri.clone(), iri.clone(), bnode1.clone()));
-    /// graph1.insert(Triple::new(bnode1, iri.clone(), iri.clone()));
-    ///
-    /// let mut graph2 = Graph::new();
-    /// let bnode2 = BlankNode::default();
-    /// graph2.insert(Triple::new(iri.clone(), iri.clone(), bnode2.clone()));
-    /// graph2.insert(Triple::new(bnode2, iri.clone(), iri));
-    ///
-    /// assert_ne!(graph1, graph2);
-    /// graph1.canonicalize(CanonicalizationAlgorithm::Unstable);
-    /// graph2.canonicalize(CanonicalizationAlgorithm::Unstable);
-    /// assert_eq!(graph1, graph2);
-    /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
-    /// ```
-    ///
-    /// <div class="warning">Blank node ids depends on the current shape of the graph. Adding a new quad might change the ids of a lot of blank nodes.
-    /// Hence, this canonization might not be suitable for diffs.</div>
-    ///
-    /// <div class="warning">This implementation worst-case complexity is in *O(b!)* with *b* the number of blank nodes in the input dataset.</div>
-    pub fn canonicalize(&mut self, algorithm: CanonicalizationAlgorithm) {
-        self.dataset.canonicalize(algorithm)
-    }
 }
 
 impl PartialEq for Graph {
@@ -213,10 +183,23 @@ impl PartialEq for Graph {
 
 impl Eq for Graph {}
 
+impl IntoIterator for Graph {
+    type Item = Triple;
+    type IntoIter = IntoIter;
+
+    #[inline]
+    fn into_iter(self) -> IntoIter {
+        IntoIter {
+            inner: self.dataset.into_iter(),
+        }
+    }
+}
+
 impl<'a> IntoIterator for &'a Graph {
     type Item = Triple;
     type IntoIter = Iter<'a>;
 
+    #[inline]
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
@@ -250,7 +233,44 @@ pub struct Iter<'a> {
 impl Iterator for Iter<'_> {
     type Item = Triple;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         self.inner.next()
     }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+
+    #[inline]
+    fn count(self) -> usize {
+        self.inner.count()
+    }
 }
+
+/// Iterator returned when a [`Graph`] is consumed.
+pub struct IntoIter {
+    inner: dataset::IntoIter,
+}
+
+impl Iterator for IntoIter {
+    type Item = Triple;
+
+    #[inline]
+    fn next(&mut self) -> Option<Triple> {
+        self.inner.next().map(Triple::from)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+
+    #[inline]
+    fn count(self) -> usize {
+        self.inner.count()
+    }
+}
+
+impl ExactSizeIterator for IntoIter {}

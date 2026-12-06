@@ -45,14 +45,31 @@ SELECT * WHERE {
 #[test]
 fn optional_on_foreign_key_is_not_quadratic() -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::new()?;
+    insert_orders(&store)?;
+    check_optional_on_foreign_key(&store)
+}
+
+#[test]
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+fn optional_on_foreign_key_with_disk_statistics() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    {
+        let store = Store::open(dir.path())?;
+        insert_orders(&store)?;
+        store.optimize()?;
+    }
+    check_optional_on_foreign_key(&Store::open_read_only(dir.path())?)
+}
+
+fn insert_orders(store: &Store) -> Result<(), Box<dyn std::error::Error>> {
     let person_type = NamedNode::new("http://schema.org/Person")?;
     let order_type = NamedNode::new("http://schema.org/Order")?;
     let address_country = NamedNode::new("http://schema.org/addressCountry")?;
     let segment = NamedNode::new("http://example.org/segment")?;
     let customer = NamedNode::new("http://schema.org/customer")?;
     let total_price = NamedNode::new("http://schema.org/totalPrice")?;
-    let country = Literal::new_simple_literal("FR");
-    let seg = Literal::new_simple_literal("retail");
+    let country = Literal::from("FR");
+    let seg = Literal::from("retail");
 
     let persons: Vec<NamedNode> = (0..N_PERSONS)
         .map(|i| NamedNode::new(format!("http://example.org/person/{i}")).unwrap())
@@ -83,7 +100,7 @@ fn optional_on_foreign_key_is_not_quadratic() -> Result<(), Box<dyn std::error::
         for _ in 0..ORDERS_PER_PERSON {
             let order = NamedNode::new(format!("http://example.org/order/{order_idx}"))?;
             order_idx += 1;
-            let price = Literal::new_simple_literal(format!("{}", 10 + order_idx));
+            let price = Literal::from(format!("{}", 10 + order_idx));
             store.insert(Quad::new(
                 order.clone(),
                 rdf::TYPE,
@@ -105,6 +122,10 @@ fn optional_on_foreign_key_is_not_quadratic() -> Result<(), Box<dyn std::error::
         }
     }
 
+    Ok(())
+}
+
+fn check_optional_on_foreign_key(store: &Store) -> Result<(), Box<dyn std::error::Error>> {
     let total_orders = N_PERSONS * ORDERS_PER_PERSON;
     // Inner BGP, when iterated per outer person via ForLoopLeftJoin, hits
     // ~total_orders work per person if it scans `?order a Order` first
@@ -114,7 +135,7 @@ fn optional_on_foreign_key_is_not_quadratic() -> Result<(), Box<dyn std::error::
 
     let (results, explanation) = SparqlEvaluator::new()
         .parse_query(QUERY)?
-        .on_store(&store)
+        .on_store(store)
         .compute_statistics()
         .explain();
     let QueryResults::Solutions(solutions) = results? else {

@@ -32,14 +32,9 @@
 //! See also [`Graph`](crate::Graph) if you only care about plain triples.
 
 use crate::{BlankNode, GraphName, NamedNode, NamedOrBlankNode, Quad, Term, Triple};
-use oxstr::{OxString, oxformat};
-#[cfg(feature = "rdfc-10")]
-use sha2::{Digest, Sha256, Sha384};
-use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_set};
+use std::collections::{BTreeSet, HashMap, btree_set};
 use std::fmt;
-use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher};
-use std::mem::take;
+use std::hash::BuildHasher;
 use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
 
@@ -77,12 +72,15 @@ impl TermId {
 /// dataset.insert(quad.clone());
 ///
 /// // simple filter
-/// let results: Vec<_> = dataset.quads_for_subject(&ex.clone().into()).collect();
-/// assert_eq!(vec![quad], results);
+/// let quads: Vec<_> = dataset.quads_for_subject(&ex.clone().into()).collect();
+/// assert_eq!(vec![quad], quads);
 ///
 /// // direct access to a dataset graph
 /// let results: Vec<_> = dataset.graph(&ex.clone().into()).iter().collect();
 /// assert_eq!(vec![Triple::new(ex.clone(), ex.clone(), ex)], results);
+///
+/// // consume the dataset
+/// assert_eq!(quads, dataset.into_iter().collect::<Vec<_>>());
 /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
 /// ```
 #[derive(Clone, Debug, Default)]
@@ -110,6 +108,7 @@ impl Dataset {
     /// assert_eq!(vec![Triple::new(ex.clone(), ex.clone(), ex)], results);
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
+    #[inline]
     pub fn graph(&self, graph_name: &GraphName) -> GraphView<'_> {
         GraphView {
             dataset: self,
@@ -144,6 +143,7 @@ impl Dataset {
     /// );
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
+    #[inline]
     pub fn graph_mut(&mut self, graph_name: impl Into<GraphName>) -> GraphViewMut<'_> {
         GraphViewMut {
             dataset: self,
@@ -152,9 +152,10 @@ impl Dataset {
     }
 
     /// Returns all the quads contained by the dataset.
+    #[inline]
     pub fn iter(&self) -> Iter<'_> {
         Iter {
-            dataset: self,
+            dictionary: &self.dictionary,
             inner: self.indexes[3].iter(),
         }
     }
@@ -193,13 +194,13 @@ impl Dataset {
         graph_name: Option<&GraphName>,
     ) -> impl Iterator<Item = Quad> + use<'a> {
         self.matching_ids(self.encode_pattern(subject, predicate, object, graph_name))
-            .map(|ids| self.decode(ids))
+            .map(|ids| self.dictionary.decode(ids))
     }
 
     fn matching_ids(&self, ids: Option<[Option<TermId>; 4]>) -> Matches<'_> {
         let mut result = Matches {
             order: 3,
-            inner: None,
+            inner: btree_set::Range::default(),
         };
         let Some(ids) = ids else {
             return result;
@@ -215,7 +216,7 @@ impl Dataset {
             .unwrap();
         let prefix = ORDERS[order].map(|component| ids[component].unwrap_or(TermId::MIN));
         result.order = order;
-        result.inner = Some(self.indexes[order].range(prefix_range(&prefix[..bound])));
+        result.inner = self.indexes[order].range(prefix_range(&prefix[..bound]));
         result
     }
 
@@ -226,11 +227,13 @@ impl Dataset {
     }
 
     /// Returns the number of quads in this dataset.
+    #[inline]
     pub fn len(&self) -> usize {
         self.indexes[3].len()
     }
 
     /// Checks if this dataset contains a quad.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.indexes[3].is_empty()
     }
@@ -320,103 +323,13 @@ impl Dataset {
         }
     }
 
-    fn subject(&self, id: TermId) -> NamedOrBlankNode {
-        match self.dictionary.term(id) {
-            Term::NamedNode(n) => NamedOrBlankNode::NamedNode(n.clone()),
-            Term::BlankNode(n) => NamedOrBlankNode::BlankNode(n.clone()),
-            Term::Literal(_) => unreachable!("quad subjects are named or blank nodes"),
-            #[cfg(feature = "rdf-12")]
-            Term::Triple(_) => unreachable!("quad subjects are named or blank nodes"),
-        }
-    }
-
-    fn predicate(&self, id: TermId) -> NamedNode {
-        let Term::NamedNode(n) = self.dictionary.term(id) else {
-            unreachable!("quad predicates are named nodes")
-        };
-        n.clone()
-    }
-
+    #[inline]
     fn graph_id(&self, graph: &GraphName) -> Option<TermId> {
         match graph {
             GraphName::DefaultGraph => Some(TermId::MIN),
             GraphName::NamedNode(n) => self.dictionary.find_named_node(n),
             GraphName::BlankNode(n) => self.dictionary.find_blank_node(n),
         }
-    }
-
-    fn decode(&self, ids: [TermId; 4]) -> Quad {
-        let graph_name = if ids[3] == TermId::MIN {
-            GraphName::DefaultGraph
-        } else {
-            self.subject(ids[3]).into()
-        };
-        self.decode_triple(ids).in_graph(graph_name)
-    }
-
-    fn decode_triple(&self, ids: [TermId; 4]) -> Triple {
-        Triple {
-            subject: self.subject(ids[0]),
-            predicate: self.predicate(ids[1]),
-            object: self.dictionary.term(ids[2]).clone(),
-        }
-    }
-
-    /// Canonicalizes the dataset by renaming blank nodes.
-    ///
-    /// Usage example ([Dataset isomorphism](https://www.w3.org/TR/rdf11-concepts/#dfn-dataset-isomorphism)):
-    /// ```
-    /// use oxrdf::dataset::CanonicalizationAlgorithm;
-    /// use oxrdf::*;
-    ///
-    /// let iri = NamedNode::new("http://example.com")?;
-    ///
-    /// let mut graph1 = Graph::new();
-    /// let bnode1 = BlankNode::default();
-    /// graph1.insert(Triple::new(iri.clone(), iri.clone(), bnode1.clone()));
-    /// graph1.insert(Triple::new(bnode1, iri.clone(), iri.clone()));
-    ///
-    /// let mut graph2 = Graph::new();
-    /// let bnode2 = BlankNode::default();
-    /// graph2.insert(Triple::new(iri.clone(), iri.clone(), bnode2.clone()));
-    /// graph2.insert(Triple::new(bnode2, iri.clone(), iri));
-    ///
-    /// assert_ne!(graph1, graph2);
-    /// graph1.canonicalize(CanonicalizationAlgorithm::Unstable);
-    /// graph2.canonicalize(CanonicalizationAlgorithm::Unstable);
-    /// assert_eq!(graph1, graph2);
-    /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
-    /// ```
-    ///
-    /// It supports the [RDF Dataset Canonicalization](https://www.w3.org/TR/rdf-canon/) standard algorithm.
-    /// Support requires the `rdfc-10` feature to be enabled.
-    ///
-    /// <div class="warning">Blank node ids depend on the current shape of the graph. Adding a new quad might change the ids of a lot of blank nodes.
-    /// Hence, this canonization might not be suitable for diffs.</div>
-    ///
-    /// <div class="warning">
-    ///     This implementation's worst-case complexity is exponential with respect to the number of blank nodes in the input dataset.
-    ///     See [the RDFC specification section about it](https://www.w3.org/TR/rdf-canon/#dataset-poisoning).
-    /// </div>
-    pub fn canonicalize(&mut self, algorithm: CanonicalizationAlgorithm) {
-        let quads: Vec<_> = self.iter().collect();
-        let mapping = canonicalize_blank_nodes(&quads, algorithm);
-        self.clear();
-        self.extend(quads.into_iter().map(|mut quad| {
-            rename_quad_blank_nodes(&mut quad, &|node| mapping[node].clone());
-            quad
-        }));
-    }
-
-    /// Returns a map between the current dataset blank node and the canonicalized blank node
-    /// to create a canonical dataset.
-    ///
-    /// See also [`canonicalize`](Self::canonicalize).
-    pub fn canonicalize_blank_nodes(
-        &self,
-        algorithm: CanonicalizationAlgorithm,
-    ) -> HashMap<BlankNode, BlankNode> {
-        canonicalize_blank_nodes(&self.iter().collect::<Vec<_>>(), algorithm)
     }
 }
 
@@ -438,6 +351,40 @@ struct Dictionary {
 impl Dictionary {
     fn term(&self, id: TermId) -> &Term {
         &self.entries[(id.0 - 1) as usize].as_ref().unwrap().term
+    }
+
+    fn subject(&self, id: TermId) -> NamedOrBlankNode {
+        match self.term(id) {
+            Term::NamedNode(n) => NamedOrBlankNode::NamedNode(n.clone()),
+            Term::BlankNode(n) => NamedOrBlankNode::BlankNode(n.clone()),
+            Term::Literal(_) => unreachable!("quad subjects are named or blank nodes"),
+            #[cfg(feature = "rdf-12")]
+            Term::Triple(_) => unreachable!("quad subjects are named or blank nodes"),
+        }
+    }
+
+    fn predicate(&self, id: TermId) -> NamedNode {
+        let Term::NamedNode(n) = self.term(id) else {
+            unreachable!("quad predicates are named nodes")
+        };
+        n.clone()
+    }
+
+    fn decode(&self, ids: [TermId; 4]) -> Quad {
+        let graph_name = if ids[3] == TermId::MIN {
+            GraphName::DefaultGraph
+        } else {
+            self.subject(ids[3]).into()
+        };
+        self.decode_triple(ids).in_graph(graph_name)
+    }
+
+    fn decode_triple(&self, ids: [TermId; 4]) -> Triple {
+        Triple {
+            subject: self.subject(ids[0]),
+            predicate: self.predicate(ids[1]),
+            object: self.term(ids[2]).clone(),
+        }
     }
 
     fn hash(&self, term: &Term) -> u64 {
@@ -543,568 +490,6 @@ fn prefix_range(prefix: &[TermId]) -> RangeInclusive<[TermId; 4]> {
     lower..=upper
 }
 
-fn canonicalize_blank_nodes(
-    quads: &[Quad],
-    algorithm: CanonicalizationAlgorithm,
-) -> HashMap<BlankNode, BlankNode> {
-    Canonicalization { quads }
-        .canonicalize_blank_nodes(algorithm)
-        .into_iter()
-        .map(|(from, to)| (from.clone(), to))
-        .collect()
-}
-
-struct Canonicalization<'a> {
-    quads: &'a [Quad],
-}
-
-impl<'a> Canonicalization<'a> {
-    fn canonicalize_blank_nodes(
-        &self,
-        algorithm: CanonicalizationAlgorithm,
-    ) -> HashMap<&'a BlankNode, BlankNode> {
-        let hash_algorithm = match algorithm {
-            CanonicalizationAlgorithm::Unstable | CanonicalizationAlgorithm::UnstableHashedIds => {
-                None
-            }
-            #[cfg(feature = "rdfc-10")]
-            CanonicalizationAlgorithm::Rdfc10 { hash_algorithm } => Some(hash_algorithm),
-        };
-        // https://www.w3.org/TR/rdf-canon/#canon-algo-algo
-        // 1)
-        let mut canonicalization_state = CanonicalizationState {
-            blank_node_to_quads_map: QuadsPerBlankNode::new(),
-            hash_to_blank_nodes_map: BTreeMap::new(),
-            canonical_issuer: IdentifierIssuer::new("c14n"),
-        };
-        // 2)
-        for quad in self.quads {
-            if let NamedOrBlankNode::BlankNode(bnode) = &quad.subject {
-                Self::add_quad_to_blank_node_to_quads_map_for_blank_node(
-                    bnode,
-                    quad,
-                    &mut canonicalization_state.blank_node_to_quads_map,
-                );
-            }
-            if let Term::BlankNode(bnode) = &quad.object {
-                Self::add_quad_to_blank_node_to_quads_map_for_blank_node(
-                    bnode,
-                    quad,
-                    &mut canonicalization_state.blank_node_to_quads_map,
-                );
-            }
-            #[cfg(feature = "rdf-12")]
-            if let Term::Triple(t) = &quad.object {
-                Self::add_quad_to_blank_node_to_quads_map_based_on_triple(
-                    t,
-                    quad,
-                    &mut canonicalization_state.blank_node_to_quads_map,
-                );
-            }
-            if let GraphName::BlankNode(bnode) = &quad.graph_name {
-                Self::add_quad_to_blank_node_to_quads_map_for_blank_node(
-                    bnode,
-                    quad,
-                    &mut canonicalization_state.blank_node_to_quads_map,
-                );
-            }
-        }
-        // 3)
-        for n in canonicalization_state.blank_node_to_quads_map.keys() {
-            // 3.1)
-            let hash = Self::hash_first_degree_quads(&canonicalization_state, n, hash_algorithm);
-            // 3.2)
-            canonicalization_state
-                .hash_to_blank_nodes_map
-                .entry(hash)
-                .or_default()
-                .push(*n);
-        }
-        // 4)
-        canonicalization_state.hash_to_blank_nodes_map = canonicalization_state
-            .hash_to_blank_nodes_map
-            .into_iter()
-            .filter(|(hash, identifier_list)| {
-                match identifier_list.len() {
-                    0 => unreachable!(),
-                    // 4.1)
-                    2.. => true,
-                    1 => {
-                        // 4.2)
-                        Self::issue_identifier(
-                            &mut canonicalization_state.canonical_issuer,
-                            identifier_list[0],
-                            algorithm,
-                            hash,
-                        );
-                        // 4.3)
-                        false
-                    }
-                }
-            })
-            .collect::<BTreeMap<_, _>>();
-        // 5)
-        for (hash, identifier_list) in take(&mut canonicalization_state.hash_to_blank_nodes_map) {
-            // 5.1)
-            let mut hash_path_list = Vec::new();
-            // 5.2)
-            for n in identifier_list {
-                // 5.2.1)
-                if canonicalization_state
-                    .canonical_issuer
-                    .issued_identifier_map
-                    .contains_key(&n)
-                {
-                    continue;
-                }
-                // 5.2.2)
-                let mut temporary_issuer = IdentifierIssuer::new("b");
-                // 5.2.3)
-                Self::issue_identifier(&mut temporary_issuer, n, algorithm, &hash);
-                // 5.2.4)
-                hash_path_list.push(Self::hash_n_degree_quads(
-                    &canonicalization_state,
-                    n,
-                    &temporary_issuer,
-                    algorithm,
-                    hash_algorithm,
-                ))
-            }
-            // 5.3)
-            hash_path_list.sort_unstable_by(|(_, hl), (_, hr)| hl.cmp(hr));
-            for (result_identifier_issuer, _) in hash_path_list {
-                // 5.3.1)
-                for existing_identifier in result_identifier_issuer.issued_identifier_order {
-                    Self::issue_identifier(
-                        &mut canonicalization_state.canonical_issuer,
-                        existing_identifier,
-                        algorithm,
-                        &hash,
-                    );
-                }
-            }
-        }
-        // 6)
-        canonicalization_state
-            .canonical_issuer
-            .issued_identifier_map
-    }
-
-    #[cfg(feature = "rdf-12")]
-    fn add_quad_to_blank_node_to_quads_map_based_on_triple(
-        triple: &'a Triple,
-        quad: &'a Quad,
-        blank_node_to_quads_map: &mut QuadsPerBlankNode<'a>,
-    ) {
-        if let NamedOrBlankNode::BlankNode(bnode) = &triple.subject {
-            Self::add_quad_to_blank_node_to_quads_map_for_blank_node(
-                bnode,
-                quad,
-                blank_node_to_quads_map,
-            );
-        }
-        if let Term::BlankNode(bnode) = &triple.object {
-            Self::add_quad_to_blank_node_to_quads_map_for_blank_node(
-                bnode,
-                quad,
-                blank_node_to_quads_map,
-            );
-        } else if let Term::Triple(t) = &triple.object {
-            Self::add_quad_to_blank_node_to_quads_map_based_on_triple(
-                t,
-                quad,
-                blank_node_to_quads_map,
-            );
-        }
-    }
-
-    fn add_quad_to_blank_node_to_quads_map_for_blank_node(
-        bnode: &'a BlankNode,
-        quad: &'a Quad,
-        blank_node_to_quads_map: &mut QuadsPerBlankNode<'a>,
-    ) {
-        let entry = blank_node_to_quads_map.entry(bnode).or_default();
-        if !entry.ends_with(&[quad]) {
-            entry.push(quad);
-        }
-    }
-
-    /// RDFC [Issue Identifier Algorithm](https://www.w3.org/TR/rdf-canon/#issue-identifier)
-    fn issue_identifier(
-        issuer: &mut IdentifierIssuer<'a>,
-        blank_node: &'a BlankNode,
-        algorithm: CanonicalizationAlgorithm,
-        hash: &str,
-    ) -> BlankNode {
-        match issuer.issued_identifier_map.entry(blank_node) {
-            // 1)
-            Entry::Occupied(entry) => entry.get().clone(),
-            Entry::Vacant(entry) => {
-                if algorithm == CanonicalizationAlgorithm::UnstableHashedIds {
-                    let mut issued_identifier = BlankNode::new_unchecked(OxString::new_owned(hash));
-                    let mut i = 0;
-                    while !issuer
-                        .already_issued_identifiers
-                        .insert(issued_identifier.clone())
-                    {
-                        i += 1;
-                        issued_identifier = BlankNode::new_unchecked(oxformat!("{hash}{i}"));
-                    }
-                    entry.insert(issued_identifier.clone());
-                    issuer.issued_identifier_order.push(blank_node);
-                    issued_identifier
-                } else {
-                    // 2)
-                    let issued_identifier = BlankNode::new_unchecked(oxformat!(
-                        "{}{}",
-                        issuer.identifier_prefix,
-                        issuer.identifier_counter
-                    ));
-                    // 3)
-                    entry.insert(issued_identifier.clone());
-                    issuer.issued_identifier_order.push(blank_node);
-                    // 4)
-                    issuer.identifier_counter += 1;
-                    // 5)
-                    issued_identifier
-                }
-            }
-        }
-    }
-
-    /// RDFC [Hash First Degree Quads](https://www.w3.org/TR/rdf-canon/#hash-1d-quads)
-    fn hash_first_degree_quads(
-        canonicalization_state: &CanonicalizationState<'a>,
-        reference_blank_node_identifier: &'a BlankNode,
-        hash_algorithm: Option<CanonicalizationHashAlgorithm>,
-    ) -> String {
-        // 1)
-        let mut nquads = Vec::new();
-        // 2)
-        let quads =
-            &canonicalization_state.blank_node_to_quads_map[&reference_blank_node_identifier];
-        // 3)
-        for &quad in quads {
-            // 3.1)
-            let mut quad = quad.clone();
-            rename_quad_blank_nodes(&mut quad, &|node| {
-                BlankNode::new_unchecked(if node == reference_blank_node_identifier {
-                    "a"
-                } else {
-                    "z"
-                })
-            });
-            nquads.push(format!("{quad} .\n"));
-        }
-        // 3)
-        nquads.sort();
-        // 4)
-        Self::hash_function(&nquads.join(""), hash_algorithm)
-    }
-
-    /// RDFC [Hash Related Blank Node](https://www.w3.org/TR/rdf-canon/#hash-related-blank-node)
-    fn hash_related_blank_node(
-        canonicalization_state: &CanonicalizationState<'a>,
-        related: &'a BlankNode,
-        quad: &'a Quad,
-        issuer: &IdentifierIssuer<'a>,
-        position: &str,
-        hash_algorithm: Option<CanonicalizationHashAlgorithm>,
-    ) -> String {
-        // 1)
-        let mut input = position.to_owned();
-        // 2)
-        if position != "g" {
-            input.push('<');
-            input.push_str(quad.predicate.as_str());
-            input.push('>');
-        }
-        // 3)
-        if let Some(id) = canonicalization_state
-            .canonical_issuer
-            .issued_identifier_map
-            .get(&related)
-            .or_else(|| issuer.issued_identifier_map.get(&related))
-        {
-            input.push_str("_:");
-            input.push_str(id.as_str());
-        } else {
-            // 4)
-            input.push_str(&Self::hash_first_degree_quads(
-                canonicalization_state,
-                related,
-                hash_algorithm,
-            ));
-        }
-        // 5)
-        Self::hash_function(&input, hash_algorithm)
-    }
-
-    /// RDFC [Hash N Degree Quads](https://www.w3.org/TR/rdf-canon/#hash-nd-quads)
-    fn hash_n_degree_quads(
-        canonicalization_state: &CanonicalizationState<'a>,
-        identifier: &'a BlankNode,
-        issuer: &IdentifierIssuer<'a>,
-        algorithm: CanonicalizationAlgorithm,
-        hash_algorithm: Option<CanonicalizationHashAlgorithm>,
-    ) -> (IdentifierIssuer<'a>, String) {
-        let mut issuer = issuer.clone();
-        // 1)
-        let mut h_n = BTreeMap::<_, HashSet<_>>::new();
-        // 2)
-        let quads = &canonicalization_state.blank_node_to_quads_map[&identifier];
-        // 3)
-        for quad in quads {
-            // 3.1)
-            if let NamedOrBlankNode::BlankNode(component) = &quad.subject {
-                Self::hash_related_blank_node_on_possible_component(
-                    canonicalization_state,
-                    component,
-                    identifier,
-                    quad,
-                    &issuer,
-                    "s",
-                    &mut h_n,
-                    hash_algorithm,
-                );
-            }
-            if let Term::BlankNode(component) = &quad.object {
-                Self::hash_related_blank_node_on_possible_component(
-                    canonicalization_state,
-                    component,
-                    identifier,
-                    quad,
-                    &issuer,
-                    "o",
-                    &mut h_n,
-                    hash_algorithm,
-                );
-            }
-            #[cfg(feature = "rdf-12")]
-            if let Term::Triple(t) = &quad.object {
-                Self::hash_related_blank_node_on_possible_triple(
-                    canonicalization_state,
-                    t,
-                    identifier,
-                    quad,
-                    &issuer,
-                    &mut h_n,
-                    hash_algorithm,
-                );
-            }
-            if let GraphName::BlankNode(component) = &quad.graph_name {
-                Self::hash_related_blank_node_on_possible_component(
-                    canonicalization_state,
-                    component,
-                    identifier,
-                    quad,
-                    &issuer,
-                    "g",
-                    &mut h_n,
-                    hash_algorithm,
-                );
-            }
-        }
-        // 4)
-        let mut data_to_hash = String::new();
-        // 5)
-        for (related_hash, blank_node_list) in h_n {
-            // 5.1)
-            data_to_hash.push_str(&related_hash);
-            // 5.2)
-            let mut chosen_path = String::new();
-            // 5.3)
-            let mut chosen_issuer = IdentifierIssuer::new("");
-            // 5.4)
-            'perm: for p in generate_permutations(blank_node_list) {
-                // 5.4.1)
-                let mut issuer_copy = issuer.clone();
-                // 5.4.2)
-                let mut path = String::new();
-                // 5.4.3)
-                let mut recursion_list = Vec::new();
-                // 5.4.4)
-                for related in p {
-                    // 5.4.4.1)
-                    if let Some(id) = canonicalization_state
-                        .canonical_issuer
-                        .issued_identifier_map
-                        .get(&related)
-                    {
-                        path.push_str("_:");
-                        path.push_str(id.as_str());
-                    } else {
-                        // 5.4.4.2)
-                        // 5.4.4.2.1)
-                        if !issuer_copy.issued_identifier_map.contains_key(&related) {
-                            recursion_list.push(related);
-                        }
-                        // 5.4.4.2.2)
-                        let id = Self::issue_identifier(
-                            &mut issuer_copy,
-                            related,
-                            algorithm,
-                            &related_hash,
-                        );
-                        path.push_str("_:");
-                        path.push_str(id.as_str());
-                    }
-                    // 5.4.4.3)
-                    if !chosen_path.is_empty()
-                        && path.len() >= chosen_path.len()
-                        && path > chosen_path
-                    {
-                        continue 'perm;
-                    }
-                }
-                // 5.4.5)
-                for related in recursion_list {
-                    // 5.4.5.1)
-                    let (result_identifier_issuer, result_hash) = Self::hash_n_degree_quads(
-                        canonicalization_state,
-                        related,
-                        &issuer_copy,
-                        algorithm,
-                        hash_algorithm,
-                    );
-                    // 5.4.5.2)
-                    let id =
-                        Self::issue_identifier(&mut issuer_copy, related, algorithm, &result_hash);
-                    path.push_str("_:");
-                    path.push_str(id.as_str());
-                    // 5.4.5.3)
-                    path.push('<');
-                    path.push_str(&result_hash);
-                    path.push('>');
-                    // 5.4.5.4)
-                    issuer_copy = result_identifier_issuer;
-                    // 5.4.5.5)
-                    if !chosen_path.is_empty()
-                        && path.len() >= chosen_path.len()
-                        && path > chosen_path
-                    {
-                        continue 'perm;
-                    }
-                }
-                // 5.4.6)
-                if chosen_path.is_empty() || path < chosen_path {
-                    chosen_path = path;
-                    chosen_issuer = issuer_copy;
-                }
-            }
-            // 5.5)
-            data_to_hash.push_str(&chosen_path);
-            // 5.6)
-            issuer = chosen_issuer;
-        }
-        // 6)
-        (issuer, Self::hash_function(&data_to_hash, hash_algorithm))
-    }
-
-    #[cfg(feature = "rdf-12")]
-    fn hash_related_blank_node_on_possible_triple(
-        canonicalization_state: &CanonicalizationState<'a>,
-        triple: &'a Triple,
-        identifier: &'a BlankNode,
-        quad: &'a Quad,
-        issuer: &IdentifierIssuer<'a>,
-        h_n: &mut BTreeMap<String, HashSet<&'a BlankNode>>,
-        hash_algorithm: Option<CanonicalizationHashAlgorithm>,
-    ) {
-        if let NamedOrBlankNode::BlankNode(component) = &triple.subject {
-            Self::hash_related_blank_node_on_possible_component(
-                canonicalization_state,
-                component,
-                identifier,
-                quad,
-                issuer,
-                "os",
-                h_n,
-                hash_algorithm,
-            );
-        }
-        if let Term::BlankNode(component) = &triple.object {
-            Self::hash_related_blank_node_on_possible_component(
-                canonicalization_state,
-                component,
-                identifier,
-                quad,
-                issuer,
-                "oo",
-                h_n,
-                hash_algorithm,
-            );
-        }
-    }
-
-    fn hash_related_blank_node_on_possible_component(
-        canonicalization_state: &CanonicalizationState<'a>,
-        component: &'a BlankNode,
-        identifier: &'a BlankNode,
-        quad: &'a Quad,
-        issuer: &IdentifierIssuer<'a>,
-        position: &str,
-        h_n: &mut BTreeMap<String, HashSet<&'a BlankNode>>,
-        hash_algorithm: Option<CanonicalizationHashAlgorithm>,
-    ) {
-        if component != identifier {
-            // 3.1.1)
-            let hash = Self::hash_related_blank_node(
-                canonicalization_state,
-                component,
-                quad,
-                issuer,
-                position,
-                hash_algorithm,
-            );
-            // 3.1.2)
-            h_n.entry(hash).or_default().insert(component);
-        }
-    }
-
-    fn hash_function(input: &str, hash_algorithm: Option<CanonicalizationHashAlgorithm>) -> String {
-        match hash_algorithm {
-            #[cfg(feature = "rdfc-10")]
-            Some(CanonicalizationHashAlgorithm::Sha256) => {
-                hex::encode(Sha256::new().chain_update(input).finalize())
-            }
-            #[cfg(feature = "rdfc-10")]
-            Some(CanonicalizationHashAlgorithm::Sha384) => {
-                hex::encode(Sha384::new().chain_update(input).finalize())
-            }
-            None => {
-                let mut hasher = DefaultHasher::new();
-                input.hash(&mut hasher);
-                hasher.finish().to_string()
-            }
-        }
-    }
-}
-
-fn rename_quad_blank_nodes(quad: &mut Quad, rename: &impl Fn(&BlankNode) -> BlankNode) {
-    rename_triple_blank_nodes(&mut quad.subject, &mut quad.object, rename);
-    if let GraphName::BlankNode(node) = &mut quad.graph_name {
-        *node = rename(node);
-    }
-}
-
-fn rename_triple_blank_nodes(
-    subject: &mut NamedOrBlankNode,
-    object: &mut Term,
-    rename: &impl Fn(&BlankNode) -> BlankNode,
-) {
-    if let NamedOrBlankNode::BlankNode(node) = subject {
-        *node = rename(node);
-    }
-    if let Term::BlankNode(node) = object {
-        *node = rename(node);
-    }
-    #[cfg(feature = "rdf-12")]
-    if let Term::Triple(triple) = object {
-        rename_triple_blank_nodes(&mut triple.subject, &mut triple.object, rename);
-    }
-}
-
 impl PartialEq for Dataset {
     fn eq(&self, other: &Self) -> bool {
         self.len() == other.len() && self.iter().all(|q| other.contains(&q))
@@ -1112,10 +497,26 @@ impl PartialEq for Dataset {
 }
 impl Eq for Dataset {}
 
+impl IntoIterator for Dataset {
+    type Item = Quad;
+    type IntoIter = IntoIter;
+
+    #[inline]
+    fn into_iter(self) -> IntoIter {
+        let [_, _, _, spog, _, _] = self.indexes;
+        IntoIter {
+            dictionary: self.dictionary,
+            inner: spog.into_iter(),
+        }
+    }
+}
+
 impl<'a> IntoIterator for &'a Dataset {
     type Item = Quad;
     type IntoIter = Iter<'a>;
-    fn into_iter(self) -> Self::IntoIter {
+
+    #[inline]
+    fn into_iter(self) -> Iter<'a> {
         self.iter()
     }
 }
@@ -1169,6 +570,7 @@ pub struct GraphView<'a> {
 
 impl<'a> GraphView<'a> {
     /// Returns all the triples contained by the graph.
+    #[inline]
     pub fn iter(&self) -> GraphViewIter<'a> {
         GraphViewIter {
             dataset: self.dataset,
@@ -1209,7 +611,7 @@ impl<'a> GraphView<'a> {
     ) -> impl Iterator<Item = NamedNode> + use<'a> {
         let dataset = self.dataset;
         self.matching(Some(subject), None, Some(object))
-            .map(move |ids| dataset.predicate(ids[1]))
+            .map(move |ids| dataset.dictionary.predicate(ids[1]))
     }
 
     pub fn triples_for_predicate(
@@ -1226,7 +628,7 @@ impl<'a> GraphView<'a> {
     ) -> impl Iterator<Item = NamedOrBlankNode> + use<'a> {
         let dataset = self.dataset;
         self.matching(None, Some(predicate), Some(object))
-            .map(move |ids| dataset.subject(ids[0]))
+            .map(move |ids| dataset.dictionary.subject(ids[0]))
     }
 
     pub fn subject_for_predicate_object(
@@ -1266,11 +668,13 @@ impl<'a> GraphView<'a> {
     }
 
     /// Returns the number of triples in this graph.
+    #[inline]
     pub fn len(&self) -> usize {
         self.iter().count()
     }
 
     /// Checks if this graph contains a triple.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.matching(None, None, None).next().is_none()
     }
@@ -1305,6 +709,7 @@ impl<'a> IntoIterator for GraphView<'a> {
     type Item = Triple;
     type IntoIter = GraphViewIter<'a>;
 
+    #[inline]
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
@@ -1314,6 +719,7 @@ impl<'a> IntoIterator for &GraphView<'a> {
     type Item = Triple;
     type IntoIter = GraphViewIter<'a>;
 
+    #[inline]
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
@@ -1374,6 +780,7 @@ impl GraphViewMut<'_> {
     }
 
     /// Returns all the triples contained by the graph
+    #[inline]
     pub fn iter(&self) -> GraphViewIter<'_> {
         self.read().iter()
     }
@@ -1455,11 +862,13 @@ impl GraphViewMut<'_> {
     }
 
     /// Returns the number of triples in this graph.
+    #[inline]
     pub fn len(&self) -> usize {
         self.read().len()
     }
 
     /// Checks if this graph contains a triple.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.read().is_empty()
     }
@@ -1483,6 +892,7 @@ impl<'a> IntoIterator for &'a GraphViewMut<'_> {
     type Item = Triple;
     type IntoIter = GraphViewIter<'a>;
 
+    #[inline]
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
@@ -1490,13 +900,15 @@ impl<'a> IntoIterator for &'a GraphViewMut<'_> {
 
 struct Matches<'a> {
     order: usize,
-    inner: Option<btree_set::Range<'a, [TermId; 4]>>,
+    inner: btree_set::Range<'a, [TermId; 4]>,
 }
 
 impl Iterator for Matches<'_> {
     type Item = [TermId; 4];
+
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        let indexed = self.inner.as_mut()?.next()?;
+        let indexed = self.inner.next()?;
         let mut ids = [TermId::MIN; 4];
         for (position, component) in ORDERS[self.order].iter().enumerate() {
             ids[*component] = indexed[position];
@@ -1504,22 +916,70 @@ impl Iterator for Matches<'_> {
         Some(ids)
     }
 
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+
+    #[inline]
     fn count(self) -> usize {
-        self.inner.map_or(0, Iterator::count)
+        self.inner.count()
     }
 }
 
 /// Iterator returned by [`Dataset::iter`].
 pub struct Iter<'a> {
-    dataset: &'a Dataset,
+    dictionary: &'a Dictionary,
     inner: btree_set::Iter<'a, [TermId; 4]>,
 }
+
 impl Iterator for Iter<'_> {
     type Item = Quad;
-    fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|ids| self.dataset.decode(*ids))
+
+    #[inline]
+    fn next(&mut self) -> Option<Quad> {
+        self.inner.next().map(|ids| self.dictionary.decode(*ids))
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+
+    #[inline]
+    fn count(self) -> usize {
+        self.inner.count()
     }
 }
+
+impl ExactSizeIterator for Iter<'_> {}
+
+/// Iterator returned when a [`Dataset`] is consumed.
+pub struct IntoIter {
+    dictionary: Dictionary,
+    inner: btree_set::IntoIter<[TermId; 4]>,
+}
+
+impl Iterator for IntoIter {
+    type Item = Quad;
+
+    #[inline]
+    fn next(&mut self) -> Option<Quad> {
+        self.inner.next().map(|ids| self.dictionary.decode(ids))
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+
+    #[inline]
+    fn count(self) -> usize {
+        self.inner.count()
+    }
+}
+
+impl ExactSizeIterator for IntoIter {}
 
 /// Iterator returned by [`GraphView::iter`].
 pub struct GraphViewIter<'a> {
@@ -1529,99 +989,23 @@ pub struct GraphViewIter<'a> {
 
 impl Iterator for GraphViewIter<'_> {
     type Item = Triple;
-    fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|ids| self.dataset.decode_triple(ids))
+
+    #[inline]
+    fn next(&mut self) -> Option<Triple> {
+        self.inner
+            .next()
+            .map(|ids| self.dataset.dictionary.decode_triple(ids))
     }
 
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+
+    #[inline]
     fn count(self) -> usize {
         self.inner.count()
     }
-}
-
-/// An algorithm used to canonicalize graph and datasets.
-///
-/// See [`Graph::canonicalize`](crate::Graph::canonicalize) and [`Dataset::canonicalize`].
-#[derive(Default, Debug, Clone, Copy, Eq, PartialEq, Hash)]
-#[non_exhaustive]
-pub enum CanonicalizationAlgorithm {
-    /// The algorithm preferred by OxRDF.
-    ///
-    /// <div class="warning">The canonicalization algorithm is not stable and canonical blank node ids might change between versions.</div>
-    #[default]
-    Unstable,
-    /// The algorithm preferred by OxRDF but outputting ids based on hashes.
-    ///
-    /// This enables to use the blank node ids for diffing, additions or deletions of triples affect less blank node ids.
-    ///
-    /// <div class="warning">The canonicalization algorithm is not stable and canonical blank node ids might change between versions.</div>
-    UnstableHashedIds,
-    /// The [RDF Canonicalization algorithm version 1.0](https://www.w3.org/TR/rdf-canon/#dfn-rdfc-1-0) parametrized with its used [`CanonicalizationHashAlgorithm`](hash algorithm).
-    ///
-    /// <div class="warning">Note that the algorithm does not support RDF 1.2, this implementation behavior on triple terms is not part of the standard and might change.</div>
-    #[cfg(feature = "rdfc-10")]
-    Rdfc10 {
-        hash_algorithm: CanonicalizationHashAlgorithm,
-    },
-}
-
-/// The hash function to use to canonicalize graph and datasets.
-///
-/// See [`Graph::canonicalize`](crate::Graph::canonicalize) and [`Dataset::canonicalize`].
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
-#[non_exhaustive]
-pub enum CanonicalizationHashAlgorithm {
-    #[cfg(feature = "rdfc-10")]
-    Sha256,
-    #[cfg(feature = "rdfc-10")]
-    Sha384,
-}
-
-type QuadsPerBlankNode<'a> = HashMap<&'a BlankNode, Vec<&'a Quad>>;
-
-/// A RDFC [canonicalization state](https://www.w3.org/TR/rdf-canon/#canon-state)
-struct CanonicalizationState<'a> {
-    blank_node_to_quads_map: QuadsPerBlankNode<'a>,
-    hash_to_blank_nodes_map: BTreeMap<String, Vec<&'a BlankNode>>,
-    canonical_issuer: IdentifierIssuer<'a>,
-}
-
-/// A RDFC [identifier issuer](https://www.w3.org/TR/rdf-canon/#dfn-identifier-issuer)
-#[derive(Clone)]
-struct IdentifierIssuer<'a> {
-    identifier_prefix: &'static str,
-    identifier_counter: u32,
-    issued_identifier_map: HashMap<&'a BlankNode, BlankNode>,
-    issued_identifier_order: Vec<&'a BlankNode>, /* hack to know the insertion order in the hash map */
-    already_issued_identifiers: HashSet<BlankNode>,
-}
-
-impl IdentifierIssuer<'_> {
-    fn new(identifier_prefix: &'static str) -> Self {
-        Self {
-            identifier_prefix,
-            identifier_counter: 0,
-            issued_identifier_map: HashMap::new(),
-            issued_identifier_order: Vec::new(),
-            already_issued_identifiers: HashSet::new(),
-        }
-    }
-}
-
-fn generate_permutations<T: Copy>(items: impl IntoIterator<Item = T>) -> Vec<Vec<T>> {
-    let mut current_output = vec![Vec::new()];
-    for (i, next) in items.into_iter().enumerate() {
-        let mut new_output = Vec::with_capacity(current_output.len() * (i + 1));
-        for mut permutation in current_output {
-            permutation.push(next);
-            for j in 0..=i {
-                let mut new_permutation = permutation.clone();
-                new_permutation.swap(i, j);
-                new_output.push(new_permutation);
-            }
-        }
-        current_output = new_output;
-    }
-    current_output
 }
 
 #[cfg(test)]
@@ -1643,16 +1027,16 @@ mod tests {
         let objects: Vec<Term> = vec![
             NamedNode::new_unchecked("http://example.com/a").into(),
             BlankNode::new_unchecked("a").into(),
-            Literal::new_simple_literal("a").into(),
-            Literal::new_language_tagged_literal_unchecked("a", "en").into(),
-            Literal::new_typed_literal("a", NamedNode::new_unchecked("http://example.com/type"))
+            Literal::from("a").into(),
+            Literal::new_language_tagged_unchecked("a", "en").into(),
+            Literal::new_typed_unchecked("a", NamedNode::new_unchecked("http://example.com/type"))
                 .into(),
         ];
         #[cfg(feature = "rdf-12")]
         let objects = {
             let mut rdf12_objects = objects;
             rdf12_objects.push(
-                Literal::new_directional_language_tagged_literal_unchecked(
+                Literal::new_directional_language_tagged_unchecked(
                     "a",
                     "en",
                     crate::BaseDirection::Ltr,
@@ -1764,7 +1148,7 @@ mod tests {
         let missing = Quad::new(
             NamedNode::new_unchecked("http://missing/s"),
             NamedNode::new_unchecked("http://missing/p"),
-            Literal::new_simple_literal("missing"),
+            Literal::from("missing"),
             NamedNode::new_unchecked("http://missing/g"),
         );
         let queries = [
@@ -1889,7 +1273,7 @@ mod tests {
             dataset.insert(Quad::new(
                 NamedNode::new_unchecked(subject.to_owned()),
                 NamedNode::new_unchecked("http://example.com/p".to_owned()),
-                Literal::new_simple_literal("shared value".to_owned()),
+                Literal::from("shared value".to_owned()),
                 NamedNode::new_unchecked(format!("http://example.com/graph/{i}")),
             ));
         }
@@ -1915,88 +1299,5 @@ mod tests {
             };
             assert_eq!(o.value().as_ptr(), first.value().as_ptr());
         }
-    }
-    #[cfg(feature = "rdfc-10")]
-    #[test]
-    fn test_canon() {
-        let p = NamedNode::new_unchecked("http://example.com/#p");
-        let q = NamedNode::new_unchecked("http://example.com/#q");
-        let r = NamedNode::new_unchecked("http://example.com/#r");
-
-        let mut dataset = Dataset::new();
-        let e0 = BlankNode::new_unchecked("e0");
-        let e1 = BlankNode::new_unchecked("e1");
-        let e2 = BlankNode::new_unchecked("e2");
-        let e3 = BlankNode::new_unchecked("e3");
-        dataset.insert(Quad::new(
-            p.clone(),
-            q.clone(),
-            e0.clone(),
-            GraphName::DefaultGraph,
-        ));
-        dataset.insert(Quad::new(
-            p.clone(),
-            q.clone(),
-            e1.clone(),
-            GraphName::DefaultGraph,
-        ));
-        dataset.insert(Quad::new(
-            e0.clone(),
-            p.clone(),
-            e2.clone(),
-            GraphName::DefaultGraph,
-        ));
-        dataset.insert(Quad::new(
-            e1.clone(),
-            p.clone(),
-            e3.clone(),
-            GraphName::DefaultGraph,
-        ));
-        dataset.insert(Quad::new(
-            e2.clone(),
-            r.clone(),
-            e3.clone(),
-            GraphName::DefaultGraph,
-        ));
-        dataset.canonicalize(CanonicalizationAlgorithm::Rdfc10 {
-            hash_algorithm: CanonicalizationHashAlgorithm::Sha256,
-        });
-
-        let mut expected = Dataset::new();
-        let c14n0 = BlankNode::new_unchecked("c14n0");
-        let c14n1 = BlankNode::new_unchecked("c14n1");
-        let c14n2 = BlankNode::new_unchecked("c14n2");
-        let c14n3 = BlankNode::new_unchecked("c14n3");
-        expected.insert(Quad::new(
-            p.clone(),
-            q.clone(),
-            c14n2.clone(),
-            GraphName::DefaultGraph,
-        ));
-        expected.insert(Quad::new(
-            p.clone(),
-            q.clone(),
-            c14n3.clone(),
-            GraphName::DefaultGraph,
-        ));
-        expected.insert(Quad::new(
-            c14n0.clone(),
-            r.clone(),
-            c14n1.clone(),
-            GraphName::DefaultGraph,
-        ));
-        expected.insert(Quad::new(
-            c14n2.clone(),
-            p.clone(),
-            c14n1.clone(),
-            GraphName::DefaultGraph,
-        ));
-        expected.insert(Quad::new(
-            c14n3.clone(),
-            p.clone(),
-            c14n0.clone(),
-            GraphName::DefaultGraph,
-        ));
-        assert_eq!(dataset, expected);
     }
 }

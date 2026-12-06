@@ -1731,6 +1731,7 @@ dependencies = [
  "oxiri",
  "oxjsonld",
  "oxrdf",
+ "oxrdfcanon",
  "oxstr",
  "oxttl",
  "spareval",
@@ -1774,7 +1775,6 @@ dependencies = [
 name = "oxrdf"
 version = "0.4.0-dev"
 dependencies = [
- "hex",
  "oxilangtag",
  "oxiri",
  "oxsdatatypes",
@@ -1782,6 +1782,16 @@ dependencies = [
  "rand",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "oxrdfcanon"
+version = "0.1.0-dev"
+dependencies = [
+ "hex",
+ "oxrdf",
+ "oxstr",
  "sha2",
  "thiserror 2.0.21",
 ]
@@ -2060,6 +2070,7 @@ name = "pyoxigraph"
 version = "0.6.0-dev"
 dependencies = [
  "oxigraph",
+ "oxrdfcanon",
  "oxstr",
  "pyo3",
 ]

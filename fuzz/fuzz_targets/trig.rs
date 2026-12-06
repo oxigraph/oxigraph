@@ -1,8 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use oxigraph_fuzz::count_quad_blank_nodes;
-use oxrdf::graph::CanonicalizationAlgorithm;
+use oxigraph_fuzz::{canonicalization_processor, quad_has_blank_nodes};
 use oxrdf::{Dataset, Quad};
 use oxttl::{TriGParser, TriGSerializer};
 
@@ -89,8 +88,7 @@ fuzz_target!(|data: &[u8]| {
         assert!(errors_unchecked.is_empty());
     }
 
-    let bnodes_count = quads.iter().map(count_quad_blank_nodes).sum::<usize>();
-    if bnodes_count == 0 {
+    if !quads.iter().any(quad_has_blank_nodes) {
         assert_eq!(
             quads,
             quads_without_split,
@@ -107,29 +105,38 @@ fuzz_target!(|data: &[u8]| {
                 String::from_utf8_lossy(&serialize_quads(&quads_unchecked, Vec::new(), None))
             );
         }
-    } else if bnodes_count <= 4 {
-        let mut dataset_with_split = quads.clone().into_iter().collect::<Dataset>();
-        let mut dataset_without_split =
-            quads_without_split.clone().into_iter().collect::<Dataset>();
-        dataset_with_split.canonicalize(CanonicalizationAlgorithm::Unstable);
-        dataset_without_split.canonicalize(CanonicalizationAlgorithm::Unstable);
-        assert_eq!(
-            dataset_with_split,
-            dataset_without_split,
-            "With split:\n{}\nWithout split:\n{}",
-            String::from_utf8_lossy(&serialize_quads(&quads, Vec::new(), None)),
-            String::from_utf8_lossy(&serialize_quads(&quads_without_split, Vec::new(), None))
-        );
-        if errors.is_empty() {
-            let mut dataset_unchecked = quads_unchecked.clone().into_iter().collect::<Dataset>();
-            dataset_unchecked.canonicalize(CanonicalizationAlgorithm::Unstable);
+    } else {
+        let dataset_with_split = quads.clone().into_iter().collect::<Dataset>();
+        let dataset_without_split = quads_without_split.clone().into_iter().collect::<Dataset>();
+        let processor = canonicalization_processor();
+        if let (Ok(with_split), Ok(without_split)) = (
+            processor.canonicalize_dataset(dataset_with_split),
+            processor.canonicalize_dataset(dataset_without_split),
+        ) {
+            let dataset_with_split = with_split.collect::<Dataset>();
             assert_eq!(
                 dataset_with_split,
-                dataset_unchecked,
-                "Validating:\n{}\nUnchecked:\n{}",
+                without_split.collect::<Dataset>(),
+                "With split:\n{}\nWithout split:\n{}",
                 String::from_utf8_lossy(&serialize_quads(&quads, Vec::new(), None)),
-                String::from_utf8_lossy(&serialize_quads(&quads_unchecked, Vec::new(), None))
+                String::from_utf8_lossy(&serialize_quads(&quads_without_split, Vec::new(), None))
             );
+            if errors.is_empty() {
+                let dataset_unchecked = quads_unchecked.iter().cloned().collect::<Dataset>();
+                if let Ok(unchecked) = processor.canonicalize_dataset(dataset_unchecked) {
+                    assert_eq!(
+                        dataset_with_split,
+                        unchecked.collect::<Dataset>(),
+                        "Validating:\n{}\nUnchecked:\n{}",
+                        String::from_utf8_lossy(&serialize_quads(&quads, Vec::new(), None)),
+                        String::from_utf8_lossy(&serialize_quads(
+                            &quads_unchecked,
+                            Vec::new(),
+                            None
+                        ))
+                    );
+                }
+            }
         }
     }
     assert_eq!(errors, errors_without_split);

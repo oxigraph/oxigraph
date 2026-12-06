@@ -1,8 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use oxigraph_fuzz::count_triple_blank_nodes;
-use oxrdf::graph::CanonicalizationAlgorithm;
+use oxigraph_fuzz::{canonicalization_processor, triple_has_blank_nodes};
 use oxrdf::{Graph, Triple};
 use oxrdfxml::{RdfXmlParser, RdfXmlSerializer};
 use std::io::ErrorKind;
@@ -49,15 +48,18 @@ fuzz_target!(|data: &[u8]| {
     if errors.is_empty() {
         assert!(errors_unchecked.is_empty());
 
-        let bnodes_count = triples.iter().map(count_triple_blank_nodes).sum::<usize>();
-        if bnodes_count == 0 {
+        if !triples.iter().any(triple_has_blank_nodes) {
             assert_eq!(triples, triples_unchecked);
-        } else if bnodes_count <= 4 {
-            let mut graph_with_split = triples.clone().into_iter().collect::<Graph>();
-            let mut graph_unchecked = triples_unchecked.into_iter().collect::<Graph>();
-            graph_with_split.canonicalize(CanonicalizationAlgorithm::Unstable);
-            graph_unchecked.canonicalize(CanonicalizationAlgorithm::Unstable);
-            assert_eq!(graph_with_split, graph_unchecked);
+        } else {
+            let graph_with_split = triples.clone().into_iter().collect::<Graph>();
+            let graph_unchecked = triples_unchecked.into_iter().collect::<Graph>();
+            let processor = canonicalization_processor();
+            if let (Ok(with_split), Ok(unchecked)) = (
+                processor.canonicalize_graph(graph_with_split),
+                processor.canonicalize_graph(graph_unchecked),
+            ) {
+                assert_eq!(with_split.collect::<Graph>(), unchecked.collect::<Graph>());
+            }
         }
     }
 

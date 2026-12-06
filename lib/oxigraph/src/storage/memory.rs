@@ -1,20 +1,27 @@
 use crate::model::{GraphName, NamedOrBlankNode, Quad, Term};
-use crate::storage::CorruptionError;
 pub use crate::storage::error::StorageError;
 use crate::storage::numeric_encoder::{
     Decoder, EncodedQuad, EncodedTerm, StrHash, StrHashHasher, StrLookup, insert_term,
 };
+use crate::storage::{CorruptionError, Statistic};
 use dashmap::iter::Iter;
 use dashmap::mapref::entry::Entry;
 use dashmap::{DashMap, DashSet};
 use oxstr::OxString;
 use rustc_hash::FxHasher;
+use spareval::Precision;
 use std::borrow::Borrow;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::marker::PhantomData;
 use std::mem::{take, transmute};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
+
+// The memory store has no distinct counts, so patterns with a bound variable can fall
+// back to fixed estimates (e.g., 1,000 for `?s <p> ?bound`). A larger index list
+// can appear more selective than a bound lookup and cause an expensive join order.
+// Only use small lists as evidence that a pattern is selective.
+const MAX_STATISTICS_COUNT: u64 = 64;
 
 /// In-memory storage working with MVCC
 ///
@@ -225,6 +232,60 @@ impl<'a> MemoryStorageReader<'a> {
 
     pub fn contains_str(&self, key: &StrHash) -> bool {
         self.storage.id2str.contains_key(key)
+    }
+
+    pub fn statistic(&self, statistic: &Statistic) -> Precision<u64> {
+        if let Statistic::Quads(subject, predicate, object, graph_name) = statistic {
+            let count = self.quad_count_upper_bound(
+                subject.as_ref().map(EncodedTerm::from).as_ref(),
+                predicate.as_ref().map(EncodedTerm::from).as_ref(),
+                object.as_ref().map(EncodedTerm::from).as_ref(),
+                graph_name.as_ref().map(EncodedTerm::from).as_ref(),
+            );
+            if count <= MAX_STATISTICS_COUNT {
+                return Precision::Inexact(count);
+            }
+        } else if let Statistic::NamedGraphs = statistic {
+            return Precision::Inexact(self.named_graph_count_upper_bound());
+        }
+        Precision::Absent
+    }
+
+    fn quad_count_upper_bound(
+        &self,
+        subject: Option<&EncodedTerm>,
+        predicate: Option<&EncodedTerm>,
+        object: Option<&EncodedTerm>,
+        graph_name: Option<&EncodedTerm>,
+    ) -> u64 {
+        fn list_length(
+            map: &DashMap<EncodedTerm, (Weak<QuadListNode>, u64), BuildHasherDefault<FxHasher>>,
+            term: Option<&EncodedTerm>,
+        ) -> u64 {
+            term.map_or(u64::MAX, |term| {
+                map.view(term, |_, (_, count)| *count).unwrap_or_default()
+            })
+        }
+
+        let content = &self.storage.content;
+        let length = list_length(&content.last_quad_by_subject, subject)
+            .min(list_length(&content.last_quad_by_predicate, predicate))
+            .min(list_length(&content.last_quad_by_object, object))
+            .min(list_length(&content.last_quad_by_graph_name, graph_name));
+        if length == u64::MAX {
+            content.quad_set.len().try_into().unwrap_or(u64::MAX)
+        } else {
+            length
+        }
+    }
+
+    fn named_graph_count_upper_bound(&self) -> u64 {
+        self.storage
+            .content
+            .graphs
+            .len()
+            .try_into()
+            .unwrap_or(u64::MAX)
     }
 
     /// Validate that all the storage invariants held in the data

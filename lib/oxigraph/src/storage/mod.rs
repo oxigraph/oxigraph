@@ -1,4 +1,4 @@
-use crate::model::{GraphName, NamedOrBlankNode, Quad};
+use crate::model::{GraphName, NamedNode, NamedOrBlankNode, Quad, Term};
 pub use crate::storage::error::{CorruptionError, LoaderError, SerializerError, StorageError};
 use crate::storage::memory::{
     MemoryDecodingGraphIterator, MemoryStorage, MemoryStorageBulkLoader, MemoryStorageReader,
@@ -15,6 +15,7 @@ use crate::storage::rocksdb::{
 };
 use oxstr::OxString;
 use rustc_hash::{FxBuildHasher, FxHashSet};
+use spareval::Precision;
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 use std::path::Path;
 #[cfg(not(target_family = "wasm"))]
@@ -27,6 +28,8 @@ mod memory;
 pub mod numeric_encoder;
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 mod rocksdb;
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+mod rocksdb_statistics;
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 mod rocksdb_wrapper;
 pub mod small_string;
@@ -165,6 +168,14 @@ impl Storage {
     }
 
     #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+    pub fn update_statistics(&self) -> Result<(), StorageError> {
+        if let StorageKind::RocksDb(storage) = &self.kind {
+            storage.update_statistics()?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
     pub fn backup(&self, target_directory: &Path) -> Result<(), StorageError> {
         match &self.kind {
             #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
@@ -250,6 +261,17 @@ impl<'a> StorageReader<'a> {
         }
     }
 
+    pub fn count_quads_for_pattern(
+        &self,
+        subject: Option<&EncodedTerm>,
+        predicate: Option<&EncodedTerm>,
+        object: Option<&EncodedTerm>,
+        graph_name: Option<&EncodedTerm>,
+    ) -> Result<usize, StorageError> {
+        self.quads_for_pattern(subject, predicate, object, graph_name)
+            .try_fold(0, |count, quad| quad.map(|_| count + 1))
+    }
+
     pub fn triples_for_pattern(
         &self,
         subject: Option<&EncodedTerm>,
@@ -326,6 +348,40 @@ impl<'a> StorageReader<'a> {
             StorageReaderKind::Memory(reader) => reader.validate(),
         }
     }
+
+    pub fn has_statistics(&self) -> bool {
+        match &self.kind {
+            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+            StorageReaderKind::RocksDb(reader) => reader.statistics().is_some(),
+            StorageReaderKind::Memory(_) => true,
+        }
+    }
+
+    pub fn statistic(&self, statistic: &Statistic) -> Precision<u64> {
+        match &self.kind {
+            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+            StorageReaderKind::RocksDb(reader) => {
+                reader.statistics().map_or(Precision::Absent, |summary| {
+                    summary.estimate(statistic, reader)
+                })
+            }
+            StorageReaderKind::Memory(reader) => reader.statistic(statistic),
+        }
+    }
+}
+
+#[derive(Eq, PartialEq, Hash)]
+pub enum Statistic {
+    Quads(
+        Option<Term>,
+        Option<NamedNode>,
+        Option<Term>,
+        Option<GraphName>,
+    ),
+    DistinctSubjects(Option<NamedNode>, Option<GraphName>),
+    DistinctObjects(Option<NamedNode>, Option<GraphName>),
+    DistinctPredicates(Option<GraphName>),
+    NamedGraphs,
 }
 
 fn hash_deduplicate<T: Eq + std::hash::Hash + Clone, E>(

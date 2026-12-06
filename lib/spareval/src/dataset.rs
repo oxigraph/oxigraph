@@ -10,6 +10,7 @@ use oxsdatatypes::{Date, DayTimeDuration, Duration, Time, YearMonthDuration};
 use oxsdatatypes::{GDay, GMonth, GMonthDay, GYear, GYearMonth};
 use oxstr::OxString;
 use rustc_hash::{FxBuildHasher, FxHashSet};
+use sparopt::Precision;
 use std::convert::Infallible;
 use std::error::Error;
 use std::hash::{Hash, Hasher};
@@ -143,6 +144,55 @@ pub trait QueryableDataset<'a>: Sized + 'a {
         Ok(self
             .externalize_expression_term(term)?
             .effective_boolean_value())
+    }
+
+    /// The number of quads matching the pattern, `None` matching any term.
+    ///
+    /// For `graph_name`, `None` encodes any named graph (but not the default one!).
+    ///
+    /// The query optimizer uses this method and the next ones to order the joins.
+    fn quad_count(
+        &self,
+        _subject: Option<&Term>,
+        _predicate: Option<&NamedNode>,
+        _object: Option<&Term>,
+        _graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        Precision::Absent
+    }
+
+    /// The number of distinct subjects of the triples with this predicate, `None` for any predicate.
+    ///
+    /// For `graph_name`, `None` encodes any named graph (but not the default one!).
+    fn distinct_subject_count(
+        &self,
+        _predicate: Option<&NamedNode>,
+        _graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        Precision::Absent
+    }
+
+    /// The number of distinct objects of the triples with this predicate, `None` for any predicate.
+    ///
+    /// For `graph_name`, `None` encodes any named graph (but not the default one!).
+    fn distinct_object_count(
+        &self,
+        _predicate: Option<&NamedNode>,
+        _graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        Precision::Absent
+    }
+
+    /// The number of distinct predicates.
+    ///
+    /// For `graph_name`, `None` encodes any named graph (but not the default one!).
+    fn distinct_predicate_count(&self, _graph_name: Option<&GraphName>) -> Precision<u64> {
+        Precision::Absent
+    }
+
+    /// The number of named graphs.
+    fn named_graph_count(&self) -> Precision<u64> {
+        Precision::Absent
     }
 }
 
@@ -475,17 +525,15 @@ impl From<ExpressionTerm> for Term {
             ExpressionTerm::BlankNode(t) => t.into(),
             ExpressionTerm::StringLiteral(value) => Literal::from(value).into(),
             ExpressionTerm::LangStringLiteral { value, language } => {
-                Literal::new_language_tagged_literal_unchecked(value, language).into()
+                Literal::new_language_tagged_unchecked(value, language).into()
             }
             #[cfg(feature = "sparql-12")]
             ExpressionTerm::DirLangStringLiteral {
                 value,
                 language,
                 direction,
-            } => Literal::new_directional_language_tagged_literal_unchecked(
-                value, language, direction,
-            )
-            .into(),
+            } => Literal::new_directional_language_tagged_unchecked(value, language, direction)
+                .into(),
             ExpressionTerm::BooleanLiteral(value) => Literal::from(value).into(),
             ExpressionTerm::IntegerLiteral(value) => Literal::from(value).into(),
             ExpressionTerm::DecimalLiteral(value) => Literal::from(value).into(),
@@ -513,7 +561,7 @@ impl From<ExpressionTerm> for Term {
             #[cfg(feature = "sep-0002")]
             ExpressionTerm::DayTimeDurationLiteral(value) => Literal::from(value).into(),
             ExpressionTerm::OtherTypedLiteral { value, datatype } => {
-                Literal::new_typed_literal(value, datatype).into()
+                Literal::new_typed_unchecked(value, datatype).into()
             }
             #[cfg(feature = "sparql-12")]
             ExpressionTerm::Triple(t) => Triple::from(*t).into(),

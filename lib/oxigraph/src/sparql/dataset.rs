@@ -1,14 +1,15 @@
-use crate::model::Term;
+use crate::model::{GraphName, NamedNode, Term};
 use crate::storage::numeric_encoder::{
     Decoder, EncodedQuad, EncodedTerm, EncodedTriple, StrHash, StrHashHasher, StrLookup,
     insert_term,
 };
-use crate::storage::{CorruptionError, StorageError, StorageReader};
+use crate::storage::{CorruptionError, Statistic, StorageError, StorageReader};
 use oxsdatatypes::Boolean;
 use oxstr::OxString;
+use rustc_hash::FxHashMap;
 #[cfg(feature = "rdf-12")]
 use spareval::ExpressionTriple;
-use spareval::{ExpressionTerm, InternalQuad, InternalTriple, QueryableDataset};
+use spareval::{ExpressionTerm, InternalQuad, InternalTriple, Precision, QueryableDataset};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -19,6 +20,7 @@ use std::sync::Arc;
 pub struct DatasetView<'a> {
     reader: StorageReader<'a>,
     extra: RefCell<HashMap<StrHash, OxString, BuildHasherDefault<StrHashHasher>>>,
+    statistics: RefCell<FxHashMap<Statistic, Precision<u64>>>,
 }
 
 impl<'a> DatasetView<'a> {
@@ -26,6 +28,7 @@ impl<'a> DatasetView<'a> {
         Self {
             reader,
             extra: RefCell::new(HashMap::default()),
+            statistics: RefCell::default(),
         }
     }
 
@@ -35,6 +38,19 @@ impl<'a> DatasetView<'a> {
                 e.insert(value);
             }
         }
+    }
+
+    fn statistic(&self, statistic: impl FnOnce() -> Statistic) -> Precision<u64> {
+        if !self.reader.has_statistics() {
+            return Precision::Absent;
+        }
+        let statistic = statistic();
+        if let Some(value) = self.statistics.borrow().get(&statistic) {
+            return *value;
+        }
+        let value = self.reader.statistic(&statistic);
+        self.statistics.borrow_mut().insert(statistic, value);
+        value
     }
 }
 
@@ -79,6 +95,47 @@ impl<'a> QueryableDataset<'a> for DatasetView<'a> {
 
     fn contains_internal_graph_name(&self, graph_name: &EncodedTerm) -> Result<bool, StorageError> {
         self.reader.contains_named_graph(graph_name)
+    }
+
+    fn quad_count(
+        &self,
+        subject: Option<&Term>,
+        predicate: Option<&NamedNode>,
+        object: Option<&Term>,
+        graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        self.statistic(|| {
+            Statistic::Quads(
+                subject.cloned(),
+                predicate.cloned(),
+                object.cloned(),
+                graph_name.cloned(),
+            )
+        })
+    }
+
+    fn distinct_subject_count(
+        &self,
+        predicate: Option<&NamedNode>,
+        graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        self.statistic(|| Statistic::DistinctSubjects(predicate.cloned(), graph_name.cloned()))
+    }
+
+    fn distinct_object_count(
+        &self,
+        predicate: Option<&NamedNode>,
+        graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        self.statistic(|| Statistic::DistinctObjects(predicate.cloned(), graph_name.cloned()))
+    }
+
+    fn distinct_predicate_count(&self, graph_name: Option<&GraphName>) -> Precision<u64> {
+        self.statistic(|| Statistic::DistinctPredicates(graph_name.cloned()))
+    }
+
+    fn named_graph_count(&self) -> Precision<u64> {
+        self.statistic(|| Statistic::NamedGraphs)
     }
 
     fn internalize_term(&self, term: Term) -> Result<EncodedTerm, StorageError> {
@@ -219,5 +276,86 @@ impl StrLookup for DatasetView<'_> {
         } else {
             self.reader.get_str(key)?
         })
+    }
+}
+
+#[cfg(test)]
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+mod tests {
+    use super::*;
+    use crate::model::{Quad, vocab::rdf};
+    use crate::storage::Storage;
+    use spareval::Precision::{Absent, Exact, Inexact};
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn rocksdb_statistics() -> Result<(), StorageError> {
+        let dir = tempfile::tempdir()?;
+        let s = NamedNode::new_unchecked("urn:s");
+        let p = NamedNode::new_unchecked("urn:p");
+        let class = NamedNode::new_unchecked("urn:class");
+        let g1 = NamedNode::new_unchecked("urn:g1");
+        let g2 = NamedNode::new_unchecked("urn:g2");
+        let default = Some(&GraphName::DefaultGraph);
+        {
+            let storage = Storage::open(dir.path())?;
+            let mut writer = storage.start_transaction()?;
+            for graph in [
+                GraphName::DefaultGraph,
+                g1.clone().into(),
+                g2.clone().into(),
+            ] {
+                writer.insert(Quad::new(s.clone(), rdf::TYPE, class.clone(), graph));
+            }
+            writer.insert(Quad::new(s.clone(), p.clone(), class.clone(), g1.clone()));
+            writer.insert_named_graph(NamedNode::new_unchecked("urn:empty").into());
+            writer.commit()?;
+
+            let before = DatasetView::new(storage.snapshot());
+            assert_eq!(before.named_graph_count(), Absent);
+            storage.update_statistics()?;
+            let mut writer = storage.start_transaction()?;
+            writer.insert(Quad::new(
+                s.clone(),
+                p.clone(),
+                s.clone(),
+                GraphName::DefaultGraph,
+            ));
+            writer.commit()?;
+        }
+        let storage = Storage::open_read_only(dir.path())?;
+        let dataset = DatasetView::new(storage.snapshot());
+        assert_eq!(dataset.named_graph_count(), Inexact(3));
+        assert_eq!(dataset.quad_count(None, None, None, default), Inexact(1));
+        assert_eq!(dataset.quad_count(None, None, None, None), Inexact(3));
+        assert_eq!(
+            dataset.quad_count(None, None, None, Some(&g1.into())),
+            Absent
+        );
+        assert_eq!(dataset.distinct_predicate_count(None), Inexact(2));
+        assert_eq!(dataset.distinct_subject_count(None, None), Inexact(1));
+        assert_eq!(
+            dataset.distinct_subject_count(Some(&rdf::TYPE), None),
+            Inexact(1)
+        );
+        assert_eq!(
+            dataset.distinct_object_count(Some(&rdf::TYPE), None),
+            Inexact(1)
+        );
+        assert_eq!(
+            dataset.quad_count(None, Some(&rdf::TYPE), Some(&class.into()), None),
+            Inexact(2)
+        );
+        let missing = NamedNode::new_unchecked("urn:missing").into();
+        assert_eq!(
+            dataset.quad_count(Some(&missing), Some(&p), None, default),
+            Exact(0)
+        );
+
+        storage.update_statistics()?;
+        let updated = DatasetView::new(storage.snapshot());
+        assert_eq!(updated.quad_count(None, None, None, default), Inexact(2));
+        assert_eq!(dataset.quad_count(None, None, None, default), Inexact(1));
+        Ok(())
     }
 }
