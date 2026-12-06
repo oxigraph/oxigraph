@@ -1,0 +1,3 @@
+SELECT ?x (?x IN () AS ?in) (?x NOT IN () AS ?notin)
+       (true IN () AS ?t) ("abc" IN () AS ?s) (<urn:i> NOT IN () AS ?n)
+WHERE { VALUES ?x { <urn:i> "a" "x"^^<urn:dt> 1 } }

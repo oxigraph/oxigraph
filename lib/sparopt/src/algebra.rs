@@ -335,9 +335,21 @@ impl From<&AlExpression> for Expression {
                 Self::And(vec![left.as_ref().into(), right.as_ref().into()])
             }
             AlExpression::In(left, right) => {
-                let left = left.as_ref().into();
+                let left: Self = left.as_ref().into();
                 match right.len() {
-                    0 => Self::if_cond(left, false.into(), false.into()),
+                    // Constants cannot fail. Otherwise, sameTerm still propagates errors from `left`
+                    // without taking its effective boolean value
+                    0 => {
+                        if matches!(&left, Self::NamedNode(_) | Self::Literal(_)) {
+                            false.into()
+                        } else {
+                            Self::if_cond(
+                                Self::same_term(left, true.into()),
+                                false.into(),
+                                false.into(),
+                            )
+                        }
+                    }
                     1 => Self::equal(left, (&right[0]).into()),
                     _ => Self::Or(
                         right

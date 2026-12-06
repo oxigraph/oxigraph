@@ -1,0 +1,45 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+    <head>
+        <variable name="x"/>
+        <variable name="in"/>
+        <variable name="notin"/>
+        <variable name="t"/>
+        <variable name="s"/>
+        <variable name="n"/>
+    </head>
+    <results>
+        <result>
+            <binding name="x"><uri>urn:i</uri></binding>
+            <binding name="in"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="notin"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal></binding>
+            <binding name="t"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="s"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="n"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal></binding>
+        </result>
+        <result>
+            <binding name="x"><literal>a</literal></binding>
+            <binding name="in"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="notin"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal></binding>
+            <binding name="t"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="s"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="n"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal></binding>
+        </result>
+        <result>
+            <binding name="x"><literal datatype="urn:dt">x</literal></binding>
+            <binding name="in"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="notin"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal></binding>
+            <binding name="t"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="s"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="n"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal></binding>
+        </result>
+        <result>
+            <binding name="x"><literal datatype="http://www.w3.org/2001/XMLSchema#integer">1</literal></binding>
+            <binding name="in"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="notin"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal></binding>
+            <binding name="t"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="s"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="n"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal></binding>
+        </result>
+    </results>
+</sparql>
