@@ -2,13 +2,14 @@
 //! and a serializer implemented by [`NQuadsSerializer`].
 
 use crate::chunker::{get_ntriples_file_chunks, get_ntriples_slice_chunks};
-use crate::line_formats::NQuadsRecognizer;
+use crate::line_formats::{self, NQuadsRecognizer, OxrdfQuadSink};
 #[cfg(feature = "async-tokio")]
 use crate::toolkit::TokioAsyncReaderIterator;
 use crate::toolkit::{
     LowLevelIterator, ReaderIterator, SliceIterator, TurtleParseError, TurtleSyntaxError,
 };
 use crate::{DEFAULT_MAX_BUFFER_SIZE, MIN_PARALLEL_CHUNK_SIZE};
+use crate::{QuadSink, QuadSinkError};
 use oxrdf::{Quad, Triple};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Take, Write};
@@ -109,7 +110,7 @@ impl NQuadsParser {
     /// ```
     pub fn for_reader<R: Read>(self, reader: R) -> ReaderNQuadsParser<R> {
         ReaderNQuadsParser {
-            inner: NQuadsRecognizer::new_parser(true, self.lenient)
+            inner: NQuadsRecognizer::new_parser(true, self.lenient, OxrdfQuadSink::default())
                 .for_reader(reader, self.max_buffer_size),
         }
     }
@@ -147,7 +148,7 @@ impl NQuadsParser {
         reader: R,
     ) -> TokioAsyncReaderNQuadsParser<R> {
         TokioAsyncReaderNQuadsParser {
-            inner: NQuadsRecognizer::new_parser(true, self.lenient)
+            inner: NQuadsRecognizer::new_parser(true, self.lenient, OxrdfQuadSink::default())
                 .for_tokio_async_reader(reader, self.max_buffer_size),
         }
     }
@@ -177,8 +178,37 @@ impl NQuadsParser {
     /// ```
     pub fn for_slice(self, slice: &(impl AsRef<[u8]> + ?Sized)) -> SliceNQuadsParser<'_> {
         SliceNQuadsParser {
-            inner: NQuadsRecognizer::new_parser(true, self.lenient).for_slice(slice.as_ref()),
+            inner: NQuadsRecognizer::new_parser(true, self.lenient, OxrdfQuadSink::default())
+                .for_slice(slice.as_ref()),
         }
+    }
+
+    /// Parses a N-Quads file from a byte slice into a [`QuadSink`].
+    ///
+    /// The sink receives the terms as `&str` slices borrowed from the input when possible.
+    /// Parsing stops at the first syntax error or at the first error returned by the sink.
+    ///
+    /// See [`QuadSink`] for an example.
+    pub fn parse_slice_with<S: QuadSink>(
+        self,
+        slice: &(impl AsRef<[u8]> + ?Sized),
+        sink: S,
+    ) -> Result<(), QuadSinkError<S::Error>> {
+        line_formats::parse_slice_with(slice.as_ref(), true, self.lenient, sink)
+    }
+
+    /// Parses a N-Quads file from a [`Read`] implementation into a [`QuadSink`].
+    ///
+    /// The sink receives the terms as `&str` slices borrowed from the parser buffer when possible.
+    /// Parsing stops at the first I/O or syntax error or at the first error returned by the sink.
+    ///
+    /// See [`QuadSink`] for an example.
+    pub fn parse_reader_with<S: QuadSink>(
+        self,
+        reader: impl Read,
+        sink: S,
+    ) -> Result<(), QuadSinkError<S::Error>> {
+        line_formats::parse_reader_with(reader, self.max_buffer_size, true, self.lenient, sink)
     }
 
     /// Creates a vector of parsers that may be used to parse an NQuads document slice in parallel.
@@ -323,7 +353,8 @@ impl NQuadsParser {
     /// ```
     pub fn low_level(self) -> LowLevelNQuadsParser {
         LowLevelNQuadsParser {
-            parser: NQuadsRecognizer::new_parser(true, self.lenient).low_level(),
+            parser: NQuadsRecognizer::new_parser(true, self.lenient, OxrdfQuadSink::default())
+                .low_level(),
         }
     }
 }
@@ -355,7 +386,7 @@ impl NQuadsParser {
 /// ```
 #[must_use]
 pub struct ReaderNQuadsParser<R: Read> {
-    inner: ReaderIterator<R, NQuadsRecognizer>,
+    inner: ReaderIterator<R, NQuadsRecognizer<OxrdfQuadSink>>,
 }
 
 impl<R: Read> Iterator for ReaderNQuadsParser<R> {
@@ -398,7 +429,7 @@ impl<R: Read> Iterator for ReaderNQuadsParser<R> {
 #[cfg(feature = "async-tokio")]
 #[must_use]
 pub struct TokioAsyncReaderNQuadsParser<R: AsyncRead + Unpin> {
-    inner: TokioAsyncReaderIterator<R, NQuadsRecognizer>,
+    inner: TokioAsyncReaderIterator<R, NQuadsRecognizer<OxrdfQuadSink>>,
 }
 
 #[cfg(feature = "async-tokio")]
@@ -436,7 +467,7 @@ impl<R: AsyncRead + Unpin> TokioAsyncReaderNQuadsParser<R> {
 /// ```
 #[must_use]
 pub struct SliceNQuadsParser<'a> {
-    inner: SliceIterator<'a, NQuadsRecognizer>,
+    inner: SliceIterator<'a, NQuadsRecognizer<OxrdfQuadSink>>,
 }
 
 impl Iterator for SliceNQuadsParser<'_> {
@@ -486,7 +517,7 @@ impl Iterator for SliceNQuadsParser<'_> {
 /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
 /// ```
 pub struct LowLevelNQuadsParser {
-    parser: LowLevelIterator<NQuadsRecognizer>,
+    parser: LowLevelIterator<NQuadsRecognizer<OxrdfQuadSink>>,
 }
 
 impl LowLevelNQuadsParser {
