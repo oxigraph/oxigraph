@@ -1409,7 +1409,7 @@ fn canonicalize_xsd_number(value: &str, always_double: bool) -> Option<RdfJsonNu
         buffer.push('-');
     }
     let digits_count = i64::try_from(integer_part.len() + decimal_part.len()).ok()?;
-    Some(if !always_double && exp >= digits_count && exp < 21 {
+    Some(if !always_double && exp >= digits_count && exp <= 21 {
         buffer.push_str(integer_part);
         buffer.push_str(decimal_part);
         #[expect(clippy::map_with_unused_argument_over_ranges)]
@@ -1559,6 +1559,22 @@ mod tests {
         assert_eq!(
             canonicalize_xsd_number("1E2", false),
             Some(RdfJsonNumber::Integer("100".into()))
+        );
+        assert_eq!(
+            canonicalize_xsd_number("1E20", false),
+            Some(RdfJsonNumber::Integer("100000000000000000000".into()))
+        );
+        assert_eq!(
+            canonicalize_xsd_number("10.0E19", false),
+            Some(RdfJsonNumber::Integer("100000000000000000000".into()))
+        );
+        assert_eq!(
+            canonicalize_xsd_number("-1E20", false),
+            Some(RdfJsonNumber::Integer("-100000000000000000000".into()))
+        );
+        assert_eq!(
+            canonicalize_xsd_number("-1E21", false),
+            Some(RdfJsonNumber::Double("-1.0E21".into()))
         );
         assert_eq!(
             canonicalize_xsd_number("1E21", false),
