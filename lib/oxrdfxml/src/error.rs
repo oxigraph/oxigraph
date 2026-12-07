@@ -101,3 +101,23 @@ impl From<RdfXmlSyntaxError> for io::Error {
         }
     }
 }
+
+/// An error encountered when configuring an RDF/XML serializer prefix.
+#[expect(clippy::enum_variant_names)]
+#[derive(Debug, thiserror::Error)]
+pub enum RdfXmlPrefixError {
+    /// The name cannot be used as an XML namespace prefix.
+    #[error("Invalid RDF/XML prefix name {0:?}")]
+    InvalidName(String),
+    /// The namespace is not a valid absolute IRI.
+    #[error("Invalid prefix IRI: {0}")]
+    InvalidIri(#[from] IriParseError),
+    /// The binding violates the constraints on reserved XML prefixes or namespaces.
+    #[error("Invalid RDF/XML namespace binding for prefix {prefix:?} and IRI {iri:?}")]
+    InvalidNamespaceBinding {
+        /// The supplied prefix name.
+        prefix: String,
+        /// The supplied namespace IRI.
+        iri: String,
+    },
+}

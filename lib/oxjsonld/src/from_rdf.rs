@@ -1,4 +1,5 @@
 use crate::context::has_keyword_form;
+use crate::error::JsonLdPrefixError;
 #[cfg(feature = "async-tokio")]
 use json_event_parser::TokioAsyncWriterJsonSerializer;
 use json_event_parser::{JsonEvent, WriterJsonSerializer};
@@ -63,12 +64,18 @@ impl JsonLdSerializer {
         }
     }
 
-    #[inline]
+    /// Adds a prefix to the JSON-LD context. Use an empty name to set `@vocab`.
+    ///
+    /// Returns an error if the name looks like a keyword, contains a colon or slash,
+    /// or the mapping is not an absolute IRI.
     pub fn with_prefix(
         mut self,
         prefix_name: &str,
         prefix_iri: &str,
-    ) -> Result<Self, IriParseError> {
+    ) -> Result<Self, JsonLdPrefixError> {
+        if has_keyword_form(prefix_name) || prefix_name.contains([':', '/']) {
+            return Err(JsonLdPrefixError::InvalidName(prefix_name.into()));
+        }
         self.prefixes.insert(
             prefix_name.into(),
             Iri::parse(prefix_iri.into())?.into_inner(),
@@ -384,48 +391,48 @@ impl InnerJsonLdWriter {
             self.started = true;
         }
 
+        let conflicting_graph_prefix = if let GraphName::NamedNode(iri) = graph_name {
+            self.conflicting_prefix(iri.as_str())
+        } else {
+            None
+        };
+        let conflicting_subject_prefix = if let NamedOrBlankNode::NamedNode(iri) = subject {
+            self.conflicting_prefix(iri.as_str())
+                .filter(|prefix| Some(*prefix) != conflicting_graph_prefix)
+        } else {
+            None
+        };
+        let inherited_prefixes = [conflicting_graph_prefix, conflicting_subject_prefix];
+        let conflicting_predicate_prefix = self
+            .conflicting_prefix(predicate.as_str())
+            .filter(|prefix| !inherited_prefixes.contains(&Some(*prefix)));
+
         if self
             .current_graph_name
             .as_ref()
             .is_some_and(|current_graph_name| current_graph_name != graph_name)
         {
-            output.push(JsonEvent::EndArray);
-            output.push(JsonEvent::EndObject);
-            if self
-                .current_graph_name
-                .as_ref()
-                .is_some_and(|g| !g.is_default_graph())
-            {
-                output.push(JsonEvent::EndArray);
-                output.push(JsonEvent::EndObject);
-            }
-            self.current_graph_name = None;
-            self.current_subject = None;
-            self.current_predicate = None;
-            self.emitted_predicates.clear();
+            self.close_graph_node(output);
         } else if self
             .current_subject
             .as_ref()
             .is_some_and(|current_subject| current_subject != subject)
-            || self
-                .current_predicate
-                .as_ref()
-                .is_some_and(|current_predicate| current_predicate != predicate)
-                && self.emitted_predicates.contains(predicate)
         {
-            output.push(JsonEvent::EndArray);
-            output.push(JsonEvent::EndObject);
-            self.current_subject = None;
-            self.emitted_predicates.clear();
-            self.current_predicate = None;
-        } else if self
+            self.close_subject_node(output);
+        } else if let Some(previous_predicate) = self
             .current_predicate
-            .as_ref()
-            .is_some_and(|current_predicate| current_predicate != predicate)
+            .take_if(|previous_predicate| previous_predicate != predicate)
         {
-            output.push(JsonEvent::EndArray);
-            if let Some(current_predicate) = self.current_predicate.take() {
-                self.emitted_predicates.insert(current_predicate);
+            let previous_prefix = self
+                .conflicting_prefix(previous_predicate.as_str())
+                .filter(|prefix| !inherited_prefixes.contains(&Some(*prefix)));
+            if previous_prefix != conflicting_predicate_prefix
+                || self.emitted_predicates.contains(predicate)
+            {
+                self.close_subject_node(output);
+            } else {
+                output.push(JsonEvent::EndArray);
+                self.emitted_predicates.insert(previous_predicate);
             }
         }
 
@@ -433,6 +440,9 @@ impl InnerJsonLdWriter {
             if !graph_name.is_default_graph() {
                 // We open a new graph name
                 output.push(JsonEvent::StartObject);
+                if let Some(conflicting_prefix) = conflicting_graph_prefix {
+                    Self::serialize_prefix_override([conflicting_prefix], output);
+                }
                 output.push(JsonEvent::ObjectKey("@id".into()));
                 output.push(JsonEvent::String(match &graph_name {
                     GraphName::NamedNode(iri) => self.named_node_id_value(iri),
@@ -448,6 +458,14 @@ impl InnerJsonLdWriter {
         // We open a new subject block if useful (ie. new subject or already used predicate)
         if self.current_subject.is_none() {
             output.push(JsonEvent::StartObject);
+            if conflicting_subject_prefix.is_some() || conflicting_predicate_prefix.is_some() {
+                Self::serialize_prefix_override(
+                    [conflicting_subject_prefix, conflicting_predicate_prefix]
+                        .into_iter()
+                        .flatten(),
+                    output,
+                );
+            }
             output.push(JsonEvent::ObjectKey("@id".into()));
             output.push(JsonEvent::String(match &subject {
                 NamedOrBlankNode::NamedNode(iri) => self.named_node_id_value(iri),
@@ -466,27 +484,106 @@ impl InnerJsonLdWriter {
             self.current_predicate = Some(predicate.clone());
         }
 
-        self.serialize_term(object, output)
+        self.serialize_term(
+            object,
+            [
+                conflicting_graph_prefix,
+                conflicting_subject_prefix,
+                conflicting_predicate_prefix,
+            ],
+            output,
+        )
+    }
+
+    fn close_subject_node(&mut self, output: &mut Vec<JsonEvent<'_>>) {
+        if self.current_subject.take().is_some() {
+            output.push(JsonEvent::EndArray);
+            output.push(JsonEvent::EndObject);
+            self.current_predicate = None;
+            self.emitted_predicates.clear();
+        }
+    }
+
+    fn close_graph_node(&mut self, output: &mut Vec<JsonEvent<'_>>) {
+        self.close_subject_node(output);
+        if self
+            .current_graph_name
+            .take()
+            .is_some_and(|graph| !graph.is_default_graph())
+        {
+            output.push(JsonEvent::EndArray);
+            output.push(JsonEvent::EndObject);
+        }
+    }
+
+    fn conflicting_prefix<'a>(&self, iri: &'a str) -> Option<&'a str> {
+        let (scheme, suffix) = iri.split_once(':')?;
+        (!scheme.is_empty()
+            && scheme != "_"
+            && !suffix.starts_with("//")
+            && self.prefixes.contains_key(scheme))
+        .then_some(scheme)
+    }
+
+    fn serialize_prefix_override<'a>(
+        prefixes: impl IntoIterator<Item = &'a str>,
+        output: &mut Vec<JsonEvent<'_>>,
+    ) {
+        output.push(JsonEvent::ObjectKey("@context".into()));
+        output.push(JsonEvent::StartObject);
+        for prefix in prefixes {
+            output.push(JsonEvent::ObjectKey(prefix.to_owned().into()));
+            output.push(JsonEvent::Null);
+        }
+        output.push(JsonEvent::EndObject);
     }
 
     fn serialize_start(&self, output: &mut Vec<JsonEvent<'_>>) {
         if self.base_iri.is_some() || !self.prefixes.is_empty() {
             output.push(JsonEvent::StartObject);
             output.push(JsonEvent::ObjectKey("@context".into()));
+            // Define ambiguous namespaces before the configured prefixes are in scope.
+            // These terms start with a colon, so they cannot be used as prefixes.
+            let needs_namespace_term = |prefix: &str, iri: &str| {
+                !prefix.is_empty() && self.conflicting_prefix(iri).is_some()
+            };
+            let mut ambiguous_namespaces = self
+                .prefixes
+                .iter()
+                .filter(|(prefix, iri)| needs_namespace_term(prefix, iri))
+                .peekable();
+            let has_ambiguous_namespaces = ambiguous_namespaces.peek().is_some();
+            if has_ambiguous_namespaces {
+                output.push(JsonEvent::StartArray);
+                output.push(JsonEvent::StartObject);
+                for (prefix, iri) in ambiguous_namespaces {
+                    output.push(JsonEvent::ObjectKey(format!(":{prefix}").into()));
+                    output.push(JsonEvent::String(iri.clone().into()));
+                }
+                output.push(JsonEvent::EndObject);
+            }
             output.push(JsonEvent::StartObject);
             if let Some(base_iri) = &self.base_iri {
                 output.push(JsonEvent::ObjectKey("@base".into()));
                 output.push(JsonEvent::String(base_iri.to_string().into()));
             }
-            for (prefix_name, prefix_iri) in &self.prefixes {
-                output.push(JsonEvent::ObjectKey(if prefix_name.is_empty() {
+            for (prefix, iri) in &self.prefixes {
+                output.push(JsonEvent::ObjectKey(if prefix.is_empty() {
                     "@vocab".into()
                 } else {
-                    prefix_name.clone().into()
+                    prefix.clone().into()
                 }));
-                output.push(JsonEvent::String(prefix_iri.clone().into()));
+                let value = if needs_namespace_term(prefix, iri) {
+                    format!(":{prefix}")
+                } else {
+                    iri.clone()
+                };
+                output.push(JsonEvent::String(value.into()));
             }
             output.push(JsonEvent::EndObject);
+            if has_ambiguous_namespaces {
+                output.push(JsonEvent::EndArray);
+            }
             output.push(JsonEvent::ObjectKey("@graph".into()));
         }
         output.push(JsonEvent::StartArray);
@@ -495,6 +592,7 @@ impl InnerJsonLdWriter {
     fn serialize_term<'a>(
         &self,
         term: &'a Term,
+        disabled_prefixes: [Option<&str>; 3],
         output: &mut Vec<JsonEvent<'a>>,
     ) -> io::Result<()> {
         output.push(JsonEvent::StartObject);
@@ -502,8 +600,12 @@ impl InnerJsonLdWriter {
         #[cfg_attr(not(feature = "rdf-12"), expect(unreachable_patterns))]
         match term {
             Term::NamedNode(iri) => {
-                output.push(JsonEvent::ObjectKey("@id".into()));
-                output.push(JsonEvent::String(self.named_node_id_value(iri)));
+                self.serialize_iri_value(
+                    "@id",
+                    self.named_node_id_value(iri),
+                    disabled_prefixes,
+                    output,
+                );
             }
             Term::BlankNode(bnode) => {
                 output.push(JsonEvent::ObjectKey("@id".into()));
@@ -525,10 +627,12 @@ impl InnerJsonLdWriter {
                         ));
                     }
                 } else if *literal.datatype() != xsd::STRING {
-                    output.push(JsonEvent::ObjectKey("@type".into()));
-                    output.push(JsonEvent::String(
+                    self.serialize_iri_value(
+                        "@type",
                         Self::named_node_type_value(literal.datatype()).into(),
-                    ));
+                        disabled_prefixes,
+                        output,
+                    );
                 }
                 output.push(JsonEvent::ObjectKey("@value".into()));
                 output.push(JsonEvent::String(literal.value().into()));
@@ -542,6 +646,23 @@ impl InnerJsonLdWriter {
         }
         output.push(JsonEvent::EndObject);
         Ok(())
+    }
+
+    fn serialize_iri_value<'a>(
+        &self,
+        key: &'static str,
+        iri: Cow<'a, str>,
+        disabled_prefixes: [Option<&str>; 3],
+        output: &mut Vec<JsonEvent<'a>>,
+    ) {
+        if let Some(prefix) = self
+            .conflicting_prefix(&iri)
+            .filter(|prefix| !disabled_prefixes.contains(&Some(*prefix)))
+        {
+            Self::serialize_prefix_override([prefix], output);
+        }
+        output.push(JsonEvent::ObjectKey(key.into()));
+        output.push(JsonEvent::String(iri));
     }
 
     fn named_node_id_value<'a>(&self, iri: &'a NamedNode) -> Cow<'a, str> {
@@ -569,20 +690,7 @@ impl InnerJsonLdWriter {
         if !self.started {
             self.serialize_start(output);
         }
-        if self.current_predicate.is_some() {
-            output.push(JsonEvent::EndArray)
-        }
-        if self.current_subject.is_some() {
-            output.push(JsonEvent::EndObject)
-        }
-        if self
-            .current_graph_name
-            .as_ref()
-            .is_some_and(|g| !g.is_default_graph())
-        {
-            output.push(JsonEvent::EndArray);
-            output.push(JsonEvent::EndObject)
-        }
+        self.close_graph_node(output);
         output.push(JsonEvent::EndArray);
         if self.base_iri.is_some() || !self.prefixes.is_empty() {
             output.push(JsonEvent::EndObject);

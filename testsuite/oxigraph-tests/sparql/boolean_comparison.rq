@@ -1,0 +1,9 @@
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+ASK {
+    BIND(true < 1 AS ?mixed)
+    FILTER(false < true && !(true < false) && true > false && !(false > true))
+    FILTER(false <= true && true <= true && !(true <= false))
+    FILTER(true >= false && false >= false && !(false >= true))
+    FILTER("0"^^xsd:boolean < "1"^^xsd:boolean && "1"^^xsd:boolean <= true)
+    FILTER(!BOUND(?mixed))
+}

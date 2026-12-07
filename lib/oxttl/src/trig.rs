@@ -775,12 +775,15 @@ impl TriGSerializer {
         }
     }
 
-    #[inline]
+    /// Adds a prefix to the serialization. Use an empty name for the default prefix.
+    ///
+    /// Returns an error if the name is invalid or the namespace is not an absolute IRI.
     pub fn with_prefix(
         mut self,
         prefix_name: &str,
         prefix_iri: &str,
-    ) -> Result<Self, IriParseError> {
+    ) -> Result<Self, TurtlePrefixError> {
+        validate_prefix_name(prefix_name)?;
         self.prefixes.insert(
             prefix_name.into(),
             Iri::parse(prefix_iri.into())?.into_inner(),
@@ -1246,6 +1249,29 @@ impl LowLevelTriGSerializer {
         }
         Ok(())
     }
+}
+
+/// An error encountered when configuring a serializer prefix.
+#[derive(Debug, thiserror::Error)]
+pub enum TurtlePrefixError {
+    /// The prefix label is invalid.
+    #[error("Invalid prefix name {0:?}")]
+    InvalidName(String),
+    /// The prefix namespace is not a valid absolute IRI.
+    #[error("Invalid prefix IRI: {0}")]
+    InvalidIri(#[from] IriParseError),
+}
+
+fn validate_prefix_name(prefix_name: &str) -> Result<(), TurtlePrefixError> {
+    let mut chars = prefix_name.chars();
+    if let Some(first) = chars.next()
+        && (!N3Lexer::is_possible_pn_chars_base(first)
+            || prefix_name.ends_with('.')
+            || !chars.all(|c| c == '.' || N3Lexer::is_possible_pn_chars(c)))
+    {
+        return Err(TurtlePrefixError::InvalidName(prefix_name.into()));
+    }
+    Ok(())
 }
 
 struct TurtleNamedNode<'a> {

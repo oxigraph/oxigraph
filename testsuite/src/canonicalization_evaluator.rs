@@ -8,7 +8,8 @@ use json_event_parser::{JsonEvent, ReaderJsonParser};
 use oxigraph::io::RdfFormat;
 use oxrdf::Term;
 use oxrdfcanon::{
-    CanonicalizationAlgorithm, CanonicalizationHashAlgorithm, CanonicalizationProcessor,
+    CanonicalizationAlgorithm, CanonicalizationError, CanonicalizationHashAlgorithm,
+    RdfCanonicalizer,
 };
 use std::collections::BTreeMap;
 
@@ -19,7 +20,7 @@ pub fn register_canonicalization_tests(evaluator: &mut TestEvaluator) {
     );
     evaluator.register(
         "https://w3c.github.io/rdf-canon/tests/vocab#RDFC10NegativeEvalTest",
-        |_| Ok(()), // TODO: not a proper implementation
+        evaluate_canonicalization_negative_eval_test,
     );
     evaluator.register(
         "https://w3c.github.io/rdf-canon/tests/vocab#RDFC10MapTest",
@@ -30,11 +31,11 @@ pub fn register_canonicalization_tests(evaluator: &mut TestEvaluator) {
 fn evaluate_canonicalization_eval_test(test: &Test) -> Result<()> {
     let action = test.action.as_deref().context("No action found")?;
     let dataset = load_dataset(action, RdfFormat::NQuads, false, false).context("Parse error")?;
-    let processor = CanonicalizationProcessor::new(CanonicalizationAlgorithm::Rdfc10 {
+    let processor = RdfCanonicalizer::new(CanonicalizationAlgorithm::Rdfc1_0 {
         hash_algorithm: hash_algorithm(test)?,
     });
     let mut nquads: Vec<_> = processor
-        .canonicalize_dataset(dataset)
+        .canonicalize_dataset(dataset)?
         .map(|quad| format!("{quad} .\n"))
         .collect();
     nquads.sort();
@@ -49,6 +50,23 @@ fn evaluate_canonicalization_eval_test(test: &Test) -> Result<()> {
         expected == actual,
         "The two files are not equal. Diff:\n{}",
         format_diff(&expected, &actual, "c14n")
+    );
+    Ok(())
+}
+
+fn evaluate_canonicalization_negative_eval_test(test: &Test) -> Result<()> {
+    let action = test.action.as_deref().context("No action found")?;
+    let dataset = load_dataset(action, RdfFormat::NQuads, false, false).context("Parse error")?;
+    let processor = RdfCanonicalizer::new(CanonicalizationAlgorithm::Rdfc1_0 {
+        hash_algorithm: hash_algorithm(test)?,
+    })
+    .with_complexity_limit(1_000);
+    ensure!(
+        matches!(
+            processor.canonicalize_dataset(dataset),
+            Err(CanonicalizationError::TooComplex)
+        ),
+        "Expected canonicalization to exceed the complexity limit"
     );
     Ok(())
 }
@@ -71,15 +89,14 @@ fn evaluate_canonicalization_map_test(test: &Test) -> Result<()> {
     let action = test.action.as_deref().context("No action found")?;
     let dataset = load_dataset(action, RdfFormat::NQuads, false, false).context("Parse error")?;
     let quads: Vec<_> = dataset.into_iter().collect();
-    let actual = CanonicalizationProcessor::canonicalize_dataset_blank_nodes(
-        quads.iter(),
-        CanonicalizationAlgorithm::Rdfc10 {
-            hash_algorithm: hash_algorithm(test)?,
-        },
-    )
-    .into_iter()
-    .map(|(k, v)| (k.as_str().to_owned(), v.as_str().to_owned()))
-    .collect::<BTreeMap<_, _>>();
+    let processor = RdfCanonicalizer::new(CanonicalizationAlgorithm::Rdfc1_0 {
+        hash_algorithm: hash_algorithm(test)?,
+    });
+    let actual = processor
+        .canonicalize_dataset_blank_nodes(quads.iter())?
+        .into_iter()
+        .map(|(k, v)| (k.as_str().to_owned(), v.as_str().to_owned()))
+        .collect::<BTreeMap<_, _>>();
 
     let results = test.result.as_ref().context("No tests result found")?;
     let expected =

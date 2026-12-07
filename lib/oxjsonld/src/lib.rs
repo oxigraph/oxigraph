@@ -12,7 +12,9 @@ mod profile;
 mod to_rdf;
 
 pub use context::{JsonLdLoadDocumentOptions, JsonLdRemoteDocument};
-pub use error::{JsonLdErrorCode, JsonLdParseError, JsonLdSyntaxError, TextPosition};
+pub use error::{
+    JsonLdErrorCode, JsonLdParseError, JsonLdPrefixError, JsonLdSyntaxError, TextPosition,
+};
 #[cfg(feature = "async-tokio")]
 pub use from_rdf::TokioAsyncWriterJsonLdSerializer;
 pub use from_rdf::{JsonLdSerializer, WriterJsonLdSerializer};

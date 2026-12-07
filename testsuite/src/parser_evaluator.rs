@@ -5,13 +5,13 @@ use crate::report::{format_diff, rdf_diff};
 use crate::vocab::jld;
 use anyhow::{Context, Result, bail, ensure};
 use json_event_parser::{JsonEvent, SliceJsonParser};
-use oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
+use oxigraph::io::{RdfFormat, RdfParser};
 use oxigraph::model::{BlankNode, Dataset, Quad, Term};
 use oxjsonld::{
     JsonLdParser, JsonLdProcessingMode, JsonLdProfile, JsonLdProfileSet, JsonLdRemoteDocument,
-    JsonLdSyntaxError,
+    JsonLdSerializer, JsonLdSyntaxError,
 };
-use oxrdfcanon::CanonicalizationProcessor;
+use oxrdfcanon::RdfCanonicalizer;
 use oxstr::OxString;
 use oxttl::n3::{N3Quad, N3Term};
 use std::collections::HashMap;
@@ -181,15 +181,15 @@ fn evaluate_eval_test(
     let action = test.action.as_deref().context("No action found")?;
     let actual_dataset = load_dataset(action, format, ignore_errors, lenient)
         .with_context(|| format!("Parse error on file {action}"))?;
-    let processor = CanonicalizationProcessor::default();
+    let processor = RdfCanonicalizer::default();
     let actual_dataset = processor
-        .canonicalize_dataset(actual_dataset)
+        .canonicalize_dataset(actual_dataset)?
         .collect::<Dataset>();
     let results = test.result.as_ref().context("No tests result found")?;
     let expected_dataset = load_dataset(results, guess_rdf_format(results)?, false, lenient)
         .with_context(|| format!("Parse error on file {results}"))?;
     let expected_dataset = processor
-        .canonicalize_dataset(expected_dataset)
+        .canonicalize_dataset(expected_dataset)?
         .collect::<Dataset>();
     ensure!(
         expected_dataset == actual_dataset,
@@ -225,15 +225,15 @@ fn evaluate_jsonld_to_rdf_test(test: &Test) -> Result<()> {
         let action = test.action.as_deref().context("No action found")?;
         let actual_dataset = parse_json_ld(action, profile, processing_mode, base_url)?
             .with_context(|| format!("Parse error on file {action}"))?;
-        let processor = CanonicalizationProcessor::default();
+        let processor = RdfCanonicalizer::default();
         let actual_dataset = processor
-            .canonicalize_dataset(actual_dataset)
+            .canonicalize_dataset(actual_dataset)?
             .collect::<Dataset>();
         let results = test.result.as_ref().context("No tests result found")?;
         let expected_dataset = load_dataset(results, guess_rdf_format(results)?, false, false)
             .with_context(|| format!("Parse error on file {results}"))?;
         let expected_dataset = processor
-            .canonicalize_dataset(expected_dataset)
+            .canonicalize_dataset(expected_dataset)?
             .collect::<Dataset>();
         ensure!(
             expected_dataset == actual_dataset,
@@ -270,12 +270,19 @@ fn evaluate_jsonld_to_rdf_test(test: &Test) -> Result<()> {
 
 fn evaluate_jsonld_from_rdf_test(test: &Test) -> Result<()> {
     let action = test.action.as_deref().context("No action found")?;
-    let parser = RdfParser::from_format(guess_rdf_format(action)?).for_reader(read_file(action)?);
-    let mut serializer = RdfSerializer::from_format(RdfFormat::JsonLd {
-        profile: JsonLdProfileSet::empty(),
-    })
-    .for_writer(Vec::new());
-    for quad in parser {
+    let mut parser =
+        RdfParser::from_format(guess_rdf_format(action)?).for_reader(read_file(action)?);
+    // Read through the prelude so RDF fixtures can configure the JSON-LD writer.
+    let first = parser.next();
+    let mut serializer = JsonLdSerializer::new();
+    if let Some(base_iri) = parser.base_iri() {
+        serializer = serializer.with_base_iri(base_iri)?;
+    }
+    for (prefix, iri) in parser.prefixes() {
+        serializer = serializer.with_prefix(prefix, iri)?;
+    }
+    let mut serializer = serializer.for_writer(Vec::new());
+    for quad in first.into_iter().chain(parser) {
         let quad = quad?;
         serializer.serialize_quad(&quad)?;
     }
@@ -297,16 +304,16 @@ fn evaluate_n3_eval_test(test: &Test, ignore_errors: bool) -> Result<()> {
     let actual_dataset = n3_to_dataset(
         load_n3(action, ignore_errors).with_context(|| format!("Parse error on file {action}"))?,
     );
-    let processor = CanonicalizationProcessor::default();
+    let processor = RdfCanonicalizer::default();
     let actual_dataset = processor
-        .canonicalize_dataset(actual_dataset)
+        .canonicalize_dataset(actual_dataset)?
         .collect::<Dataset>();
     let results = test.result.as_ref().context("No tests result found")?;
     let expected_dataset = n3_to_dataset(
         load_n3(results, false).with_context(|| format!("Parse error on file {results}"))?,
     );
     let expected_dataset = processor
-        .canonicalize_dataset(expected_dataset)
+        .canonicalize_dataset(expected_dataset)?
         .collect::<Dataset>();
     ensure!(
         expected_dataset == actual_dataset,
