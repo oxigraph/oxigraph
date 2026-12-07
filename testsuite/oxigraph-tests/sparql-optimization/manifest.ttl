@@ -178,7 +178,7 @@
     mf:result <bgp_join_reordering_output.rq> .
 
 :cartesian_product_order rdf:type ox:QueryOptimizationTest ;
-    mf:name "Building a Cartesian product from the right preserves the order of its operands" ;
+    mf:name "A Cartesian product places the smaller estimated input on the left" ;
     mf:action <cartesian_product_order_input.rq> ;
     mf:result <cartesian_product_order_output.rq> .
 

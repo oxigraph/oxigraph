@@ -1,7 +1,6 @@
 # [Unreleased]
 
 ### Added
-- `sparopt`: inner hash joins can use `JoinAlgorithm::HashBuildRightProbeLeft` to build the hash table from the input estimated to have fewer rows.
 - `sparopt`: the `Statistics` trait and `Optimizer::optimize_query_expression_with`. The join reordering then estimates the size of each quad pattern from the number of matching quads, and of distinct subjects and objects of its predicate, in the queried graph. Without statistics, the estimates don't change.
 - `oxigraph`: `Store::count_quads_for_pattern`, `Snapshot::count_quads_for_pattern` and `Transaction::count_quads_for_pattern`, returning how many quads match a pattern without building the `Quad`s.
 - Python: the `Store.count_quads_for_pattern` method, counting the quads matching a pattern without building the `Quad` objects.
@@ -11,6 +10,7 @@
 - RocksDB: `Store::update_statistics()` refreshes persisted statistics for SPARQL join ordering. `Store::optimize()` and `oxigraph optimize` also refresh them.
 
 ### Changed
+- `sparopt`: inner hash joins now build the hash table from the input estimated to have fewer rows.
 - SPARQL: when dataset statistics are available, the optimizer compares the estimated work of a hash join with repeated index lookups when planning joins and `OPTIONAL` patterns.
 - Rust: Serializer builders now validate prefix mappings in `with_prefix`. The format-specific methods return `TurtlePrefixError` for Turtle and TriG, `RdfXmlPrefixError` for RDF/XML, and `JsonLdPrefixError` for JSON-LD. `RdfSerializer::with_prefix` now applies JSON-LD prefix mappings and maps format-specific errors to `RdfPrefixError`.
 - Rust: RDF canonicalization moved to `oxrdfcanon`. Use `RdfCanonicalizer` to canonicalize quads or triples and to compute blank node mappings.

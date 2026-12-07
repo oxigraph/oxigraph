@@ -1436,7 +1436,7 @@ mod tests {
     }
 
     #[test]
-    fn hash_join_builds_the_smaller_right_input() {
+    fn hash_join_builds_the_smaller_input() {
         let dataset = Dataset::from_iter(["urn:p", "urn:q"].map(|predicate| {
             Quad::new(
                 NamedNode::new_unchecked("urn:a"),
@@ -1467,9 +1467,9 @@ mod tests {
         );
         // The first answer consumes the entire build input and only one probe row.
         let join = &explanation.inner.children[0];
-        assert_eq!(join.label, "Join(HashBuildRightProbeLeft, keys = ?y)");
-        assert_eq!(join.children[0].exec_count.get(), 1);
-        assert_eq!(join.children[1].exec_count.get(), 3);
+        assert_eq!(join.label, "Join(HashBuildLeftProbeRight, keys = ?y)");
+        assert_eq!(join.children[0].exec_count.get(), 3);
+        assert_eq!(join.children[1].exec_count.get(), 1);
         assert_eq!(solutions.collect::<Result<Vec<_>, _>>().unwrap().len(), 3);
     }
 
