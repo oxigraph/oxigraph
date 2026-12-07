@@ -188,15 +188,14 @@ impl NQuadsSinkDriver for OxrdfQuadSink {
 
 /// Wraps a user-provided [`QuadSink`].
 ///
-/// The recognizer output is only used to notify the driver loop of sink errors.
+/// The only recognizer output is the sink error, so the first output stops the parsing.
 pub struct ExternalQuadSink<S: QuadSink> {
     pub sink: S,
-    pub error: Option<S::Error>,
 }
 
 impl<S: QuadSink> NQuadsSinkDriver for ExternalQuadSink<S> {
     type Sink = S;
-    type Output = ();
+    type Output = S::Error;
 
     #[inline]
     fn sink(&mut self) -> &mut S {
@@ -204,12 +203,11 @@ impl<S: QuadSink> NQuadsSinkDriver for ExternalQuadSink<S> {
     }
 
     #[inline]
-    fn after_quad(&mut self, _results: &mut Vec<()>) {}
+    fn after_quad(&mut self, _results: &mut Vec<S::Error>) {}
 
     #[inline]
-    fn fail(&mut self, error: S::Error, results: &mut Vec<()>) {
-        self.error = Some(error);
-        results.push(());
+    fn fail(&mut self, error: S::Error, results: &mut Vec<S::Error>) {
+        results.push(error);
     }
 }
 
@@ -730,19 +728,11 @@ pub fn parse_slice_with<S: QuadSink>(
     lenient: bool,
     sink: S,
 ) -> Result<(), QuadSinkError<S::Error>> {
-    let mut iter = NQuadsRecognizer::new_parser(
-        with_graph_name,
-        lenient,
-        ExternalQuadSink { sink, error: None },
+    first_error(
+        NQuadsRecognizer::new_parser(with_graph_name, lenient, ExternalQuadSink { sink })
+            .for_slice(slice)
+            .next(),
     )
-    .for_slice(slice);
-    while let Some(result) = iter.next() {
-        result?;
-        if let Some(error) = iter.parser.context.driver.error.take() {
-            return Err(QuadSinkError::Sink(error));
-        }
-    }
-    Ok(())
 }
 
 /// Parses a reader into a [`QuadSink`], stopping at the first I/O, syntax or sink error.
@@ -753,17 +743,20 @@ pub fn parse_reader_with<S: QuadSink>(
     lenient: bool,
     sink: S,
 ) -> Result<(), QuadSinkError<S::Error>> {
-    let mut iter = NQuadsRecognizer::new_parser(
-        with_graph_name,
-        lenient,
-        ExternalQuadSink { sink, error: None },
+    first_error(
+        NQuadsRecognizer::new_parser(with_graph_name, lenient, ExternalQuadSink { sink })
+            .for_reader(reader, max_buffer_size)
+            .next(),
     )
-    .for_reader(reader, max_buffer_size);
-    while let Some(result) = iter.next() {
-        result?;
-        if let Some(error) = iter.parser.context.driver.error.take() {
-            return Err(QuadSinkError::Sink(error));
-        }
+}
+
+/// The parser only outputs sink errors, so the first output, if any, is the parsing result.
+fn first_error<E, P: Into<QuadSinkError<E>>>(
+    first: Option<Result<E, P>>,
+) -> Result<(), QuadSinkError<E>> {
+    match first {
+        None => Ok(()),
+        Some(Ok(e)) => Err(QuadSinkError::Sink(e)),
+        Some(Err(e)) => Err(e.into()),
     }
-    Ok(())
 }

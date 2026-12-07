@@ -270,6 +270,21 @@ fn sink_error_stops_parsing() {
 }
 
 #[test]
+fn sink_error_at_end_of_input() {
+    for data in [
+        "<http://example.com/s> <http://example.com/p> <http://example.com/o>",
+        "<http://example.com/s> <http://example.com/p> \"o\"",
+    ] {
+        let mut recorder = Recorder {
+            fail_on_quad: Some(0),
+            ..Recorder::default()
+        };
+        let result = NTriplesParser::new().parse_slice_with(data, &mut recorder);
+        assert!(matches!(result, Err(QuadSinkError::Sink(StopError))));
+    }
+}
+
+#[test]
 fn io_error_is_returned() {
     struct FailingReader;
     impl Read for FailingReader {
