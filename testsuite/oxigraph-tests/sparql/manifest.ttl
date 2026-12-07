@@ -29,6 +29,9 @@
     :nested_path
     :nested_expression
     :order_terms
+    :order_mixed_literals
+    :order_numeric_values
+    :order_durations
     :cast_string_whitespace
     :nested_anonymous
     :unbound_variable_in_subquery
@@ -207,6 +210,21 @@
     mf:name "literals have an order for ORDER BY" ;
     mf:action [ qt:query <order_terms.rq> ] ;
     mf:result <order_terms.ttl> .
+
+:order_mixed_literals rdf:type mf:QueryEvaluationTest ;
+    mf:name "ORDER BY compares mixed literals transitively" ;
+    mf:action [ qt:query <order_mixed_literals.rq> ] ;
+    mf:result <order_mixed_literals.ttl> .
+
+:order_numeric_values rdf:type mf:QueryEvaluationTest ;
+    mf:name "ORDER BY compares numeric values exactly across datatypes" ;
+    mf:action [ qt:query <order_numeric_values.rq> ] ;
+    mf:result <order_numeric_values.ttl> .
+
+:order_durations rdf:type mf:QueryEvaluationTest ;
+    mf:name "ORDER BY compares durations by calendar arithmetic" ;
+    mf:action [ qt:query <order_durations.rq> ] ;
+    mf:result <order_durations.ttl> .
 
 :nested_anonymous rdf:type mf:QueryEvaluationTest ;
     mf:name "Nested anonymous" ;

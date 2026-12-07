@@ -1,0 +1,17 @@
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?label WHERE {
+    VALUES (?label ?key) {
+        ("cycle-3" "P146097D"^^xsd:dayTimeDuration)
+        ("maximum" "P768614336404564650Y7M1969226660422097DT14H8M51.687303715884105727S"^^xsd:duration)
+        ("year" "P1Y"^^xsd:yearMonthDuration)
+        ("negative-days" "-P146128D"^^xsd:dayTimeDuration)
+        ("cycle-2" "P400Y"^^xsd:yearMonthDuration)
+        ("zero" "PT0S"^^xsd:duration)
+        ("361-days" "P361D"^^xsd:dayTimeDuration)
+        ("minimum" "-P768614336404564650Y8M1969226660422097DT14H8M51.687303715884105728S"^^xsd:duration)
+        ("cycle-1" "P146097D"^^xsd:dayTimeDuration)
+        ("negative-fraction" "-P400Y1MT0.5S"^^xsd:duration)
+    }
+}
+ORDER BY ?key ?label

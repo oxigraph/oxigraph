@@ -25,6 +25,11 @@ oxrdf.workspace = true
 oxstr.workspace = true
 thiserror.workspace = true
 
+[build-dependencies]
+# TODO: drop when targetting at least logos 0.16.2
+logos-codegen = "0.16"
+logos-derive = "0.16"
+
 [lints]
 workspace = true
 
