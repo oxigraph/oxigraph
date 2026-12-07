@@ -80,6 +80,7 @@ pub struct JsonLdContextProcessor {
 }
 
 /// Used to pass various options to the LoadDocumentCallback.
+#[non_exhaustive]
 pub struct JsonLdLoadDocumentOptions {
     /// One or more IRIs to use in the request as a profile parameter.
     pub request_profile: JsonLdProfileSet,
@@ -88,9 +89,20 @@ pub struct JsonLdLoadDocumentOptions {
 /// Returned information about a remote JSON-LD document or context.
 pub struct JsonLdRemoteDocument {
     /// The retrieved document
-    pub document: Vec<u8>,
+    document: Vec<u8>,
     /// The final URL of the loaded document. This is important to handle HTTP redirects properly
-    pub document_url: OxString,
+    document_url: OxString,
+}
+
+impl JsonLdRemoteDocument {
+    /// Builds a new document based on its content and its final URL.
+    #[inline]
+    pub fn new(document: impl Into<Vec<u8>>, document_url: impl Into<OxString>) -> Self {
+        Self {
+            document: document.into(),
+            document_url: document_url.into(),
+        }
+    }
 }
 
 impl JsonLdContextProcessor {

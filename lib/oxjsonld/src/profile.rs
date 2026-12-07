@@ -237,6 +237,7 @@ impl BitOrAssign<JsonLdProfile> for JsonLdProfileSet {
 
 /// JSON-LD [processing mode](https://www.w3.org/TR/json-ld11/#dfn-processing-mode)
 #[derive(Eq, PartialEq, Debug, Clone, Copy, Hash, Default)]
+#[non_exhaustive]
 pub enum JsonLdProcessingMode {
     JsonLd1_0,
     #[default]
