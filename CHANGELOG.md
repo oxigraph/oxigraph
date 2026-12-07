@@ -1,7 +1,6 @@
 # [Unreleased]
 
 ### Added
-- `sparopt`: inner hash joins can use `JoinAlgorithm::HashBuildRightProbeLeft` to build the hash table from the input estimated to have fewer rows.
 - `sparopt`: `GraphPattern::join_order_variables`, exposing the join / variable-elimination order chosen by `Optimizer::optimize_graph_pattern` for consumption by external execution engines (e.g. worst-case-optimal join executors).
 - `sparopt`: the `Statistics` trait and `Optimizer::optimize_query_expression_with`. The join reordering then estimates the size of each quad pattern from the number of matching quads, and of distinct subjects and objects of its predicate, in the queried graph. Without statistics, the estimates don't change.
 - `oxigraph`: `Store::count_quads_for_pattern`, `Snapshot::count_quads_for_pattern` and `Transaction::count_quads_for_pattern`, returning how many quads match a pattern without building the `Quad`s.
@@ -12,6 +11,7 @@
 - RocksDB: `Store::update_statistics()` refreshes persisted statistics for SPARQL join ordering. `Store::optimize()` and `oxigraph optimize` also refresh them.
 
 ### Changed
+- `sparopt`: inner hash joins now build the hash table from the input estimated to have fewer rows.
 - Rust: RDF canonicalization moved to `oxrdfcanon`. Use `CanonicalizationProcessor` to canonicalize quads or triples and to compute blank node mappings.
 - `oxrdf`: Removed the model's `*Ref` types. Pass Rust references such as `&Quad` to dataset and graph lookups. `sparopt::Statistics` and `sparesults::QuerySolution` lookups also use ordinary references.
 

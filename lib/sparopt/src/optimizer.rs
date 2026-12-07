@@ -970,12 +970,15 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                             continue;
                         }
                         let next = self.plan_join_operand(next, original, input_types);
-                        let algorithm = hash_join_algorithm(
+                        let next_size =
+                            estimate_query_expression_size(&next, input_types, self.statistics);
+                        output = hash_join(
+                            output,
                             output_size,
-                            estimate_query_expression_size(&next, input_types, self.statistics),
+                            next,
+                            next_size,
                             join_key_variables(&output_types, next_types, input_types),
                         );
-                        output = QueryExpression::join(output, next, algorithm);
                         output_types.intersect_with(next_types.clone());
                     }
                     output_cartesian_product_joins.push(output);
@@ -988,12 +991,11 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                             &infer_query_expression_types(&right, input_types.clone()),
                             input_types,
                         );
-                        let algorithm = hash_join_algorithm(
-                            estimate_query_expression_size(&left, input_types, self.statistics),
-                            estimate_query_expression_size(&right, input_types, self.statistics),
-                            keys,
-                        );
-                        QueryExpression::join(left, right, algorithm)
+                        let left_size =
+                            estimate_query_expression_size(&left, input_types, self.statistics);
+                        let right_size =
+                            estimate_query_expression_size(&right, input_types, self.statistics);
+                        hash_join(left, left_size, right, right_size, keys)
                     })
                     .unwrap()
             }
@@ -1491,14 +1493,11 @@ fn estimate_query_expression_size(
         QueryExpression::Join {
             left,
             right,
-            algorithm,
+            algorithm: JoinAlgorithm::HashBuildLeftProbeRight { keys },
         } => estimate_join_cost(
             estimate_query_expression_size(left, input_types, statistics),
             estimate_query_expression_size(right, input_types, statistics),
-            match algorithm {
-                JoinAlgorithm::HashBuildLeftProbeRight { keys }
-                | JoinAlgorithm::HashBuildRightProbeLeft { keys } => keys.len(),
-            },
+            keys.len(),
         ),
         QueryExpression::LeftJoin {
             left,
@@ -1562,12 +1561,23 @@ fn estimate_query_expression_size(
     }
 }
 
-fn hash_join_algorithm(left_size: u64, right_size: u64, keys: Vec<Variable>) -> JoinAlgorithm {
-    if left_size <= right_size {
-        JoinAlgorithm::HashBuildLeftProbeRight { keys }
+fn hash_join(
+    left: QueryExpression,
+    left_size: u64,
+    right: QueryExpression,
+    right_size: u64,
+    keys: Vec<Variable>,
+) -> QueryExpression {
+    let (build, probe) = if left_size <= right_size {
+        (left, right)
     } else {
-        JoinAlgorithm::HashBuildRightProbeLeft { keys }
-    }
+        (right, left)
+    };
+    QueryExpression::join(
+        build,
+        probe,
+        JoinAlgorithm::HashBuildLeftProbeRight { keys },
+    )
 }
 
 fn estimate_join_cost(left_size: u64, right_size: u64, key_count: usize) -> u64 {

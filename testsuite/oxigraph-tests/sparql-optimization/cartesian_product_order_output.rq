@@ -1,5 +1,7 @@
 SELECT ?x ?y ?z WHERE {
-    VALUES ?x { 1 2 }
-    VALUES ?y { 3 4 5 }
     VALUES ?z { 6 7 8 9 }
+    {
+        VALUES ?x { 1 2 }
+        VALUES ?y { 3 4 5 }
+    }
 }
