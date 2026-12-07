@@ -538,14 +538,15 @@ impl LowLevelNQuadsParser {
 /// ```
 #[derive(Default, Clone)]
 #[must_use]
-#[expect(clippy::empty_structs_with_brackets)]
-pub struct NQuadsSerializer {}
+pub struct NQuadsSerializer {
+    _private: (),
+}
 
 impl NQuadsSerializer {
     /// Builds a new [`NQuadsSerializer`].
     #[inline]
     pub fn new() -> Self {
-        Self {}
+        Self { _private: () }
     }
 
     /// Writes a N-Quads file to a [`Write`] implementation.
@@ -633,7 +634,7 @@ impl NQuadsSerializer {
     /// ```
     #[expect(clippy::unused_self)]
     pub fn low_level(self) -> LowLevelNQuadsSerializer {
-        LowLevelNQuadsSerializer {}
+        LowLevelNQuadsSerializer { _private: () }
     }
 }
 
@@ -765,8 +766,9 @@ impl<W: AsyncWrite + Unpin> TokioAsyncWriterNQuadsSerializer<W> {
 /// );
 /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
 /// ```
-#[expect(clippy::empty_structs_with_brackets)]
-pub struct LowLevelNQuadsSerializer {}
+pub struct LowLevelNQuadsSerializer {
+    _private: (),
+}
 
 impl LowLevelNQuadsSerializer {
     /// Writes an extra quad.
