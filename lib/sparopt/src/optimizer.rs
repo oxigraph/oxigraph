@@ -880,6 +880,7 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                     .iter()
                     .map(|p| estimate(p, input_types, self.statistics))
                     .collect::<Vec<_>>();
+                let has_statistics = estimates.iter().any(|e| e.has_statistics);
 
                 // We do greedy join reordering
                 let mut output_cartesian_product_joins = Vec::new();
@@ -923,19 +924,40 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                                 let hash = estimates[i];
                                 if let Some(bound) = self.for_loop_plan(
                                     &to_reorder[i],
-                                    not_reordered[i].as_ref(),
+                                    not_reordered[i].as_ref().filter(|_| has_statistics),
                                     input_types,
                                     &output_types,
                                 ) {
                                     let bound_estimate =
                                         estimate(&bound, &output_types, self.statistics);
+                                    if !has_statistics {
+                                        return (
+                                            i,
+                                            left_rows.saturating_mul(bound_estimate.rows),
+                                            Some(bound),
+                                        );
+                                    }
                                     if let Some(cost) =
                                         hash.cheaper_for_loop(left_rows, &output, bound_estimate)
                                     {
                                         return (i, cost, Some(bound));
                                     }
                                 }
-                                (i, hash.hash_cost(left_rows), None)
+                                let cost = if has_statistics {
+                                    hash.hash_cost(left_rows)
+                                } else {
+                                    hash_join_rows(
+                                        left_rows,
+                                        hash.rows,
+                                        join_key_variables(
+                                            &output_types,
+                                            &to_reorder_types[i],
+                                            input_types,
+                                        )
+                                        .len(),
+                                    )
+                                };
+                                (i, cost, None)
                             })
                             .min_by_key(|(_, cost, _)| *cost)
                             .unwrap();
@@ -1019,26 +1041,43 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                     let initial_right_types =
                         infer_query_expression_types(&right, input_types.clone());
                     if has_common_variables(&left_types, &initial_right_types, input_types) {
-                        let left_rows = estimate(&left, input_types, self.statistics).rows;
-                        // Compare the access paths with and without the outer bindings. Use
-                        // preliminary plans here so nested OPTIONALs only finalize one alternative.
-                        let hash_right;
-                        let loop_right;
-                        let (hash, bound) = if replan_for_loop_join_right {
-                            hash_right = self.reorder_joins((*right).clone(), input_types, false);
-                            loop_right = self.reorder_joins((*right).clone(), &left_types, false);
-                            (&hash_right, &loop_right)
-                        } else {
-                            (right.as_ref(), right.as_ref())
-                        };
-                        if estimate(hash, input_types, self.statistics)
-                            .cheaper_for_loop(
-                                left_rows,
-                                &left,
-                                estimate(bound, &left_types, self.statistics),
-                            )
-                            .is_some()
+                        let left_estimate = estimate(&left, input_types, self.statistics);
+                        let right_estimate = estimate(&right, input_types, self.statistics);
+                        let use_for_loop = if left_estimate.has_statistics
+                            || right_estimate.has_statistics
                         {
+                            // Only the selected alternative recursively finalizes nested joins.
+                            let (hash, bound) = if replan_for_loop_join_right {
+                                let hash = self.reorder_joins((*right).clone(), input_types, false);
+                                let bound =
+                                    self.reorder_joins((*right).clone(), &left_types, false);
+                                (
+                                    estimate(&hash, input_types, self.statistics),
+                                    estimate(&bound, &left_types, self.statistics),
+                                )
+                            } else {
+                                (
+                                    right_estimate,
+                                    estimate(&right, &left_types, self.statistics),
+                                )
+                            };
+                            hash.cheaper_for_loop(left_estimate.rows, &left, bound)
+                                .is_some()
+                        } else {
+                            // Pattern-shape estimates alone do not distinguish a rare predicate
+                            // from a common one. Keep the existing preference for indexed lookups.
+                            let bound = estimate(&right, &left_types, self.statistics);
+                            let keys =
+                                join_key_variables(&left_types, &initial_right_types, input_types);
+                            left_estimate.rows.saturating_mul(bound.rows)
+                                <= hash_join_rows(
+                                    left_estimate.rows,
+                                    right_estimate.rows,
+                                    keys.len(),
+                                )
+                                .saturating_mul(100)
+                        };
+                        if use_for_loop {
                             let right_for_lateral = self.reorder_joins(
                                 (*right).clone(),
                                 &left_types,
@@ -1457,11 +1496,16 @@ fn join_key_variables(
 struct Estimate {
     rows: u64,
     cost: u64,
+    has_statistics: bool,
 }
 
 impl Estimate {
     fn scan(rows: u64) -> Self {
-        Self { rows, cost: rows }
+        Self {
+            rows,
+            cost: rows,
+            has_statistics: false,
+        }
     }
 
     // Read the right input once, build a hash table and probe it.
@@ -1487,13 +1531,26 @@ impl Estimate {
 
     fn hash_join(self, right: Self, keys: &[Variable]) -> Self {
         Self {
-            rows: self
-                .rows
-                .saturating_mul(right.rows)
-                .div_ceil(1_000_u64.saturating_pow(keys.len().try_into().unwrap())),
+            rows: if self.has_statistics || right.has_statistics {
+                self.rows
+                    .saturating_mul(right.rows)
+                    .div_ceil(hash_join_divisor(keys.len()))
+            } else {
+                hash_join_rows(self.rows, right.rows, keys.len())
+            },
+            has_statistics: self.has_statistics || right.has_statistics,
             cost: self.cost.saturating_add(right.hash_cost(self.rows)),
         }
     }
+}
+
+// Legacy cardinality heuristic for ranking candidates when dataset statistics are absent.
+fn hash_join_rows(left: u64, right: u64, key_count: usize) -> u64 {
+    left.saturating_mul(right) / hash_join_divisor(key_count)
+}
+
+fn hash_join_divisor(key_count: usize) -> u64 {
+    1_000_u64.saturating_pow(key_count.try_into().unwrap())
 }
 
 fn estimate(
@@ -1501,6 +1558,24 @@ fn estimate(
     input_types: &VariableTypes,
     statistics: &(impl Statistics + ?Sized),
 ) -> Estimate {
+    estimate_plan::<false>(expression, input_types, statistics)
+}
+
+// The shape-based estimator for an OPTIONAL historically counts its right side
+// with its output variables bound. In this mode each child is visited once.
+fn heuristic_optional_matches(right: &QueryExpression, input_types: &VariableTypes) -> u64 {
+    let bound = infer_query_expression_types(right, input_types.clone());
+    estimate_plan::<true>(right, &bound, &NoStatistics).rows
+}
+
+fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
+    expression: &QueryExpression,
+    input_types: &VariableTypes,
+    statistics: &(impl Statistics + ?Sized),
+) -> Estimate {
+    let child = |p: &QueryExpression, types: &VariableTypes| {
+        estimate_plan::<HEURISTIC_ROWS_ONLY>(p, types, statistics)
+    };
     match expression {
         QueryExpression::Values { bindings, .. } => {
             Estimate::scan(bindings.len().try_into().unwrap())
@@ -1519,7 +1594,10 @@ fn estimate(
                 input_types,
                 statistics,
             ) {
-                return Estimate::scan(size);
+                return Estimate {
+                    has_statistics: true,
+                    ..Estimate::scan(size)
+                };
             }
             let mut size = estimate_triple_pattern_size(
                 is_term_pattern_bound(subject, input_types),
@@ -1549,7 +1627,7 @@ fn estimate(
             is_term_pattern_bound(object, input_types),
         )),
         QueryExpression::Graph { graph_name, inner } => {
-            let inner = estimate(inner, input_types, statistics);
+            let inner = child(inner, input_types);
             let graphs = if is_named_node_pattern_bound(graph_name, input_types) {
                 1
             } else {
@@ -1558,59 +1636,99 @@ fn estimate(
             Estimate {
                 rows: inner.rows.saturating_mul(graphs),
                 cost: inner.cost.saturating_mul(graphs),
+                ..inner
             }
         }
         QueryExpression::Join {
             left,
             right,
             algorithm: JoinAlgorithm::HashBuildLeftProbeRight { keys },
-        } => estimate(left, input_types, statistics)
-            .hash_join(estimate(right, input_types, statistics), keys),
+        } => child(left, input_types).hash_join(child(right, input_types), keys),
         QueryExpression::LeftJoin {
             left,
             right,
             algorithm: LeftJoinAlgorithm::HashBuildRightProbeLeft { keys },
             ..
         } => {
-            let left = estimate(left, input_types, statistics);
-            let join = left.hash_join(estimate(right, input_types, statistics), keys);
+            let left_estimate = child(left, input_types);
+            if HEURISTIC_ROWS_ONLY {
+                let rows = heuristic_optional_matches(right, input_types);
+                return Estimate::scan(left_estimate.rows.max(hash_join_rows(
+                    left_estimate.rows,
+                    rows,
+                    keys.len(),
+                )));
+            }
+            let right_estimate = child(right, input_types);
+            let join = left_estimate.hash_join(right_estimate, keys);
+            let rows = if !join.has_statistics {
+                hash_join_rows(
+                    left_estimate.rows,
+                    heuristic_optional_matches(right, input_types),
+                    keys.len(),
+                )
+            } else if right_estimate.has_statistics
+                && matches!(right.as_ref(), QueryExpression::QuadPattern { .. })
+            {
+                let left_types = infer_query_expression_types(left, input_types.clone());
+                let bound = child(right, &left_types);
+                if bound.has_statistics {
+                    left_estimate.rows.saturating_mul(bound.rows)
+                } else {
+                    join.rows
+                }
+            } else {
+                join.rows
+            };
             Estimate {
-                rows: join.rows.max(left.rows),
+                rows: rows.max(left_estimate.rows),
                 ..join
             }
         }
         #[cfg(feature = "sep-0006")]
         QueryExpression::Lateral { left, right } => {
             let left_types = infer_query_expression_types(left, input_types.clone());
-            let left = estimate(left, input_types, statistics);
+            let left = child(left, input_types);
             let bound = match right.as_ref() {
-                QueryExpression::LeftJoin { left, right, .. } if left.is_empty_singleton() => {
-                    let inner = estimate(right, &left_types, statistics);
+                QueryExpression::LeftJoin {
+                    left: optional_left,
+                    right,
+                    ..
+                } if !HEURISTIC_ROWS_ONLY && optional_left.is_empty_singleton() => {
+                    let inner = child(right, &left_types);
+                    let rows = if left.has_statistics || inner.has_statistics {
+                        inner.rows
+                    } else {
+                        heuristic_optional_matches(right, &left_types)
+                    };
                     Estimate {
-                        rows: inner.rows.max(1),
+                        rows: rows.max(1),
                         ..inner
                     }
                 }
-                _ => estimate(right, &left_types, statistics),
+                _ => child(right, &left_types),
             };
             Estimate {
                 rows: left.rows.saturating_mul(bound.rows),
                 cost: left.cost.saturating_add(bound.for_loop_cost(left.rows)),
+                has_statistics: left.has_statistics || bound.has_statistics,
             }
         }
         QueryExpression::Union { inner } => inner
             .iter()
-            .map(|child| estimate(child, input_types, statistics))
+            .map(|operand| child(operand, input_types))
             .fold(Estimate::scan(0), |a, b| Estimate {
                 rows: a.rows.saturating_add(b.rows),
                 cost: a.cost.saturating_add(b.cost),
+                has_statistics: a.has_statistics || b.has_statistics,
             }),
         QueryExpression::Minus { left, right, .. } => {
-            let left = estimate(left, input_types, statistics);
-            let right = estimate(right, input_types, statistics);
+            let left = child(left, input_types);
+            let right = child(right, input_types);
             Estimate {
                 rows: left.rows,
                 cost: left.cost.saturating_add(right.hash_cost(left.rows)),
+                has_statistics: left.has_statistics || right.has_statistics,
             }
         }
         QueryExpression::Filter { inner, .. }
@@ -1619,14 +1737,16 @@ fn estimate(
         | QueryExpression::Project { inner, .. }
         | QueryExpression::Distinct { inner, .. }
         | QueryExpression::Reduced { inner, .. }
-        | QueryExpression::Group { inner, .. } => estimate(inner, input_types, statistics),
-        QueryExpression::Service { inner, .. } => estimate(inner, input_types, &NoStatistics),
+        | QueryExpression::Group { inner, .. } => child(inner, input_types),
+        QueryExpression::Service { inner, .. } => {
+            estimate_plan::<HEURISTIC_ROWS_ONLY>(inner, input_types, &NoStatistics)
+        }
         QueryExpression::Slice {
             inner,
             offset,
             limit,
         } => {
-            let inner = estimate(inner, input_types, statistics);
+            let inner = child(inner, input_types);
             let rows = inner.rows.saturating_sub(*offset);
             Estimate {
                 rows: limit.map_or(rows, |limit| rows.min(limit)),

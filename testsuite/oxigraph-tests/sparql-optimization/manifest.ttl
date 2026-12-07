@@ -46,8 +46,11 @@
     :lateral_filter_group_reordering
     :inner_join_cost_hash
     :inner_join_cost_loop
+    :inner_join_cost_no_statistics
     :optional_join_cost_hash
     :optional_join_cost_loop
+    :optional_join_cost_no_statistics
+    :optional_cost_without_statistics
     :statistics_join_order
     :statistics_bound_subject
     :statistics_type_instances
@@ -175,7 +178,7 @@
 
 :optional_lateral_reordering rdf:type ox:QueryOptimizationTest ;
     mf:name "OPTIONAL converted to LATERAL reorders inner BGP by bound input" ;
-    mf:action [ qt:query <optional_lateral_reordering_input.rq> ; qt:data <optional_lateral_reordering.ttl> ] ;
+    mf:action <optional_lateral_reordering_input.rq> ;
     mf:result <optional_lateral_reordering_output.rq> .
 
 :nested_bind_lateral_reordering rdf:type ox:QueryOptimizationTest ;
@@ -215,7 +218,7 @@
 
 :lateral_subquery_input_bindings rdf:type ox:QueryOptimizationTest ;
     mf:name "Variables bound before a LATERAL sub-query are kept bound after it" ;
-    mf:action [ qt:query <lateral_subquery_input_bindings_input.rq> ; qt:data <lateral_reordering.ttl> ] ;
+    mf:action <lateral_subquery_input_bindings_input.rq> ;
     mf:result <lateral_subquery_input_bindings_output.rq> .
 
 :nested_optional_bind_from_input rdf:type ox:QueryOptimizationTest ;
@@ -225,12 +228,12 @@
 
 :lateral_union_reordering rdf:type ox:QueryOptimizationTest ;
     mf:name "UNION converted to LATERAL reorders its branches by bound input" ;
-    mf:action [ qt:query <lateral_union_reordering_input.rq> ; qt:data <lateral_reordering.ttl> ] ;
+    mf:action <lateral_union_reordering_input.rq> ;
     mf:result <lateral_union_reordering_output.rq> .
 
 :lateral_filter_group_reordering rdf:type ox:QueryOptimizationTest ;
     mf:name "Group with a FILTER converted to LATERAL reorders its BGP by bound input" ;
-    mf:action [ qt:query <lateral_filter_group_reordering_input.rq> ; qt:data <lateral_reordering.ttl> ] ;
+    mf:action <lateral_filter_group_reordering_input.rq> ;
     mf:result <lateral_filter_group_reordering_output.rq> .
 
 :statistics_join_order rdf:type ox:QueryOptimizationTest ;
@@ -287,3 +290,18 @@
     mf:name "OPTIONAL uses a for-loop join for selective lookups" ;
     mf:action [ qt:query <optional_join_cost_input.rq> ; qt:data <join_cost_loop.ttl> ] ;
     mf:result <optional_join_cost_loop.rq> .
+
+:inner_join_cost_no_statistics rdf:type ox:QueryOptimizationTest ;
+    mf:name "Inner join keeps its for-loop plan without dataset statistics" ;
+    mf:action <inner_join_cost_input.rq> ;
+    mf:result <inner_join_cost_loop.rq> .
+
+:optional_join_cost_no_statistics rdf:type ox:QueryOptimizationTest ;
+    mf:name "OPTIONAL keeps its for-loop plan without dataset statistics" ;
+    mf:action <optional_join_cost_input.rq> ;
+    mf:result <optional_join_cost_loop.rq> .
+
+:optional_cost_without_statistics rdf:type ox:QueryOptimizationTest ;
+    mf:name "Without statistics, two OPTIONALs keep the selective type pattern first" ;
+    mf:action <optional_cost_without_statistics_input.rq> ;
+    mf:result <optional_cost_without_statistics_output.rq> .

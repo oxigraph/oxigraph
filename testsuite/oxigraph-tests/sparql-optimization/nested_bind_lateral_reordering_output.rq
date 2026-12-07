@@ -1,7 +1,7 @@
 PREFIX : <ex:>
 
 SELECT ?t ?x WHERE {
-    VALUES ?t { :t1 :t2 }
+    ?t a :T .
     LATERAL {
         ?a :hasT ?t ;
            a :A .

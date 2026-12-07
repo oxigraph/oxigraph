@@ -1,0 +1,11 @@
+PREFIX : <http://example.com/>
+
+SELECT ?a ?name ?rating ?s ?selector ?text ?topic WHERE {
+    ?s a :Review ; :rating ?rating .
+    LATERAL { VALUES () { () } OPTIONAL { ?s :author ?m1 . ?m1 :name ?name } }
+    LATERAL { VALUES () { () } OPTIONAL { ?s :topic ?m2 . ?m2 :label ?topic } }
+    LATERAL { ?a :body ?s }
+    LATERAL { ?a :target ?m3 }
+    LATERAL { ?m3 :selector ?selector }
+    LATERAL { ?selector :text ?text }
+}

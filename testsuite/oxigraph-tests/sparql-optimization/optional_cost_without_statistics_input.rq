@@ -1,0 +1,9 @@
+PREFIX : <http://example.com/>
+
+SELECT * WHERE {
+    ?s a :Review ; :rating ?rating .
+    OPTIONAL { ?s :author/:name ?name }
+    OPTIONAL { ?s :topic/:label ?topic }
+    ?a :body ?s ; :target/:selector ?selector .
+    ?selector :text ?text .
+}
