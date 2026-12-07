@@ -1,0 +1,6 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    ?s ex:left ?x .
+    LATERAL { VALUES () { () } OPTIONAL { ?s ex:right ?y . BIND(?y AS ?z) } }
+}

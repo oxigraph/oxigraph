@@ -1,0 +1,7 @@
+@prefix schema: <http://schema.org/> .
+@prefix ex: <http://example.org/> .
+
+ex:alice a schema:Person ; schema:addressCountry "FR" ; ex:segment "retail" .
+ex:o1 a schema:Order ; schema:customer ex:alice ; schema:totalPrice 10 .
+ex:o2 a schema:Order ; schema:customer ex:bob ; schema:totalPrice 20 .
+ex:o3 a schema:Order ; schema:customer ex:chris ; schema:totalPrice 30 .
