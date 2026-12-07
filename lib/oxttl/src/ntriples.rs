@@ -537,14 +537,15 @@ impl LowLevelNTriplesParser {
 /// ```
 #[derive(Default, Clone)]
 #[must_use]
-#[expect(clippy::empty_structs_with_brackets)]
-pub struct NTriplesSerializer {}
+pub struct NTriplesSerializer {
+    _private: (),
+}
 
 impl NTriplesSerializer {
     /// Builds a new [`NTriplesSerializer`].
     #[inline]
     pub fn new() -> Self {
-        Self {}
+        Self { _private: () }
     }
 
     /// Writes a N-Triples file to a [`Write`] implementation.
@@ -629,7 +630,7 @@ impl NTriplesSerializer {
     /// ```
     #[expect(clippy::unused_self)]
     pub fn low_level(self) -> LowLevelNTriplesSerializer {
-        LowLevelNTriplesSerializer {}
+        LowLevelNTriplesSerializer { _private: () }
     }
 }
 
@@ -744,8 +745,9 @@ impl<W: AsyncWrite + Unpin> TokioAsyncWriterNTriplesSerializer<W> {
 /// );
 /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
 /// ```
-#[expect(clippy::empty_structs_with_brackets)]
-pub struct LowLevelNTriplesSerializer {}
+pub struct LowLevelNTriplesSerializer {
+    _private: (),
+}
 
 impl LowLevelNTriplesSerializer {
     /// Writes an extra triple.

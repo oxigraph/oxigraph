@@ -31,7 +31,7 @@ impl SparqlSyntaxError {
         }
     }
 
-    /// The location of the error inside the file as a byte offsets.
+    /// The location of the error in the input.
     #[inline]
     pub fn location(&self) -> Range<TextPosition> {
         self.location.clone()
@@ -78,11 +78,14 @@ impl fmt::Display for SparqlSyntaxError {
     }
 }
 
-/// A position in a text i.e. a `line` number starting from 0, a `column` number starting from 0 (in number of code points) and a global file `offset` starting from 0 (in number of bytes).
+/// A zero-based position in the input.
 #[derive(Eq, PartialEq, Debug, Copy, Clone)]
 pub struct TextPosition {
+    /// The line number.
     pub line: u64,
+    /// The byte offset from the start of the line, measured in UTF-8 bytes.
     pub column: u64,
+    /// The byte offset from the start of the input.
     pub offset: u64,
 }
 
