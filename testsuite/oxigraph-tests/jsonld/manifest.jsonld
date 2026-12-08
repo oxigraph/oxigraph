@@ -12,6 +12,20 @@
       "expect": "aliased_type.nq"
     },
     {
+      "@id": "#null_prefix_relative_ids",
+      "@type": ["jld:PositiveEvaluationTest", "jld:ToRDFTest"],
+      "name": "Resolve document-relative identifiers that match a null prefix",
+      "input": "null_prefix_relative_ids.jsonld",
+      "expect": "null_prefix_relative_ids.nq"
+    },
+    {
+      "@id": "#null_prefix_relative_ids_streaming",
+      "@type": ["jld:PositiveEvaluationTest", "jld:ToRDFTest", "jld:StreamTest"],
+      "name": "Resolve document-relative identifiers that match a null prefix in streaming mode",
+      "input": "null_prefix_relative_ids.jsonld",
+      "expect": "null_prefix_relative_ids.nq"
+    },
+    {
       "@id": "#tdi02",
       "@type": [ "jld:PositiveEvaluationTest", "jld:ToRDFTest" ],
       "name": "Expand string using default and term directions and languages",
@@ -91,6 +105,13 @@
       "name": "Preserve explicitly typed literals with reserved language string datatypes",
       "input": "explicit_lang_string_datatype.jsonld",
       "expect": "explicit_lang_string_datatype_output.nq"
+    },
+    {
+      "@id": "#prefix_scheme_collision",
+      "@type": ["jld:PositiveEvaluationTest", "jld:FromRDFTest"],
+      "name": "Preserve absolute IRIs and prefix mappings when prefix names match IRI schemes",
+      "input": "prefix_scheme_collision.trig",
+      "expect": "prefix_scheme_collision.jsonld"
     }
   ]
 }

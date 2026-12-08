@@ -1,3 +1,7 @@
+use oxjsonld::{JsonLdParseError, JsonLdPrefixError, JsonLdSyntaxError};
+use oxrdf::IriParseError;
+use oxrdfxml::{RdfXmlParseError, RdfXmlPrefixError, RdfXmlSyntaxError};
+use oxttl::{TurtleParseError, TurtlePrefixError, TurtleSyntaxError};
 use std::io;
 use std::ops::Range;
 
@@ -12,32 +16,32 @@ pub enum RdfParseError {
     Syntax(#[from] RdfSyntaxError),
 }
 
-impl From<oxjsonld::JsonLdParseError> for RdfParseError {
+impl From<JsonLdParseError> for RdfParseError {
     #[inline]
-    fn from(error: oxjsonld::JsonLdParseError) -> Self {
+    fn from(error: JsonLdParseError) -> Self {
         match error {
-            oxjsonld::JsonLdParseError::Syntax(e) => Self::Syntax(e.into()),
-            oxjsonld::JsonLdParseError::Io(e) => Self::Io(e),
+            JsonLdParseError::Syntax(e) => Self::Syntax(e.into()),
+            JsonLdParseError::Io(e) => Self::Io(e),
         }
     }
 }
 
-impl From<oxttl::TurtleParseError> for RdfParseError {
+impl From<TurtleParseError> for RdfParseError {
     #[inline]
-    fn from(error: oxttl::TurtleParseError) -> Self {
+    fn from(error: TurtleParseError) -> Self {
         match error {
-            oxttl::TurtleParseError::Syntax(e) => Self::Syntax(e.into()),
-            oxttl::TurtleParseError::Io(e) => Self::Io(e),
+            TurtleParseError::Syntax(e) => Self::Syntax(e.into()),
+            TurtleParseError::Io(e) => Self::Io(e),
         }
     }
 }
 
-impl From<oxrdfxml::RdfXmlParseError> for RdfParseError {
+impl From<RdfXmlParseError> for RdfParseError {
     #[inline]
-    fn from(error: oxrdfxml::RdfXmlParseError) -> Self {
+    fn from(error: RdfXmlParseError) -> Self {
         match error {
-            oxrdfxml::RdfXmlParseError::Syntax(e) => Self::Syntax(e.into()),
-            oxrdfxml::RdfXmlParseError::Io(e) => Self::Io(e),
+            RdfXmlParseError::Syntax(e) => Self::Syntax(e.into()),
+            RdfXmlParseError::Io(e) => Self::Io(e),
         }
     }
 }
@@ -61,11 +65,11 @@ pub struct RdfSyntaxError(#[from] SyntaxErrorKind);
 #[derive(Debug, thiserror::Error)]
 enum SyntaxErrorKind {
     #[error(transparent)]
-    JsonLd(#[from] oxjsonld::JsonLdSyntaxError),
+    JsonLd(#[from] JsonLdSyntaxError),
     #[error(transparent)]
-    Turtle(#[from] oxttl::TurtleSyntaxError),
+    Turtle(#[from] TurtleSyntaxError),
     #[error(transparent)]
-    RdfXml(#[from] oxrdfxml::RdfXmlSyntaxError),
+    RdfXml(#[from] RdfXmlSyntaxError),
     #[error("{0}")]
     Msg(&'static str),
 }
@@ -112,23 +116,23 @@ impl RdfSyntaxError {
     }
 }
 
-impl From<oxjsonld::JsonLdSyntaxError> for RdfSyntaxError {
+impl From<JsonLdSyntaxError> for RdfSyntaxError {
     #[inline]
-    fn from(error: oxjsonld::JsonLdSyntaxError) -> Self {
+    fn from(error: JsonLdSyntaxError) -> Self {
         Self(SyntaxErrorKind::JsonLd(error))
     }
 }
 
-impl From<oxttl::TurtleSyntaxError> for RdfSyntaxError {
+impl From<TurtleSyntaxError> for RdfSyntaxError {
     #[inline]
-    fn from(error: oxttl::TurtleSyntaxError) -> Self {
+    fn from(error: TurtleSyntaxError) -> Self {
         Self(SyntaxErrorKind::Turtle(error))
     }
 }
 
-impl From<oxrdfxml::RdfXmlSyntaxError> for RdfSyntaxError {
+impl From<RdfXmlSyntaxError> for RdfSyntaxError {
     #[inline]
-    fn from(error: oxrdfxml::RdfXmlSyntaxError) -> Self {
+    fn from(error: RdfXmlSyntaxError) -> Self {
         Self(SyntaxErrorKind::RdfXml(error))
     }
 }
@@ -151,4 +155,49 @@ pub struct TextPosition {
     pub line: u64,
     pub column: u64,
     pub offset: u64,
+}
+
+/// An error encountered when configuring an RDF serializer prefix.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum RdfPrefixError {
+    /// The name cannot be used as a JSON-LD prefix.
+    #[error("Invalid prefix name {0:?}")]
+    InvalidName(String),
+    /// The prefix mapping is not a valid absolute IRI.
+    #[error("Invalid prefix IRI: {0}")]
+    InvalidIri(#[from] IriParseError),
+}
+
+impl From<TurtlePrefixError> for RdfPrefixError {
+    #[inline]
+    fn from(error: TurtlePrefixError) -> Self {
+        match error {
+            TurtlePrefixError::InvalidName(name) => Self::InvalidName(name),
+            TurtlePrefixError::InvalidIri(error) => Self::InvalidIri(error),
+        }
+    }
+}
+
+impl From<JsonLdPrefixError> for RdfPrefixError {
+    #[inline]
+    fn from(error: JsonLdPrefixError) -> Self {
+        match error {
+            JsonLdPrefixError::InvalidName(name) => Self::InvalidName(name),
+            JsonLdPrefixError::InvalidIri(error) => Self::InvalidIri(error),
+        }
+    }
+}
+
+impl From<RdfXmlPrefixError> for RdfPrefixError {
+    #[inline]
+    fn from(error: RdfXmlPrefixError) -> Self {
+        match error {
+            RdfXmlPrefixError::InvalidName(name)
+            | RdfXmlPrefixError::InvalidNamespaceBinding { prefix: name, .. } => {
+                Self::InvalidName(name)
+            }
+            RdfXmlPrefixError::InvalidIri(error) => Self::InvalidIri(error),
+        }
+    }
 }

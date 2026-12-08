@@ -670,15 +670,19 @@ fn do_convert<R: Read, W: Write>(
         .for_reader(reader)
         .with_document_loader(DocumentLoader::new().with_file_support());
     let first = parser.next(); // We read the first element to get prefixes and the base IRI
-    if let Some(base_iri) = to_base.or_else(|| parser.base_iri()) {
+    if let Some(base_iri) = to_base {
         serializer = serializer
             .with_base_iri(base_iri)
             .with_context(|| format!("Invalid base IRI: {base_iri}"))?;
+    } else if let Some(base_iri) = parser.base_iri() {
+        if let Ok(configured) = serializer.clone().with_base_iri(base_iri) {
+            serializer = configured;
+        }
     }
     for (prefix_name, prefix_iri) in parser.prefixes() {
-        serializer = serializer
-            .with_prefix(prefix_name, prefix_iri)
-            .with_context(|| format!("Invalid IRI for prefix {prefix_name}: {prefix_iri}"))?;
+        if let Ok(configured) = serializer.clone().with_prefix(prefix_name, prefix_iri) {
+            serializer = configured;
+        }
     }
     let mut serializer = serializer.for_writer(writer);
     for quad_result in first.into_iter().chain(parser) {
@@ -2680,6 +2684,31 @@ mod tests {
         output_file
             .assert("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rdf:RDF xml:base=\"http://example.com/\" xmlns:schema=\"http://schema.org/\" xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:its=\"http://www.w3.org/2005/11/its\">\n\t<schema:Person rdf:about=\"#me\">\n\t\t<schema:name xml:lang=\"en\">Foo Bar</schema:name>\n\t</schema:Person>\n</rdf:RDF>");
         Ok(())
+    }
+
+    #[test]
+    fn cli_convert_skips_incompatible_prefixes() {
+        cli_command()
+            .arg("convert")
+            .arg("--from-format")
+            .arg("rdf")
+            .arg("--to-format")
+            .arg("ttl")
+            .write_stdin(
+                r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                            xmlns:_ex="http://example.org/"
+                            xmlns:ex="http://example.com/">
+                     <rdf:Description rdf:about="http://example.com/s">
+                       <_ex:p rdf:resource="http://example.com/o"/>
+                     </rdf:Description>
+                   </rdf:RDF>"#,
+            )
+            .assert()
+            .success()
+            .stdout(
+                predicate::str::contains("ex:s <http://example.org/p> ex:o .")
+                    .and(predicate::str::contains("_ex:").not()),
+            );
     }
 
     #[test]

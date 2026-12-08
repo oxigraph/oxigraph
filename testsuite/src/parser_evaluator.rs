@@ -5,11 +5,11 @@ use crate::report::{format_diff, rdf_diff};
 use crate::vocab::jld;
 use anyhow::{Context, Result, bail, ensure};
 use json_event_parser::{JsonEvent, SliceJsonParser};
-use oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
+use oxigraph::io::{RdfFormat, RdfParser};
 use oxigraph::model::{BlankNode, Dataset, Quad, Term};
 use oxjsonld::{
     JsonLdParser, JsonLdProcessingMode, JsonLdProfile, JsonLdProfileSet, JsonLdRemoteDocument,
-    JsonLdSyntaxError,
+    JsonLdSerializer, JsonLdSyntaxError,
 };
 use oxrdfcanon::RdfCanonicalizer;
 use oxstr::OxString;
@@ -270,12 +270,19 @@ fn evaluate_jsonld_to_rdf_test(test: &Test) -> Result<()> {
 
 fn evaluate_jsonld_from_rdf_test(test: &Test) -> Result<()> {
     let action = test.action.as_deref().context("No action found")?;
-    let parser = RdfParser::from_format(guess_rdf_format(action)?).for_reader(read_file(action)?);
-    let mut serializer = RdfSerializer::from_format(RdfFormat::JsonLd {
-        profile: JsonLdProfileSet::empty(),
-    })
-    .for_writer(Vec::new());
-    for quad in parser {
+    let mut parser =
+        RdfParser::from_format(guess_rdf_format(action)?).for_reader(read_file(action)?);
+    // Read through the prelude so RDF fixtures can configure the JSON-LD writer.
+    let first = parser.next();
+    let mut serializer = JsonLdSerializer::new();
+    if let Some(base_iri) = parser.base_iri() {
+        serializer = serializer.with_base_iri(base_iri)?;
+    }
+    for (prefix, iri) in parser.prefixes() {
+        serializer = serializer.with_prefix(prefix, iri)?;
+    }
+    let mut serializer = serializer.for_writer(Vec::new());
+    for quad in first.into_iter().chain(parser) {
         let quad = quad?;
         serializer.serialize_quad(&quad)?;
     }

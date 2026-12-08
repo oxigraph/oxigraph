@@ -1,3 +1,4 @@
+use crate::error::RdfXmlPrefixError;
 use crate::utils::*;
 use oxiri::{Iri, IriParseError};
 #[cfg(feature = "rdf-12")]
@@ -56,18 +57,31 @@ impl RdfXmlSerializer {
         }
     }
 
-    #[inline]
+    /// Adds a namespace prefix. Use an empty name to declare the default namespace.
+    ///
+    /// Returns an error for an invalid XML prefix, namespace IRI, or reserved namespace binding.
     pub fn with_prefix(
         mut self,
         prefix_name: &str,
         prefix_iri: &str,
-    ) -> Result<Self, IriParseError> {
-        let prefix_name = prefix_name.into();
+    ) -> Result<Self, RdfXmlPrefixError> {
+        if !prefix_name.is_empty() && !is_nc_name(prefix_name) {
+            return Err(RdfXmlPrefixError::InvalidName(prefix_name.into()));
+        }
+        let prefix_iri = Iri::parse(prefix_iri)?.into_inner();
+        if prefix_name == "xmlns"
+            || prefix_iri == "http://www.w3.org/2000/xmlns/"
+            || (prefix_name == "xml") != (prefix_iri == "http://www.w3.org/XML/1998/namespace")
+        {
+            return Err(RdfXmlPrefixError::InvalidNamespaceBinding {
+                prefix: prefix_name.into(),
+                iri: prefix_iri.into(),
+            });
+        }
         if prefix_name == "oxprefix" {
             return Ok(self); // It is reserved
         }
-        self.prefixes
-            .insert(prefix_name, Iri::parse(prefix_iri.into())?.into_inner());
+        self.prefixes.insert(prefix_name.into(), prefix_iri.into());
         Ok(self)
     }
 

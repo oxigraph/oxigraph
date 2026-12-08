@@ -1,5 +1,6 @@
 //! Utilities to write RDF graphs and datasets.
 
+use crate::RdfPrefixError;
 use crate::format::RdfFormat;
 #[cfg(feature = "async-tokio")]
 use oxjsonld::TokioAsyncWriterJsonLdSerializer;
@@ -106,7 +107,9 @@ impl RdfSerializer {
         }
     }
 
-    /// If the format supports it, sets a prefix.
+    /// Sets a prefix if the serialization format supports it.
+    ///
+    /// Returns an error when the prefix mapping is invalid for the selected format.
     ///
     /// ```
     /// use oxrdf::vocab::rdf;
@@ -132,9 +135,11 @@ impl RdfSerializer {
         mut self,
         prefix_name: &str,
         prefix_iri: &str,
-    ) -> Result<Self, IriParseError> {
+    ) -> Result<Self, RdfPrefixError> {
         self.inner = match self.inner {
-            RdfSerializerKind::JsonLd(s) => RdfSerializerKind::JsonLd(s),
+            RdfSerializerKind::JsonLd(s) => {
+                RdfSerializerKind::JsonLd(s.with_prefix(prefix_name, prefix_iri)?)
+            }
             RdfSerializerKind::NQuads(s) => RdfSerializerKind::NQuads(s),
             RdfSerializerKind::NTriples(s) => RdfSerializerKind::NTriples(s),
             RdfSerializerKind::RdfXml(s) => {

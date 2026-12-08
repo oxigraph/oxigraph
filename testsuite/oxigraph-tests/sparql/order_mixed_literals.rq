@@ -1,0 +1,13 @@
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?label WHERE {
+    VALUES (?label ?key) {
+        ("string" "20")
+        ("integer" 8)
+        ("utc" "2025-01-01T10:00:00Z"^^xsd:dateTime)
+        ("offset" "2025-01-01T11:00:00+02:00"^^xsd:dateTime)
+        ("float" "10"^^xsd:float)
+        ("unzoned" "2025-01-01T09:30:00"^^xsd:dateTime)
+    }
+}
+ORDER BY DESC(?key) ?label

@@ -938,66 +938,48 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                                 } else {
                                     estimate_join_cost(
                                         output_size,
-                                        &to_reorder[*i],
-                                        &JoinAlgorithm::HashBuildLeftProbeRight {
-                                            keys: join_key_variables(
-                                                &output_types,
-                                                &to_reorder_types[*i],
-                                                input_types,
-                                            ),
-                                        },
-                                        input_types,
-                                        self.statistics,
+                                        estimate_query_expression_size(
+                                            &to_reorder[*i],
+                                            input_types,
+                                            self.statistics,
+                                        ),
+                                        join_key_variables(
+                                            &output_types,
+                                            &to_reorder_types[*i],
+                                            input_types,
+                                        )
+                                        .len(),
                                     )
                                 }
                             })
                             .unwrap();
                         not_yet_reordered_ids[next_id] = false; // It's now done
                         let next = to_reorder[next_id].clone();
+                        let original = not_reordered[next_id].take();
+                        let next_types = &to_reorder_types[next_id];
                         #[cfg(feature = "sep-0006")]
-                        {
-                            output = if is_fit_for_for_loop_join(&next, input_types, &output_types)
-                            {
-                                let next = self.plan_for_loop_join_right(
-                                    next,
-                                    not_reordered[next_id].take(),
-                                    input_types,
-                                    &output_types,
-                                );
-                                QueryExpression::lateral(output, next)
-                            } else {
-                                QueryExpression::join(
-                                    output,
-                                    self.plan_join_operand(
-                                        next,
-                                        not_reordered[next_id].take(),
-                                        input_types,
-                                    ),
-                                    JoinAlgorithm::HashBuildLeftProbeRight {
-                                        keys: join_key_variables(
-                                            &output_types,
-                                            &to_reorder_types[next_id],
-                                            input_types,
-                                        ),
-                                    },
-                                )
-                            };
-                        }
-                        #[cfg(not(feature = "sep-0006"))]
-                        {
-                            output = QueryExpression::join(
-                                output,
+                        if is_fit_for_for_loop_join(&next, input_types, &output_types) {
+                            let next = self.plan_for_loop_join_right(
                                 next,
-                                JoinAlgorithm::HashBuildLeftProbeRight {
-                                    keys: join_key_variables(
-                                        &output_types,
-                                        &to_reorder_types[next_id],
-                                        input_types,
-                                    ),
-                                },
+                                original,
+                                input_types,
+                                &output_types,
                             );
+                            output = QueryExpression::lateral(output, next);
+                            output_types.intersect_with(next_types.clone());
+                            continue;
                         }
-                        output_types.intersect_with(to_reorder_types[next_id].clone());
+                        let next = self.plan_join_operand(next, original, input_types);
+                        let next_size =
+                            estimate_query_expression_size(&next, input_types, self.statistics);
+                        output = hash_join(
+                            output,
+                            output_size,
+                            next,
+                            next_size,
+                            join_key_variables(&output_types, next_types, input_types),
+                        );
+                        output_types.intersect_with(next_types.clone());
                     }
                     output_cartesian_product_joins.push(output);
                 }
@@ -1009,21 +991,11 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                             &infer_query_expression_types(&right, input_types.clone()),
                             input_types,
                         );
-                        if estimate_query_expression_size(&left, input_types, self.statistics)
-                            <= estimate_query_expression_size(&right, input_types, self.statistics)
-                        {
-                            QueryExpression::join(
-                                left,
-                                right,
-                                JoinAlgorithm::HashBuildLeftProbeRight { keys },
-                            )
-                        } else {
-                            QueryExpression::join(
-                                right,
-                                left,
-                                JoinAlgorithm::HashBuildLeftProbeRight { keys },
-                            )
-                        }
+                        let left_size =
+                            estimate_query_expression_size(&left, input_types, self.statistics);
+                        let right_size =
+                            estimate_query_expression_size(&right, input_types, self.statistics);
+                        hash_join(left, left_size, right, right_size, keys)
                     })
                     .unwrap()
             }
@@ -1521,13 +1493,11 @@ fn estimate_query_expression_size(
         QueryExpression::Join {
             left,
             right,
-            algorithm,
+            algorithm: JoinAlgorithm::HashBuildLeftProbeRight { keys },
         } => estimate_join_cost(
             estimate_query_expression_size(left, input_types, statistics),
-            right,
-            algorithm,
-            input_types,
-            statistics,
+            estimate_query_expression_size(right, input_types, statistics),
+            keys.len(),
         ),
         QueryExpression::LeftJoin {
             left,
@@ -1591,22 +1561,29 @@ fn estimate_query_expression_size(
     }
 }
 
-fn estimate_join_cost(
+fn hash_join(
+    left: QueryExpression,
     left_size: u64,
-    right: &QueryExpression,
-    algorithm: &JoinAlgorithm,
-    input_types: &VariableTypes,
-    statistics: &(impl Statistics + ?Sized),
-) -> u64 {
-    match algorithm {
-        JoinAlgorithm::HashBuildLeftProbeRight { keys } => left_size
-            .saturating_mul(estimate_query_expression_size(
-                right,
-                input_types,
-                statistics,
-            ))
-            .saturating_div(1_000_u64.saturating_pow(keys.len().try_into().unwrap())),
-    }
+    right: QueryExpression,
+    right_size: u64,
+    keys: Vec<Variable>,
+) -> QueryExpression {
+    let (build, probe) = if left_size <= right_size {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    QueryExpression::join(
+        build,
+        probe,
+        JoinAlgorithm::HashBuildLeftProbeRight { keys },
+    )
+}
+
+fn estimate_join_cost(left_size: u64, right_size: u64, key_count: usize) -> u64 {
+    left_size
+        .saturating_mul(right_size)
+        .saturating_div(1_000_u64.saturating_pow(key_count.try_into().unwrap()))
 }
 
 fn estimate_lateral_cost(

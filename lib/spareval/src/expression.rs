@@ -2465,7 +2465,9 @@ fn compare(
 }
 
 /// Comparison for ordering
-pub(crate) fn partial_cmp(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Ordering> {
+///
+/// Must be a sub order of the one used for ORDER BY
+fn partial_cmp(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Ordering> {
     if a == b {
         return Some(Ordering::Equal);
     }

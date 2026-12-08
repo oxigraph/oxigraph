@@ -669,7 +669,7 @@ impl PyStore {
                                     .with_prefix(prefix_name, prefix_iri)
                                     .map_err(|e| {
                                         PyValueError::new_err(format!(
-                                            "Invalid prefix {prefix_name} IRI '{prefix_iri}', {e}"
+                                            "Could not set prefix {prefix_name:?} to {prefix_iri:?}: {e}"
                                         ))
                                     })?;
                         }
