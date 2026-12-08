@@ -308,6 +308,6 @@
     mf:result <optional_join_cost_loop.rq> .
 
 :optional_cost_without_statistics rdf:type ox:QueryOptimizationTest ;
-    mf:name "Without statistics, two OPTIONALs keep the selective type pattern first" ;
+    mf:name "Without statistics, two OPTIONAL clauses keep the selective type pattern first" ;
     mf:action <optional_cost_without_statistics_input.rq> ;
     mf:result <optional_cost_without_statistics_output.rq> .
