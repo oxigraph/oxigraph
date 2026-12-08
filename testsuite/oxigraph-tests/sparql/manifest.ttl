@@ -38,6 +38,7 @@
     :one_or_more_shared
     :one_or_more_star
     :in_empty_error
+    :in_empty_non_boolean
     :small_iri_str
     :construct_semicolon_dot
     :construct_property_path
@@ -257,6 +258,11 @@
     mf:name "IN should propagate errors on the left side, even on the empty input" ;
     mf:action [ qt:query  <in_empty_error.rq> ] ;
     mf:result  <in_empty_error.srx> .
+
+:in_empty_non_boolean rdf:type mf:QueryEvaluationTest ;
+    mf:name "IN with an empty list should not compute the effective boolean value of the left side" ;
+    mf:action [ qt:query  <in_empty_non_boolean.rq> ] ;
+    mf:result  <in_empty_non_boolean.srx> .
 
 :small_iri_str rdf:type mf:QueryEvaluationTest ;
     mf:name "Small IRI strings should be properly equal to their value" ;
