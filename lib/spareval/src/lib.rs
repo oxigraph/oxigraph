@@ -1341,6 +1341,41 @@ mod tests {
     }
 
     #[test]
+    fn evaluate_effective_boolean_value_expression_invalid_numeric_lexical_forms() {
+        let evaluator = QueryEvaluator::new();
+
+        for datatype in [xsd::INTEGER, xsd::DECIMAL, xsd::FLOAT, xsd::DOUBLE] {
+            let expression =
+                Expression::from(Literal::new_typed_unchecked("oops", datatype.clone()));
+            assert_eq!(
+                evaluator
+                    .evaluate_effective_boolean_value_expression(&expression, std::iter::empty()),
+                Some(false),
+                "datatype {datatype}"
+            );
+        }
+
+        let non_integer = Expression::from(Literal::new_typed_unchecked("1.5", xsd::INTEGER));
+        assert_eq!(
+            evaluator.evaluate_effective_boolean_value_expression(&non_integer, std::iter::empty()),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn evaluate_effective_boolean_value_expression_large_integer_is_not_invalid_lexical() {
+        let evaluator = QueryEvaluator::new();
+        let expression = Expression::from(Literal::new_typed_unchecked(
+            "999999999999999999999999999999",
+            xsd::INTEGER,
+        ));
+        assert_eq!(
+            evaluator.evaluate_effective_boolean_value_expression(&expression, std::iter::empty()),
+            None
+        );
+    }
+
+    #[test]
     fn evaluate_effective_boolean_value_expression_boolean_lexical_forms() {
         let evaluator = QueryEvaluator::new();
         let one = Expression::from(Literal::new_typed_unchecked("1", xsd::BOOLEAN));
