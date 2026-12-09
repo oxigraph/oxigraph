@@ -2,7 +2,7 @@ use std::ops::{BitOr, BitOrAssign};
 
 /// JSON-Ld profile.
 ///
-/// This enumeration is non exhaustive. New profiles might be added in the future.
+/// This enumeration is non-exhaustive. New profiles might be added in the future.
 ///
 /// See [JSON-LD specification](https://www.w3.org/TR/json-ld11/#iana-considerations) for a list of profiles.
 #[derive(Eq, PartialEq, Debug, Clone, Copy, Hash)]
@@ -25,6 +25,17 @@ pub enum JsonLdProfile {
 }
 
 impl JsonLdProfile {
+    // Keep this table in discriminant order to map set bits back to profiles.
+    const ALL: [Self; 7] = [
+        Self::Expanded,
+        Self::Compacted,
+        Self::Context,
+        Self::Flattened,
+        Self::Frame,
+        Self::Framed,
+        Self::Streaming,
+    ];
+
     /// The profile canonical IRI.
     ///
     /// ```
@@ -75,15 +86,7 @@ impl JsonLdProfile {
 
     #[inline]
     const fn to_bit(self) -> u64 {
-        match self {
-            JsonLdProfile::Expanded => 1,
-            JsonLdProfile::Compacted => 2,
-            JsonLdProfile::Context => 4,
-            JsonLdProfile::Flattened => 8,
-            JsonLdProfile::Frame => 16,
-            JsonLdProfile::Framed => 32,
-            JsonLdProfile::Streaming => 64,
-        }
+        1 << (self as u64)
     }
 }
 
@@ -100,6 +103,13 @@ impl JsonLdProfile {
 ///     profile_set.into_iter().collect::<Vec<_>>(),
 ///     vec![JsonLdProfile::Expanded, JsonLdProfile::Streaming]
 /// );
+/// let mut profiles = profile_set.into_iter();
+/// assert_eq!(profiles.len(), 2);
+/// assert_eq!(profiles.next(), Some(JsonLdProfile::Expanded));
+/// assert_eq!(profiles.len(), 1);
+/// assert_eq!(profiles.next(), Some(JsonLdProfile::Streaming));
+/// assert_eq!(profiles.len(), 0);
+/// assert_eq!(profiles.next(), None);
 /// ```
 #[derive(Eq, PartialEq, Debug, Clone, Copy, Hash, Default)]
 pub struct JsonLdProfileSet {
@@ -124,6 +134,16 @@ impl JsonLdProfileSet {
     pub const fn contains(self, profile: JsonLdProfile) -> bool {
         self.value & profile.to_bit() != 0
     }
+
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.value == 0
+    }
+
+    #[inline]
+    pub fn len(self) -> usize {
+        self.value.count_ones().try_into().unwrap()
+    }
 }
 
 impl From<JsonLdProfile> for JsonLdProfileSet {
@@ -137,51 +157,38 @@ impl From<JsonLdProfile> for JsonLdProfileSet {
 
 impl IntoIterator for JsonLdProfileSet {
     type Item = JsonLdProfile;
-    type IntoIter = JsonLdProfileBagIter;
+    type IntoIter = JsonLdProfileSetIter;
 
     #[inline]
-    fn into_iter(self) -> JsonLdProfileBagIter {
-        JsonLdProfileBagIter {
-            set: self,
-            possible_values: [
-                JsonLdProfile::Expanded,
-                JsonLdProfile::Compacted,
-                JsonLdProfile::Context,
-                JsonLdProfile::Flattened,
-                JsonLdProfile::Frame,
-                JsonLdProfile::Framed,
-                JsonLdProfile::Streaming,
-            ]
-            .into_iter(),
-        }
+    fn into_iter(self) -> JsonLdProfileSetIter {
+        JsonLdProfileSetIter { remaining: self }
     }
 }
 
 /// Iterator output of [`JsonLdProfileSet::into_iter`].
-pub struct JsonLdProfileBagIter {
-    set: JsonLdProfileSet,
-    possible_values: std::array::IntoIter<JsonLdProfile, 7>,
+pub struct JsonLdProfileSetIter {
+    remaining: JsonLdProfileSet,
 }
 
-impl Iterator for JsonLdProfileBagIter {
+impl Iterator for JsonLdProfileSetIter {
     type Item = JsonLdProfile;
 
     #[inline]
     fn next(&mut self) -> Option<JsonLdProfile> {
-        loop {
-            let possible_value = self.possible_values.next()?;
-            if self.set.contains(possible_value) {
-                return Some(possible_value);
-            }
-        }
+        let index = usize::try_from(self.remaining.value.trailing_zeros()).unwrap();
+        let profile = *JsonLdProfile::ALL.get(index)?;
+        self.remaining.value &= !profile.to_bit();
+        Some(profile)
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let size = self.set.value.count_ones().try_into().unwrap();
+        let size = self.remaining.len();
         (size, Some(size))
     }
 }
+
+impl ExactSizeIterator for JsonLdProfileSetIter {}
 
 impl BitOr for JsonLdProfileSet {
     type Output = Self;
