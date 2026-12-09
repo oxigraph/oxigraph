@@ -21,8 +21,6 @@ use std::str::FromStr;
 /// ```
 #[derive(Eq, PartialEq, Debug, Clone, Hash)]
 pub struct Update {
-    /// The update base IRI.
-    pub base_iri: Option<Iri<OxString>>,
     /// The [update operations](https://www.w3.org/TR/sparql11-update/#formalModelGraphUpdate).
     pub operations: Vec<GraphUpdateOperation>,
 }
@@ -37,27 +35,18 @@ impl Update {
 
     /// Formats using the [SPARQL S-Expression syntax](https://jena.apache.org/documentation/notes/sse.html).
     fn fmt_sse(&self, f: &mut impl fmt::Write) -> fmt::Result {
-        if let Some(base_iri) = &self.base_iri {
-            write!(f, "(base <{base_iri}> ")?;
-        }
         f.write_str("(update")?;
         for op in &self.operations {
             f.write_str(" ")?;
             op.fmt_sse(f)?;
         }
         f.write_str(")")?;
-        if self.base_iri.is_some() {
-            f.write_str(")")?;
-        }
         Ok(())
     }
 }
 
 impl fmt::Display for Update {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(base_iri) = &self.base_iri {
-            writeln!(f, "BASE <{base_iri}>")?;
-        }
         for update in &self.operations {
             writeln!(f, "{update} ;")?;
         }
@@ -210,6 +199,8 @@ impl From<DeleteDataOperation> for GraphUpdateOperation {
 /// The [delete insert](https://www.w3.org/TR/sparql11-update/#defn_deleteInsertOperation) update operation.
 #[derive(Eq, PartialEq, Debug, Clone, Hash)]
 pub struct DeleteInsertOperation {
+    /// The operation base IRI.
+    pub base_iri: Option<Iri<OxString>>,
     pub delete: Vec<QuadPattern>,
     pub insert: Vec<QuadTemplate>,
     pub using: Option<QueryDatasetSpecification>,
@@ -219,6 +210,9 @@ pub struct DeleteInsertOperation {
 impl DeleteInsertOperation {
     /// Formats using the [SPARQL S-Expression syntax](https://jena.apache.org/documentation/notes/sse.html).
     fn fmt_sse(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        if let Some(base_iri) = &self.base_iri {
+            write!(f, "(base <{base_iri}> ")?;
+        }
         f.write_str("(modify ")?;
         if let Some(using) = &self.using {
             f.write_str(" (using ")?;
@@ -249,12 +243,19 @@ impl DeleteInsertOperation {
             }
             f.write_str("))")?;
         }
-        f.write_str(")")
+        f.write_str(")")?;
+        if self.base_iri.is_some() {
+            f.write_str(")")?;
+        }
+        Ok(())
     }
 }
 
 impl fmt::Display for DeleteInsertOperation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(base_iri) = &self.base_iri {
+            writeln!(f, "BASE <{base_iri}>")?;
+        }
         if !self.delete.is_empty() {
             writeln!(f, "DELETE {{")?;
             for quad in &self.delete {

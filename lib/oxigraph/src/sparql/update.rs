@@ -9,8 +9,6 @@ use crate::sparql::dataset::DatasetView;
 use crate::sparql::error::UpdateEvaluationError;
 use crate::storage::{Storage, StorageError, StorageReadableTransaction, StorageTransaction};
 use crate::store::{Store, Transaction};
-use oxiri::Iri;
-use oxstr::OxString;
 use rustc_hash::FxHashMap;
 use spareval::{DeleteInsertQuad, QueryDatasetSpecification, QueryEvaluator};
 use spargebra::algebra::GraphTarget;
@@ -195,7 +193,6 @@ impl BoundPreparedSparqlUpdate<'_, '_> {
             UpdateTransaction::OwnedReadable(mut transaction) => {
                 ReadableUpdateEvaluator {
                     transaction: &mut transaction,
-                    base_iri: self.update.base_iri.clone(),
                     query_evaluator: self.evaluator,
                     #[cfg(feature = "http-client")]
                     client: HttpClient::new(self.http_timeout, self.http_redirection_limit),
@@ -206,7 +203,6 @@ impl BoundPreparedSparqlUpdate<'_, '_> {
             }
             UpdateTransaction::BorrowedReadable(transaction) => ReadableUpdateEvaluator {
                 transaction,
-                base_iri: self.update.base_iri.clone(),
                 query_evaluator: self.evaluator,
                 #[cfg(feature = "http-client")]
                 client: HttpClient::new(self.http_timeout, self.http_redirection_limit),
@@ -216,7 +212,6 @@ impl BoundPreparedSparqlUpdate<'_, '_> {
                 WriteOnlyUpdateEvaluator {
                     transaction: &mut transaction,
                     storage_for_initial_read: Some(storage),
-                    base_iri: self.update.base_iri.clone(),
                     query_evaluator: self.evaluator,
                     #[cfg(feature = "http-client")]
                     client: HttpClient::new(self.http_timeout, self.http_redirection_limit),
@@ -237,7 +232,6 @@ enum UpdateTransaction<'a, 'b> {
 
 struct ReadableUpdateEvaluator<'a, 'b> {
     transaction: &'a mut StorageReadableTransaction<'b>,
-    base_iri: Option<Iri<OxString>>,
     query_evaluator: QueryEvaluator,
     #[cfg(feature = "http-client")]
     client: HttpClient,
@@ -302,9 +296,7 @@ impl<'a, 'b: 'a> ReadableUpdateEvaluator<'a, 'b> {
         operation: &DeleteInsertOperation,
         using: &QueryDatasetSpecification,
     ) -> Result<(), UpdateEvaluationError> {
-        let mut prepared = self
-            .query_evaluator
-            .prepare_delete_insert(operation, self.base_iri.as_ref());
+        let mut prepared = self.query_evaluator.prepare_delete_insert(operation);
         *prepared.dataset_mut() = using.clone();
         let mutations = prepared
             .execute(DatasetView::new(self.transaction.reader()))?
@@ -443,7 +435,6 @@ fn update_requires_read(update: &Update) -> bool {
 struct WriteOnlyUpdateEvaluator<'a, 'b> {
     transaction: &'a mut StorageTransaction<'b>,
     storage_for_initial_read: Option<&'b Storage>,
-    base_iri: Option<Iri<OxString>>,
     query_evaluator: QueryEvaluator,
     #[cfg(feature = "http-client")]
     client: HttpClient,
@@ -514,9 +505,7 @@ impl WriteOnlyUpdateEvaluator<'_, '_> {
                 "It is not possible to evaluate delete/insert operations on a write-only transaction after other update operations".into(),
             ));
         };
-        let mut prepared = self
-            .query_evaluator
-            .prepare_delete_insert(operation, self.base_iri.as_ref());
+        let mut prepared = self.query_evaluator.prepare_delete_insert(operation);
         *prepared.dataset_mut() = using.clone();
         let mutations = prepared
             .execute(DatasetView::new(storage.snapshot()))?

@@ -69,6 +69,7 @@
     :merged_default_graph_join
     :merged_default_graph_update
     :delete_insert_solution_order
+    :update_base_iri_scope
     :repeated_blank_node
     :arithmetic_left_associative
     :arithmetic_signed_literal
@@ -117,6 +118,11 @@
         ut:data <delete_insert_solution_order_input.ttl>
     ] ;
     mf:result [ ut:data <delete_insert_solution_order_result.ttl> ] .
+
+:update_base_iri_scope rdf:type mf:UpdateEvaluationTest ;
+    mf:name "IRI() uses the BASE in scope for each update operation" ;
+    mf:action [ ut:request <update_base_iri_scope.ru> ] ;
+    mf:result [ ut:data <update_base_iri_scope.ttl> ] .
 
 :insert_data_trailing_reifier rdf:type mf:UpdateEvaluationTest ;
     mf:name "INSERT DATA with a trailing reifier inserts both triples into the default graph" ;
