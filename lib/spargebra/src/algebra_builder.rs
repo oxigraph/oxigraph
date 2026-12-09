@@ -12,8 +12,9 @@ use crate::term::{
     QuadTemplate, TermPattern, TermTemplate, TriplePattern, TripleTemplate,
 };
 use crate::update::{
-    ClearOperation, CreateOperation, DeleteDataOperation, DeleteInsertOperation, DropOperation,
-    InsertDataOperation, LoadOperation, Update,
+    AddOperation, ClearOperation, CopyOperation, CreateOperation, DeleteDataOperation,
+    DeleteInsertOperation, DropOperation, InsertDataOperation, LoadOperation, MoveOperation,
+    Update,
 };
 use crate::vocab::sparql;
 use chumsky::span::{SimpleSpan, Span, Spanned, WrappingSpan};
@@ -1754,80 +1755,49 @@ impl<'a> AlgebraBuilder<'a> {
         for (prologue, update1) in update.operations {
             self.variable_allocator.reset_with_update1(&update1);
             self.apply_prologue(prologue)?;
-            match update1 {
-                ast::Update1::Load { silent, from, to } => operations.push(
-                    LoadOperation {
-                        silent,
-                        source: self.build_named_node(from)?,
-                        destination: to
-                            .map(|i| self.build_named_node(i))
-                            .transpose()?
-                            .map_or(GraphName::DefaultGraph, GraphName::NamedNode),
-                    }
-                    .into(),
-                ),
-                ast::Update1::Clear { silent, graph } => operations.push(
-                    ClearOperation {
-                        silent,
-                        graph: self.build_graph_target(graph)?,
-                    }
-                    .into(),
-                ),
-                ast::Update1::Drop { silent, graph } => operations.push(
-                    DropOperation {
-                        silent,
-                        graph: self.build_graph_target(graph)?,
-                    }
-                    .into(),
-                ),
-                ast::Update1::Create { silent, graph } => operations.push(
-                    CreateOperation {
-                        silent,
-                        graph: self.build_named_node(graph)?,
-                    }
-                    .into(),
-                ),
-                ast::Update1::Add { from, to, .. } => {
-                    // Rewriting defined by https://www.w3.org/TR/sparql11-update/#add
-                    let from = self.build_graph_name(from)?;
-                    let to = self.build_graph_name(to)?;
-                    operations.push(copy_graph(from, to).into())
+            operations.push(match update1 {
+                ast::Update1::Load { silent, from, to } => LoadOperation {
+                    silent,
+                    source: self.build_named_node(from)?,
+                    destination: to
+                        .map(|i| self.build_named_node(i))
+                        .transpose()?
+                        .map_or(GraphName::DefaultGraph, GraphName::NamedNode),
                 }
-                ast::Update1::Move { silent, from, to } => {
-                    // Rewriting defined by https://www.w3.org/TR/sparql11-update/#move
-                    let from = self.build_graph_name(from)?;
-                    let to = self.build_graph_name(to)?;
-                    if from != to {
-                        operations.extend([
-                            DropOperation {
-                                silent: true,
-                                graph: to.clone().into(),
-                            }
-                            .into(),
-                            copy_graph(from.clone(), to).into(),
-                            DropOperation {
-                                silent,
-                                graph: from.into(),
-                            }
-                            .into(),
-                        ])
-                    }
+                .into(),
+                ast::Update1::Clear { silent, graph } => ClearOperation {
+                    silent,
+                    graph: self.build_graph_target(graph)?,
                 }
-                ast::Update1::Copy { from, to, .. } => {
-                    // Rewriting defined by https://www.w3.org/TR/sparql11-update/#move
-                    let from = self.build_graph_name(from)?;
-                    let to = self.build_graph_name(to)?;
-                    if from != to {
-                        operations.extend([
-                            DropOperation {
-                                silent: true,
-                                graph: to.clone().into(),
-                            }
-                            .into(),
-                            copy_graph(from, to).into(),
-                        ])
-                    }
+                .into(),
+                ast::Update1::Drop { silent, graph } => DropOperation {
+                    silent,
+                    graph: self.build_graph_target(graph)?,
                 }
+                .into(),
+                ast::Update1::Create { silent, graph } => CreateOperation {
+                    silent,
+                    graph: self.build_named_node(graph)?,
+                }
+                .into(),
+                ast::Update1::Add { silent, from, to } => AddOperation {
+                    silent,
+                    source: self.build_graph_name(from)?,
+                    destination: self.build_graph_name(to)?,
+                }
+                .into(),
+                ast::Update1::Move { silent, from, to } => MoveOperation {
+                    silent,
+                    source: self.build_graph_name(from)?,
+                    destination: self.build_graph_name(to)?,
+                }
+                .into(),
+                ast::Update1::Copy { silent, from, to } => CopyOperation {
+                    silent,
+                    source: self.build_graph_name(from)?,
+                    destination: self.build_graph_name(to)?,
+                }
+                .into(),
                 ast::Update1::DeleteWhere { pattern } => {
                     let delete = self.build_ground_quad_patterns(pattern)?;
 
@@ -1856,16 +1826,14 @@ impl<'a> AlgebraBuilder<'a> {
                         wrap_bpg_in_graph(take(&mut current_bgp), current_graph_name.clone()),
                     );
 
-                    operations.push(
-                        DeleteInsertOperation {
-                            base_iri: self.base_iri.clone(),
-                            delete,
-                            insert: Vec::new(),
-                            using: None,
-                            pattern: Box::new(graph_pattern),
-                        }
-                        .into(),
-                    )
+                    DeleteInsertOperation {
+                        base_iri: self.base_iri.clone(),
+                        delete,
+                        insert: Vec::new(),
+                        using: None,
+                        pattern: Box::new(graph_pattern),
+                    }
+                    .into()
                 }
                 ast::Update1::Modify {
                     with,
@@ -1899,30 +1867,24 @@ impl<'a> AlgebraBuilder<'a> {
                         }
                     }
 
-                    operations.push(
-                        DeleteInsertOperation {
-                            base_iri: self.base_iri.clone(),
-                            delete,
-                            insert,
-                            using,
-                            pattern: Box::new(self.build_graph_pattern(r#where)?),
-                        }
-                        .into(),
-                    );
+                    DeleteInsertOperation {
+                        base_iri: self.base_iri.clone(),
+                        delete,
+                        insert,
+                        using,
+                        pattern: Box::new(self.build_graph_pattern(r#where)?),
+                    }
+                    .into()
                 }
-                ast::Update1::InsertData { quads } => operations.push(
-                    InsertDataOperation {
-                        data: self.build_quads(quads)?,
-                    }
-                    .into(),
-                ),
-                ast::Update1::DeleteData { quads } => operations.push(
-                    DeleteDataOperation {
-                        data: self.build_ground_quads(quads)?,
-                    }
-                    .into(),
-                ),
-            }
+                ast::Update1::InsertData { quads } => InsertDataOperation {
+                    data: self.build_quads(quads)?,
+                }
+                .into(),
+                ast::Update1::DeleteData { quads } => DeleteDataOperation {
+                    data: self.build_ground_quads(quads)?,
+                }
+                .into(),
+            });
         }
         self.apply_prologue(update.trailing_prologue)?;
         Ok(Update { operations })
@@ -3395,36 +3357,5 @@ impl<'a> FreshBlankNodeAllocator<'a> {
                 return BlankNode::new_unchecked(id);
             }
         }
-    }
-}
-
-fn copy_graph(
-    from: impl Into<GraphName>,
-    to: impl Into<GraphNamePattern>,
-) -> DeleteInsertOperation {
-    let bgp = QueryExpression::Bgp {
-        patterns: vec![TriplePattern::new(
-            Variable::new_unchecked("s"),
-            Variable::new_unchecked("p"),
-            Variable::new_unchecked("o"),
-        )],
-    };
-    DeleteInsertOperation {
-        base_iri: None,
-        delete: Vec::new(),
-        insert: vec![QuadTemplate::new(
-            Variable::new_unchecked("s"),
-            Variable::new_unchecked("p"),
-            Variable::new_unchecked("o"),
-            to,
-        )],
-        using: None,
-        pattern: Box::new(match from.into() {
-            GraphName::NamedNode(from) => QueryExpression::Graph {
-                name: from.into(),
-                inner: Box::new(bgp),
-            },
-            GraphName::DefaultGraph => bgp,
-        }),
     }
 }
