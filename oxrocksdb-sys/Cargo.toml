@@ -1,6 +1,6 @@
 [package]
 name = "oxrocksdb-sys"
-version.workspace = true
+version = "0.5.13"
 authors.workspace = true
 license = "GPL-2.0-only OR Apache-2.0"
 repository = "https://github.com/oxigraph/oxigraph/tree/main/oxrocksdb-sys"
