@@ -1858,6 +1858,7 @@ impl<'a> AlgebraBuilder<'a> {
 
                     operations.push(
                         DeleteInsertOperation {
+                            base_iri: self.base_iri.clone(),
                             delete,
                             insert: Vec::new(),
                             using: None,
@@ -1900,6 +1901,7 @@ impl<'a> AlgebraBuilder<'a> {
 
                     operations.push(
                         DeleteInsertOperation {
+                            base_iri: self.base_iri.clone(),
                             delete,
                             insert,
                             using,
@@ -1923,10 +1925,7 @@ impl<'a> AlgebraBuilder<'a> {
             }
         }
         self.apply_prologue(update.trailing_prologue)?;
-        Ok(Update {
-            operations,
-            base_iri: self.base_iri,
-        })
+        Ok(Update { operations })
     }
 
     fn build_ground_quad_patterns(
@@ -3411,6 +3410,7 @@ fn copy_graph(
         )],
     };
     DeleteInsertOperation {
+        base_iri: None,
         delete: Vec::new(),
         insert: vec![QuadTemplate::new(
             Variable::new_unchecked("s"),

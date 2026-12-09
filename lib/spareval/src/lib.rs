@@ -485,7 +485,7 @@ impl QueryEvaluator {
     ///     unreachable!()
     /// };
     /// let results = QueryEvaluator::new()
-    ///     .prepare_delete_insert(&operation, None)
+    ///     .prepare_delete_insert(operation)
     ///     .execute(&dataset)?
     ///     .collect::<Result<Vec<_>, _>>()?;
     /// assert_eq!(
@@ -510,13 +510,11 @@ impl QueryEvaluator {
     pub fn prepare_delete_insert<'a>(
         &'a self,
         operation: &'a DeleteInsertOperation,
-        base_iri: Option<&'a Iri<OxString>>,
     ) -> PreparedDeleteInsertUpdate<'a> {
         let dataset = operation.using.clone().map(Into::into).unwrap_or_default();
         PreparedDeleteInsertUpdate {
             evaluator: self,
             operation,
-            base_iri,
             dataset,
         }
     }
@@ -782,7 +780,7 @@ impl PreparedQuery<'_> {
 ///     unreachable!()
 /// };
 /// let results = QueryEvaluator::new()
-///     .prepare_delete_insert(&operation, None)
+///     .prepare_delete_insert(operation)
 ///     .execute(&dataset)?
 ///     .collect::<Result<Vec<_>, _>>()?;
 /// assert_eq!(
@@ -809,7 +807,6 @@ impl PreparedQuery<'_> {
 pub struct PreparedDeleteInsertUpdate<'a> {
     evaluator: &'a QueryEvaluator,
     operation: &'a DeleteInsertOperation,
-    base_iri: Option<&'a Iri<OxString>>,
     dataset: QueryDatasetSpecification,
 }
 
@@ -839,7 +836,12 @@ impl<'a> PreparedDeleteInsertUpdate<'a> {
         }
         let (solutions, _) = self
             .evaluator
-            .simple_evaluator(dataset, self.dataset, self.base_iri, false)?
+            .simple_evaluator(
+                dataset,
+                self.dataset,
+                self.operation.base_iri.as_ref(),
+                false,
+            )?
             .evaluate_select(&pattern, []);
         Ok(DeleteInsertIter::new(
             solutions?,

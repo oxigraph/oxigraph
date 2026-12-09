@@ -1,0 +1,4 @@
+@prefix : <http://example.com/> .
+
+:first :p <http://example.com/first/item> .
+:second :p <http://example.com/second/item> .
