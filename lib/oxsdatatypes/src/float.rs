@@ -182,7 +182,21 @@ impl FromStr for Float {
 
     #[inline]
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        Ok(f32::from_str(input)?.into())
+        Ok(match input {
+            "INF" | "+INF" => f32::INFINITY,
+            "-INF" => f32::NEG_INFINITY,
+            "NaN" => f32::NAN,
+            // f32::from_str also accepts "inf", "infinity" and "nan" in any case and with a sign
+            _ if matches!(
+                input.trim_start_matches(['+', '-']).as_bytes().first(),
+                Some(b'i' | b'I' | b'n' | b'N')
+            ) =>
+            {
+                f32::from_str("!")?
+            }
+            _ => f32::from_str(input)?,
+        }
+        .into())
     }
 }
 
@@ -337,6 +351,14 @@ mod tests {
         assert_eq!(Float::from_str("+1e20")?.to_string(), "1.0E20");
         assert_eq!(Float::from_str(&f32::MIN.to_string())?, Float::MIN);
         assert_eq!(Float::from_str(&f32::MAX.to_string())?, Float::MAX);
+        for invalid in [
+            "inf", "+inf", "-Inf", "infinity", "Infinity", "nan", "NAN", "+NaN", "-NaN",
+        ] {
+            assert!(
+                Float::from_str(invalid).is_err(),
+                "{invalid} should be invalid"
+            );
+        }
         Ok(())
     }
 

@@ -192,7 +192,21 @@ impl FromStr for Double {
 
     #[inline]
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        Ok(f64::from_str(input)?.into())
+        Ok(match input {
+            "INF" | "+INF" => f64::INFINITY,
+            "-INF" => f64::NEG_INFINITY,
+            "NaN" => f64::NAN,
+            // f64::from_str also accepts "inf", "infinity" and "nan" in any case and with a sign
+            _ if matches!(
+                input.trim_start_matches(['+', '-']).as_bytes().first(),
+                Some(b'i' | b'I' | b'n' | b'N')
+            ) =>
+            {
+                f64::from_str("!")?
+            }
+            _ => f64::from_str(input)?,
+        }
+        .into())
     }
 }
 
@@ -459,6 +473,14 @@ mod tests {
         assert_eq!(Double::from_str("+1e20")?.to_string(), "1.0E20");
         assert_eq!(Double::from_str(&f64::MIN.to_string())?, Double::MIN);
         assert_eq!(Double::from_str(&f64::MAX.to_string())?, Double::MAX);
+        for invalid in [
+            "inf", "+inf", "-Inf", "infinity", "Infinity", "nan", "NAN", "+NaN", "-NaN",
+        ] {
+            assert!(
+                Double::from_str(invalid).is_err(),
+                "{invalid} should be invalid"
+            );
+        }
         Ok(())
     }
 
