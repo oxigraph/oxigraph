@@ -469,7 +469,7 @@ impl QueryEvaluator {
     /// use oxrdf::{Dataset, GraphName, Literal, NamedNode, Quad};
     /// use spareval::{DeleteInsertQuad, QueryEvaluator};
     /// use spargebra::SparqlParser;
-    /// use spargebra::update::GraphUpdateOperation;
+    /// use spargebra::update::UpdateOperation;
     ///
     /// let ex = NamedNode::new("http://example.com")?;
     /// let dataset = Dataset::from_iter([Quad::new(
@@ -481,7 +481,7 @@ impl QueryEvaluator {
     /// let update = SparqlParser::new().parse_update(
     ///     "DELETE { ?s ?p ?o } INSERT { ?s ?p ?o2 } WHERE { ?s ?p ?o BIND(?o +1 AS ?o2) }",
     /// )?;
-    /// let GraphUpdateOperation::DeleteInsert(operation) = &update.operations[0] else {
+    /// let UpdateOperation::DeleteInsert(operation) = &update.operations[0] else {
     ///     unreachable!()
     /// };
     /// let results = QueryEvaluator::new()
@@ -764,7 +764,7 @@ impl PreparedQuery<'_> {
 /// use oxrdf::{Dataset, GraphName, Literal, NamedNode, Quad};
 /// use spareval::{DeleteInsertQuad, QueryEvaluator};
 /// use spargebra::SparqlParser;
-/// use spargebra::update::GraphUpdateOperation;
+/// use spargebra::update::UpdateOperation;
 ///
 /// let ex = NamedNode::new("http://example.com")?;
 /// let dataset = Dataset::from_iter([Quad::new(
@@ -776,7 +776,7 @@ impl PreparedQuery<'_> {
 /// let update = SparqlParser::new().parse_update(
 ///     "DELETE { ?s ?p ?o } INSERT { ?s ?p ?o2 } WHERE { ?s ?p ?o BIND(?o +1 AS ?o2) }",
 /// )?;
-/// let GraphUpdateOperation::DeleteInsert(operation) = &update.operations[0] else {
+/// let UpdateOperation::DeleteInsert(operation) = &update.operations[0] else {
 ///     unreachable!()
 /// };
 /// let results = QueryEvaluator::new()

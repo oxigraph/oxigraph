@@ -7,6 +7,7 @@ use crate::io::{RdfFormat, RdfParser};
 use crate::model::{GraphName as OxGraphName, Quad as OxQuad};
 use crate::sparql::dataset::DatasetView;
 use crate::sparql::error::UpdateEvaluationError;
+use crate::storage::numeric_encoder::{Decoder, EncodedTerm};
 use crate::storage::{Storage, StorageError, StorageReadableTransaction, StorageTransaction};
 use crate::store::{Store, Transaction};
 use rustc_hash::FxHashMap;
@@ -17,7 +18,7 @@ use spargebra::term::{BlankNode, GraphName, GroundQuad, GroundTerm, NamedOrBlank
 use spargebra::term::{GroundTriple, Triple};
 use spargebra::update::{
     ClearOperation, CreateOperation, DeleteDataOperation, DeleteInsertOperation, DropOperation,
-    GraphUpdateOperation, InsertDataOperation, LoadOperation, Update,
+    InsertDataOperation, LoadOperation, Update, UpdateOperation,
 };
 #[cfg(feature = "http-client")]
 use std::time::Duration;
@@ -58,7 +59,7 @@ impl PreparedSparqlUpdate {
             .operations
             .iter()
             .map(|operation| {
-                if let GraphUpdateOperation::DeleteInsert(operation) = operation {
+                if let UpdateOperation::DeleteInsert(operation) = operation {
                     Some(operation.using.clone().map(Into::into).unwrap_or_default())
                 } else {
                     None
@@ -230,6 +231,13 @@ enum UpdateTransaction<'a, 'b> {
     Owned(StorageTransaction<'b>, &'b Storage),
 }
 
+#[derive(Clone, Copy)]
+enum GraphTransfer {
+    Add,
+    Copy,
+    Move,
+}
+
 struct ReadableUpdateEvaluator<'a, 'b> {
     transaction: &'a mut StorageReadableTransaction<'b>,
     query_evaluator: QueryEvaluator,
@@ -240,7 +248,7 @@ struct ReadableUpdateEvaluator<'a, 'b> {
 impl<'a, 'b: 'a> ReadableUpdateEvaluator<'a, 'b> {
     fn eval_all(
         &mut self,
-        updates: &[GraphUpdateOperation],
+        updates: &[UpdateOperation],
         using_datasets: &[Option<QueryDatasetSpecification>],
     ) -> Result<(), UpdateEvaluationError> {
         for (update, using_dataset) in updates.iter().zip(using_datasets) {
@@ -251,29 +259,103 @@ impl<'a, 'b: 'a> ReadableUpdateEvaluator<'a, 'b> {
 
     fn eval(
         &mut self,
-        update: &GraphUpdateOperation,
+        update: &UpdateOperation,
         using_dataset: &Option<QueryDatasetSpecification>,
     ) -> Result<(), UpdateEvaluationError> {
         match update {
-            GraphUpdateOperation::InsertData(op) => {
+            UpdateOperation::InsertData(op) => {
                 self.eval_insert_data(op);
                 Ok(())
             }
-            GraphUpdateOperation::DeleteData(op) => {
+            UpdateOperation::DeleteData(op) => {
                 self.eval_delete_data(op);
                 Ok(())
             }
-            GraphUpdateOperation::DeleteInsert(op) => self.eval_delete_insert(
+            UpdateOperation::DeleteInsert(op) => self.eval_delete_insert(
                 op,
                 using_dataset
                     .as_ref()
                     .unwrap_or(&QueryDatasetSpecification::new()),
             ),
-            GraphUpdateOperation::Load(op) => self.eval_load(op),
-            GraphUpdateOperation::Clear(op) => self.eval_clear(op),
-            GraphUpdateOperation::Create(op) => self.eval_create(op),
-            GraphUpdateOperation::Drop(op) => self.eval_drop(op),
+            UpdateOperation::Load(op) => self.eval_load(op),
+            UpdateOperation::Clear(op) => self.eval_clear(op),
+            UpdateOperation::Create(op) => self.eval_create(op),
+            UpdateOperation::Drop(op) => self.eval_drop(op),
+            UpdateOperation::Add(op) => {
+                self.eval_graph_transfer(GraphTransfer::Add, &op.source, &op.destination, op.silent)
+            }
+            UpdateOperation::Copy(op) => self.eval_graph_transfer(
+                GraphTransfer::Copy,
+                &op.source,
+                &op.destination,
+                op.silent,
+            ),
+            UpdateOperation::Move(op) => self.eval_graph_transfer(
+                GraphTransfer::Move,
+                &op.source,
+                &op.destination,
+                op.silent,
+            ),
         }
+    }
+
+    fn eval_graph_transfer(
+        &mut self,
+        transfer: GraphTransfer,
+        source: &GraphName,
+        destination: &GraphName,
+        silent: bool,
+    ) -> Result<(), UpdateEvaluationError> {
+        if source == destination {
+            return Ok(());
+        }
+
+        // Release the transaction reader before modifying either graph.
+        let quads = {
+            let reader = self.transaction.reader();
+            let source_graph = if let GraphName::NamedNode(source) = source {
+                let source_graph = source.into();
+                if !reader.contains_named_graph(&source_graph)? {
+                    return if silent {
+                        Ok(())
+                    } else {
+                        Err(UpdateEvaluationError::GraphDoesNotExist(source.clone()))
+                    };
+                }
+                source_graph
+            } else {
+                EncodedTerm::DefaultGraph
+            };
+            reader
+                .quads_for_pattern(None, None, None, Some(&source_graph))
+                .map(|quad| reader.decode_quad(&quad?))
+                .collect::<Result<Vec<_>, StorageError>>()?
+        };
+
+        let destination_graph = match destination {
+            GraphName::NamedNode(destination) => destination.clone().into(),
+            GraphName::DefaultGraph => OxGraphName::DefaultGraph,
+        };
+        if matches!(transfer, GraphTransfer::Copy | GraphTransfer::Move) {
+            self.transaction.clear_graph(&destination_graph)?;
+        }
+        if let GraphName::NamedNode(destination) = destination {
+            self.transaction
+                .insert_named_graph(destination.clone().into());
+        }
+        for mut quad in quads {
+            quad.graph_name = destination_graph.clone();
+            self.transaction.insert(quad);
+        }
+        if matches!(transfer, GraphTransfer::Move) {
+            if let GraphName::NamedNode(source) = source {
+                self.transaction
+                    .remove_named_graph(&source.clone().into())?;
+            } else {
+                self.transaction.clear_graph(&OxGraphName::DefaultGraph)?;
+            }
+        }
+        Ok(())
     }
 
     fn eval_insert_data(&mut self, operation: &InsertDataOperation) {
@@ -414,18 +496,18 @@ impl<'a, 'b: 'a> ReadableUpdateEvaluator<'a, 'b> {
 fn update_requires_read(update: &Update) -> bool {
     for (i, op) in update.operations.iter().enumerate() {
         match op {
-            GraphUpdateOperation::InsertData(_)
-            | GraphUpdateOperation::DeleteData(_)
-            | GraphUpdateOperation::Create(CreateOperation { silent: true, .. })
-            | GraphUpdateOperation::Clear(ClearOperation {
+            UpdateOperation::InsertData(_)
+            | UpdateOperation::DeleteData(_)
+            | UpdateOperation::Create(CreateOperation { silent: true, .. })
+            | UpdateOperation::Clear(ClearOperation {
                 graph: GraphTarget::DefaultGraph | GraphTarget::NamedGraphs | GraphTarget::AllGraphs,
                 ..
             })
-            | GraphUpdateOperation::Drop(DropOperation {
+            | UpdateOperation::Drop(DropOperation {
                 graph: GraphTarget::DefaultGraph | GraphTarget::NamedGraphs | GraphTarget::AllGraphs,
                 ..
             }) => (),
-            GraphUpdateOperation::DeleteInsert(_) if i == 0 => (),
+            UpdateOperation::DeleteInsert(_) if i == 0 => (),
             _ => return true,
         }
     }
@@ -443,7 +525,7 @@ struct WriteOnlyUpdateEvaluator<'a, 'b> {
 impl WriteOnlyUpdateEvaluator<'_, '_> {
     fn eval_all(
         &mut self,
-        updates: &[GraphUpdateOperation],
+        updates: &[UpdateOperation],
         using_datasets: &[Option<QueryDatasetSpecification>],
     ) -> Result<(), UpdateEvaluationError> {
         for (update, using_dataset) in updates.iter().zip(using_datasets) {
@@ -455,28 +537,33 @@ impl WriteOnlyUpdateEvaluator<'_, '_> {
 
     fn eval(
         &mut self,
-        update: &GraphUpdateOperation,
+        update: &UpdateOperation,
         using_dataset: &Option<QueryDatasetSpecification>,
     ) -> Result<(), UpdateEvaluationError> {
         match update {
-            GraphUpdateOperation::InsertData(op) => {
+            UpdateOperation::InsertData(op) => {
                 self.eval_insert_data(op);
                 Ok(())
             }
-            GraphUpdateOperation::DeleteData(op) => {
+            UpdateOperation::DeleteData(op) => {
                 self.eval_delete_data(op);
                 Ok(())
             }
-            GraphUpdateOperation::DeleteInsert(op) => self.eval_delete_insert(
+            UpdateOperation::DeleteInsert(op) => self.eval_delete_insert(
                 op,
                 using_dataset
                     .as_ref()
                     .unwrap_or(&QueryDatasetSpecification::new()),
             ),
-            GraphUpdateOperation::Load(op) => self.eval_load(op),
-            GraphUpdateOperation::Clear(op) => self.eval_clear(op),
-            GraphUpdateOperation::Create(op) => self.eval_create(op),
-            GraphUpdateOperation::Drop(op) => self.eval_drop(op),
+            UpdateOperation::Load(op) => self.eval_load(op),
+            UpdateOperation::Clear(op) => self.eval_clear(op),
+            UpdateOperation::Create(op) => self.eval_create(op),
+            UpdateOperation::Drop(op) => self.eval_drop(op),
+            UpdateOperation::Add(_) | UpdateOperation::Copy(_) | UpdateOperation::Move(_) => {
+                Err(UpdateEvaluationError::Unexpected(
+                    "Not possible to transfer graphs using a write-only transaction".into(),
+                ))
+            }
         }
     }
 

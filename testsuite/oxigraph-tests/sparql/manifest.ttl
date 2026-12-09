@@ -70,6 +70,7 @@
     :merged_default_graph_update
     :delete_insert_solution_order
     :update_base_iri_scope
+    :update_graph_transfer_empty
     :repeated_blank_node
     :arithmetic_left_associative
     :arithmetic_signed_literal
@@ -123,6 +124,11 @@
     mf:name "IRI() uses the BASE in scope for each update operation" ;
     mf:action [ ut:request <update_base_iri_scope.ru> ] ;
     mf:result [ ut:data <update_base_iri_scope.ttl> ] .
+
+:update_graph_transfer_empty rdf:type mf:UpdateEvaluationTest ;
+    mf:name "Graph transfers preserve empty destinations and leave targets unchanged for missing SILENT sources" ;
+    mf:action [ ut:request <update_graph_transfer_empty.ru> ] ;
+    mf:result [ ut:data <update_graph_transfer_empty.ttl> ] .
 
 :insert_data_trailing_reifier rdf:type mf:UpdateEvaluationTest ;
     mf:name "INSERT DATA with a trailing reifier inserts both triples into the default graph" ;

@@ -506,7 +506,6 @@ pub enum Update1<'a> {
         graph: Iri<'a>,
     },
     Add {
-        #[expect(dead_code)]
         silent: bool,
         from: GraphOrDefault<'a>,
         to: GraphOrDefault<'a>,
@@ -517,7 +516,6 @@ pub enum Update1<'a> {
         to: GraphOrDefault<'a>,
     },
     Copy {
-        #[expect(dead_code)]
         silent: bool,
         from: GraphOrDefault<'a>,
         to: GraphOrDefault<'a>,
