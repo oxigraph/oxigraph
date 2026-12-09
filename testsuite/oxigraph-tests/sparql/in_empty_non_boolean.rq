@@ -3,4 +3,5 @@ SELECT ?x ?notIn ?in ?constant WHERE {
   BIND((?x NOT IN ()) AS ?notIn)
   BIND((?x IN ()) AS ?in)
   BIND((<http://example.com/i> NOT IN ()) AS ?constant)
+  FILTER(?x NOT IN ())
 }

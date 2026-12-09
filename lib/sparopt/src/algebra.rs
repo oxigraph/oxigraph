@@ -338,9 +338,9 @@ impl From<&AlExpression> for Expression {
                 let left = left.as_ref().into();
                 match right.len() {
                     // The empty list is always false but errors on the left side must still propagate.
-                    // sameTerm is used to evaluate the left side without computing its effective boolean value.
+                    // isIRI is used to evaluate the left side without computing its effective boolean value.
                     0 => Self::if_cond(
-                        Self::same_term(left, false.into()),
+                        Self::FunctionCall(sparql::IS_IRI, vec![left]),
                         false.into(),
                         false.into(),
                     ),
