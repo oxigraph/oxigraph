@@ -7,6 +7,7 @@ use pyo3::exceptions::{PySyntaxError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::pybacked::{PyBackedBytes, PyBackedStr};
+use std::borrow::Cow;
 use std::cmp::max;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -334,7 +335,7 @@ impl PyRdfFormat {
     /// >>> RdfFormat.N_TRIPLES.media_type
     /// 'application/n-triples'
     #[getter]
-    fn media_type(&self) -> &'static str {
+    fn media_type(&self) -> Cow<'static, str> {
         self.inner.media_type()
     }
 

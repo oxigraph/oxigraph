@@ -1,9 +1,9 @@
 //! Utilities to read RDF graphs and datasets.
 
+use crate::RdfSyntaxError;
 use crate::document::DocumentLoader;
 pub use crate::error::RdfParseError;
 use crate::format::RdfFormat;
-use crate::{LoadedDocument, RdfSyntaxError};
 #[cfg(feature = "async-tokio")]
 use oxjsonld::TokioAsyncReaderJsonLdParser;
 use oxjsonld::{
@@ -30,11 +30,9 @@ use oxttl::trig::{ReaderTriGParser, SliceTriGParser, TriGParser, TriGPrefixesIte
 use oxttl::turtle::TokioAsyncReaderTurtleParser;
 use oxttl::turtle::{ReaderTurtleParser, SliceTurtleParser, TurtleParser, TurtlePrefixesIter};
 use std::collections::HashMap;
-use std::error::Error;
 use std::fs::File;
 use std::io;
 use std::io::{Read, Take};
-use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::path::Path;
 #[cfg(feature = "async-tokio")]
 use tokio::io::AsyncRead;
@@ -934,6 +932,7 @@ impl SliceQuadParser<'_> {
     /// use oxrdf::NamedNode;
     /// use oxrdf::vocab::rdf;
     /// use oxrdfio::{JsonLdProfile, JsonLdProfileSet, LoadedDocument, RdfFormat, RdfParser};
+    /// use std::convert::Infallible;
     ///
     /// let file = r#"{
     ///     "@context": "file://context.jsonld",
@@ -948,9 +947,9 @@ impl SliceQuadParser<'_> {
     ///     profile: JsonLdProfileSet::empty(),
     /// })
     /// .for_slice(file)
-    /// .with_document_loader(|url| {
+    /// .with_document_loader(|url: &str, _accepted_formats: &[RdfFormat]| {
     ///     assert_eq!(url, "file://context.jsonld");
-    ///     Ok(LoadedDocument {
+    ///     Ok::<_, Infallible>(LoadedDocument {
     ///         url: "file://context.jsonld".into(),
     ///         content: br#"{"@context":{"schema": "http://schema.org/"}}"#.to_vec(),
     ///         format: RdfFormat::JsonLd {
@@ -966,19 +965,16 @@ impl SliceQuadParser<'_> {
     /// assert_eq!(1, count);
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
-    pub fn with_document_loader(
-        mut self,
-        loader: impl Fn(&str) -> Result<LoadedDocument, Box<dyn Error + Send + Sync>>
-        + Send
-        + Sync
-        + UnwindSafe
-        + RefUnwindSafe
-        + 'static,
-    ) -> Self {
+    pub fn with_document_loader(mut self, loader: impl DocumentLoader) -> Self {
         self.inner = match self.inner {
             SliceQuadParserKind::JsonLd(p) => {
-                SliceQuadParserKind::JsonLd(p.with_load_document_callback(move |iri, _| {
-                    let response = loader(iri)?;
+                SliceQuadParserKind::JsonLd(p.with_load_document_callback(move |iri, options| {
+                    let response = loader.load(
+                        iri,
+                        &[RdfFormat::JsonLd {
+                            profile: options.request_profile,
+                        }],
+                    )?;
                     if !matches!(response.format, RdfFormat::JsonLd { .. }) {
                         return Err(format!(
                             "The JSON-LD context format must be JSON-LD, {} found",
