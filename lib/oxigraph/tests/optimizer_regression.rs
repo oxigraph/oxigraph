@@ -39,7 +39,73 @@ SELECT * WHERE {
 fn optional_on_foreign_key_is_not_quadratic() -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::new()?;
     insert_orders(&store)?;
-    check_optional_on_foreign_key(&store, "LeftJoin(HashBuildRightProbeLeft")
+    check_optional_on_foreign_key(&store, "ForLoopLeftJoin")
+}
+
+#[test]
+fn optional_chain_with_partial_statistics_uses_indexed_lookups()
+-> Result<(), Box<dyn std::error::Error>> {
+    let store = Store::new()?;
+    let selected_reviews = 4_u64;
+    let predicates = (0..9)
+        .map(|i| NamedNode::new(format!("http://example.org/p{i}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let review_for = NamedNode::new("http://example.org/reviewFor")?;
+    let selected = NamedNode::new("http://example.org/selected")?;
+    let other = NamedNode::new("http://example.org/other")?;
+    // The selective anchor has statistics. The other predicates exceed the memory
+    // store's statistics limit, as in the BSBM Explore 5,000 review query.
+    for i in 0..128 {
+        let review = NamedNode::new(format!("http://example.org/review{i}"))?;
+        store.insert(Quad::new(
+            review.clone(),
+            review_for.clone(),
+            if i < selected_reviews {
+                selected.clone()
+            } else {
+                other.clone()
+            },
+            GraphName::DefaultGraph,
+        ))?;
+        for predicate in &predicates {
+            store.insert(Quad::new(
+                review.clone(),
+                predicate.clone(),
+                Literal::from(i),
+                GraphName::DefaultGraph,
+            ))?;
+        }
+    }
+    let (results, explanation) = SparqlEvaluator::new()
+        .parse_query(
+            "PREFIX ex: <http://example.org/>
+             SELECT * WHERE {
+                 ?review ex:reviewFor ex:selected ;
+                     ex:p0 ?v0 ; ex:p1 ?v1 ; ex:p2 ?v2 ; ex:p3 ?v3 ; ex:p4 ?v4 .
+                 OPTIONAL { ?review ex:p5 ?v5 }
+                 OPTIONAL { ?review ex:p6 ?v6 }
+                 OPTIONAL { ?review ex:p7 ?v7 }
+                 OPTIONAL { ?review ex:p8 ?v8 }
+             }",
+        )?
+        .on_store(&store)
+        .compute_statistics()
+        .explain();
+    let QueryResults::Solutions(solutions) = results? else {
+        panic!("expected solutions");
+    };
+    assert_eq!(
+        solutions.collect::<Result<Vec<_>, _>>()?.len(),
+        usize::try_from(selected_reviews)?
+    );
+    let mut buffer = Vec::new();
+    explanation.write_in_json(&mut buffer)?;
+    let explanation: Value = serde_json::from_slice(&buffer)?;
+    assert!(
+        max_quad_pattern_exec_count(&explanation["plan"]) <= selected_reviews,
+        "OPTIONAL should look up the selected reviews, not scan every rating:\n{explanation:#}"
+    );
+    Ok(())
 }
 
 #[test]

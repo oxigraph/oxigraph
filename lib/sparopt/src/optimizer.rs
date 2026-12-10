@@ -35,8 +35,11 @@ impl Optimizer {
         let input_types = VariableTypes::default();
         let query_expression = Self::normalize_pattern(query_expression, &input_types);
         let query_expression = Self::push_graph(query_expression, None, &input_types);
-        let query_expression =
-            JoinReorderer { statistics }.reorder_joins(query_expression, &input_types, true);
+        let query_expression = JoinReorderer {
+            statistics,
+            use_cost_model: true,
+        }
+        .reorder_joins(query_expression, &input_types, true);
         Self::push_filters(query_expression, Vec::new(), &input_types)
     }
 
@@ -836,6 +839,7 @@ impl Optimizer {
 
 struct JoinReorderer<'a, S: ?Sized> {
     statistics: &'a S,
+    use_cost_model: bool,
 }
 
 impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
@@ -880,7 +884,8 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                     .iter()
                     .map(|p| estimate(p, input_types, self.statistics))
                     .collect::<Vec<_>>();
-                let has_statistics = estimates.iter().any(|e| e.has_statistics);
+                let all_data_based =
+                    self.use_cost_model && estimates.iter().all(|e| e.is_data_based);
 
                 // We do greedy join reordering
                 let mut output_cartesian_product_joins = Vec::new();
@@ -918,19 +923,41 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                         if candidates.peek().is_none() {
                             break;
                         }
-                        let left_rows = estimate(&output, input_types, self.statistics).rows;
-                        let (next_id, _, bound_plan) = candidates
+                        let left_estimate = estimate(&output, input_types, self.statistics);
+                        let left_rows = left_estimate.rows;
+                        let candidates = candidates
                             .map(|i| {
+                                let bound = self
+                                    .for_loop_plan(
+                                        &to_reorder[i],
+                                        not_reordered[i].as_ref().filter(|_| all_data_based),
+                                        input_types,
+                                        &output_types,
+                                    )
+                                    .map(|plan| {
+                                        let estimate =
+                                            estimate(&plan, &output_types, self.statistics);
+                                        (plan, estimate)
+                                    });
+                                (i, bound)
+                            })
+                            .collect::<Vec<_>>();
+                        // Compare candidates in the same units. Missing estimates for either
+                        // an unbound scan or a bound lookup require the legacy heuristic.
+                        let use_cost_model = self.use_cost_model
+                            && left_estimate.is_data_based
+                            && candidates.iter().all(|(i, bound)| {
+                                estimates[*i].is_data_based
+                                    && bound
+                                        .as_ref()
+                                        .is_none_or(|(_, estimate)| estimate.is_data_based)
+                            });
+                        let (next_id, _, bound_plan) = candidates
+                            .into_iter()
+                            .map(|(i, bound)| {
                                 let hash = estimates[i];
-                                if let Some(bound) = self.for_loop_plan(
-                                    &to_reorder[i],
-                                    not_reordered[i].as_ref().filter(|_| has_statistics),
-                                    input_types,
-                                    &output_types,
-                                ) {
-                                    let bound_estimate =
-                                        estimate(&bound, &output_types, self.statistics);
-                                    if !has_statistics {
+                                if let Some((bound, bound_estimate)) = bound {
+                                    if !use_cost_model {
                                         return (
                                             i,
                                             left_rows.saturating_mul(bound_estimate.rows),
@@ -943,7 +970,7 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                                         return (i, cost, Some(bound));
                                     }
                                 }
-                                let cost = if has_statistics {
+                                let cost = if use_cost_model {
                                     hash.hash_cost(left_rows)
                                 } else {
                                     hash_join_rows(
@@ -1035,39 +1062,39 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                     if has_common_variables(&left_types, &initial_right_types, input_types) {
                         let left_estimate = estimate(&left, input_types, self.statistics);
                         let right_estimate = estimate(&right, input_types, self.statistics);
-                        let use_for_loop = if left_estimate.has_statistics
-                            || right_estimate.has_statistics
+                        // Only the selected alternative recursively finalizes nested joins.
+                        let (hash, bound) = if self.use_cost_model
+                            && left_estimate.is_data_based
+                            && right_estimate.is_data_based
+                            && replan_for_loop_join_right
                         {
-                            // Only the selected alternative recursively finalizes nested joins.
-                            let (hash, bound) = if replan_for_loop_join_right {
-                                let hash = self.reorder_joins((*right).clone(), input_types, false);
-                                let bound =
-                                    self.reorder_joins((*right).clone(), &left_types, false);
-                                (
-                                    estimate(&hash, input_types, self.statistics),
-                                    estimate(&bound, &left_types, self.statistics),
-                                )
-                            } else {
-                                (
-                                    right_estimate,
-                                    estimate(&right, &left_types, self.statistics),
-                                )
-                            };
+                            let hash = self.reorder_joins((*right).clone(), input_types, false);
+                            let bound = self.reorder_joins((*right).clone(), &left_types, false);
+                            (
+                                estimate(&hash, input_types, self.statistics),
+                                estimate(&bound, &left_types, self.statistics),
+                            )
+                        } else {
+                            (
+                                right_estimate,
+                                estimate(&right, &left_types, self.statistics),
+                            )
+                        };
+                        let use_for_loop = if self.use_cost_model
+                            && left_estimate.is_data_based
+                            && hash.is_data_based
+                            && bound.is_data_based
+                        {
                             hash.cheaper_for_loop(left_estimate.rows, &left, bound)
                                 .is_some()
                         } else {
                             // Pattern-shape estimates alone do not distinguish a rare predicate
                             // from a common one. Keep the existing preference for indexed lookups.
-                            let bound = estimate(&right, &left_types, self.statistics);
                             let keys =
                                 join_key_variables(&left_types, &initial_right_types, input_types);
                             left_estimate.rows.saturating_mul(bound.rows)
-                                <= hash_join_rows(
-                                    left_estimate.rows,
-                                    right_estimate.rows,
-                                    keys.len(),
-                                )
-                                .saturating_mul(100)
+                                <= hash_join_rows(left_estimate.rows, hash.rows, keys.len())
+                                    .saturating_mul(100)
                         };
                         if use_for_loop {
                             let right_for_lateral = self.reorder_joins(
@@ -1133,7 +1160,14 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                 expression,
             ),
             QueryExpression::Filter { inner, expression } => QueryExpression::filter(
-                self.reorder_joins(*inner, input_types, replan_for_loop_join_right),
+                // Filters are pushed into the chosen join tree later. Until their
+                // selectivity is estimated, input sizes overestimate the lookups
+                // remaining after this pushdown.
+                Self {
+                    statistics: self.statistics,
+                    use_cost_model: false,
+                }
+                .reorder_joins(*inner, input_types, replan_for_loop_join_right),
                 expression,
             ),
             QueryExpression::Union { inner } => QueryExpression::union_all(
@@ -1488,7 +1522,9 @@ fn join_key_variables(
 struct Estimate {
     rows: u64,
     cost: u64,
-    has_statistics: bool,
+    // The input sizes are based on data, without an unestimated reduction or
+    // pattern-shape heuristic.
+    is_data_based: bool,
 }
 
 impl Estimate {
@@ -1496,7 +1532,7 @@ impl Estimate {
         Self {
             rows,
             cost: rows,
-            has_statistics: false,
+            is_data_based: false,
         }
     }
 
@@ -1523,14 +1559,14 @@ impl Estimate {
 
     fn hash_join(self, right: Self, keys: &[Variable]) -> Self {
         Self {
-            rows: if self.has_statistics || right.has_statistics {
+            rows: if self.is_data_based && right.is_data_based {
                 self.rows
                     .saturating_mul(right.rows)
                     .div_ceil(hash_join_divisor(keys.len()))
             } else {
                 hash_join_rows(self.rows, right.rows, keys.len())
             },
-            has_statistics: self.has_statistics || right.has_statistics,
+            is_data_based: self.is_data_based && right.is_data_based,
             cost: self.cost.saturating_add(right.hash_cost(self.rows)),
         }
     }
@@ -1569,9 +1605,10 @@ fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
         estimate_plan::<HEURISTIC_ROWS_ONLY>(p, types, statistics)
     };
     match expression {
-        QueryExpression::Values { bindings, .. } => {
-            Estimate::scan(bindings.len().try_into().unwrap())
-        }
+        QueryExpression::Values { bindings, .. } => Estimate {
+            is_data_based: true,
+            ..Estimate::scan(bindings.len().try_into().unwrap())
+        },
         QueryExpression::QuadPattern {
             subject,
             predicate,
@@ -1587,7 +1624,7 @@ fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
                 statistics,
             ) {
                 return Estimate {
-                    has_statistics: true,
+                    is_data_based: true,
                     ..Estimate::scan(size)
                 };
             }
@@ -1628,7 +1665,8 @@ fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
             Estimate {
                 rows: inner.rows.saturating_mul(graphs),
                 cost: inner.cost.saturating_mul(graphs),
-                ..inner
+                is_data_based: inner.is_data_based
+                    && is_named_node_pattern_bound(graph_name, input_types),
             }
         }
         QueryExpression::Join {
@@ -1653,18 +1691,18 @@ fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
             }
             let right_estimate = child(right, input_types);
             let join = left_estimate.hash_join(right_estimate, keys);
-            let rows = if !join.has_statistics {
+            let rows = if !join.is_data_based {
                 hash_join_rows(
                     left_estimate.rows,
                     heuristic_optional_matches(right, input_types),
                     keys.len(),
                 )
-            } else if right_estimate.has_statistics
+            } else if right_estimate.is_data_based
                 && matches!(right.as_ref(), QueryExpression::QuadPattern { .. })
             {
                 let left_types = infer_query_expression_types(left, input_types.clone());
                 let bound = child(right, &left_types);
-                if bound.has_statistics {
+                if bound.is_data_based {
                     left_estimate.rows.saturating_mul(bound.rows)
                 } else {
                     join.rows
@@ -1679,6 +1717,7 @@ fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
         }
         #[cfg(feature = "sep-0006")]
         QueryExpression::Lateral { left, right } => {
+            let has_known_bindings = matches!(left.as_ref(), QueryExpression::Values { .. });
             let left_types = infer_query_expression_types(left, input_types.clone());
             let left = child(left, input_types);
             let bound = match right.as_ref() {
@@ -1688,7 +1727,7 @@ fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
                     ..
                 } if !HEURISTIC_ROWS_ONLY && optional_left.is_empty_singleton() => {
                     let inner = child(right, &left_types);
-                    let rows = if left.has_statistics || inner.has_statistics {
+                    let rows = if left.is_data_based && inner.is_data_based {
                         inner.rows
                     } else {
                         heuristic_optional_matches(right, &left_types)
@@ -1703,33 +1742,46 @@ fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
             Estimate {
                 rows: left.rows.saturating_mul(bound.rows),
                 cost: left.cost.saturating_add(bound.for_loop_cost(left.rows)),
-                has_statistics: left.has_statistics || bound.has_statistics,
+                // A VALUES table can select rare terms. The average lookup size
+                // for a bound variable does not describe this distribution.
+                is_data_based: left.is_data_based && bound.is_data_based && !has_known_bindings,
             }
         }
         QueryExpression::Union { inner } => inner
             .iter()
             .map(|operand| child(operand, input_types))
-            .fold(Estimate::scan(0), |a, b| Estimate {
-                rows: a.rows.saturating_add(b.rows),
-                cost: a.cost.saturating_add(b.cost),
-                has_statistics: a.has_statistics || b.has_statistics,
-            }),
+            .fold(
+                Estimate {
+                    is_data_based: true,
+                    ..Estimate::scan(0)
+                },
+                |a, b| Estimate {
+                    rows: a.rows.saturating_add(b.rows),
+                    cost: a.cost.saturating_add(b.cost),
+                    is_data_based: a.is_data_based && b.is_data_based,
+                },
+            ),
         QueryExpression::Minus { left, right, .. } => {
             let left = child(left, input_types);
             let right = child(right, input_types);
             Estimate {
                 rows: left.rows,
                 cost: left.cost.saturating_add(right.hash_cost(left.rows)),
-                has_statistics: left.has_statistics || right.has_statistics,
+                is_data_based: left.is_data_based && right.is_data_based,
             }
         }
         QueryExpression::Filter { inner, .. }
-        | QueryExpression::Extend { inner, .. }
+        | QueryExpression::Group { inner, .. }
+        | QueryExpression::Distinct { inner }
+        | QueryExpression::Reduced { inner } => Estimate {
+            // Their output cardinality is not estimated yet. The input row
+            // count can greatly overestimate the number of subsequent lookups.
+            is_data_based: false,
+            ..child(inner, input_types)
+        },
+        QueryExpression::Extend { inner, .. }
         | QueryExpression::OrderBy { inner, .. }
-        | QueryExpression::Project { inner, .. }
-        | QueryExpression::Distinct { inner, .. }
-        | QueryExpression::Reduced { inner, .. }
-        | QueryExpression::Group { inner, .. } => child(inner, input_types),
+        | QueryExpression::Project { inner, .. } => child(inner, input_types),
         QueryExpression::Service { inner, .. } => {
             estimate_plan::<HEURISTIC_ROWS_ONLY>(inner, input_types, &NoStatistics)
         }
@@ -2018,6 +2070,53 @@ mod tests {
             estimate(&quad_named_graph, &unbound_types, &NoStatistics).rows,
             bound_size
         );
+    }
+
+    #[cfg(feature = "sep-0006")]
+    #[test]
+    fn missing_lookup_statistics_keep_legacy_join_selection() {
+        use crate::Precision;
+        use spargebra::{Query, SparqlParser};
+
+        struct Counts;
+
+        impl Statistics for Counts {
+            fn quad_count(
+                &self,
+                _subject: Option<&Term>,
+                predicate: Option<&NamedNode>,
+                _object: Option<&Term>,
+                _graph_name: Option<&GraphName>,
+            ) -> Precision<u64> {
+                if predicate.is_some_and(|p| p.as_str() == "urn:left") {
+                    Precision::Inexact(500)
+                } else {
+                    Precision::Inexact(1_000)
+                }
+            }
+        }
+
+        // Both scans have statistics, but estimating a lookup with ?s bound also
+        // requires distinct subject counts, which this provider does not have.
+        for sparql in [
+            "SELECT * WHERE { ?s <urn:left> ?x . ?s <urn:right> ?y }",
+            "SELECT * WHERE { ?s <urn:left> ?x OPTIONAL { ?s <urn:right> ?y } }",
+        ] {
+            let Query::Select(query) = SparqlParser::new().parse_query(sparql).unwrap() else {
+                unreachable!()
+            };
+            let optimized =
+                Optimizer::optimize_query_expression_with((&query.expression).into(), &Counts);
+            let optimized = if let QueryExpression::Project { inner, .. } = optimized {
+                *inner
+            } else {
+                optimized
+            };
+            assert!(
+                matches!(optimized, QueryExpression::Lateral { .. }),
+                "expected indexed lookups for query: {sparql}, got: {optimized:?}"
+            );
+        }
     }
 
     #[cfg(feature = "sep-0006")]
