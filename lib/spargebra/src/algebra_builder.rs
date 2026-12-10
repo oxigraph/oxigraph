@@ -1759,10 +1759,7 @@ impl<'a> AlgebraBuilder<'a> {
                 ast::Update1::Load { silent, from, to } => LoadOperation {
                     silent,
                     source: self.build_named_node(from)?,
-                    destination: to
-                        .map(|i| self.build_named_node(i))
-                        .transpose()?
-                        .map_or(GraphName::DefaultGraph, GraphName::NamedNode),
+                    destination: to.map(|i| self.build_named_node(i)).transpose()?,
                 }
                 .into(),
                 ast::Update1::Clear { silent, graph } => ClearOperation {

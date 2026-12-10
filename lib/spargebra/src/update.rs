@@ -442,7 +442,7 @@ impl From<DeleteInsertOperation> for UpdateOperation {
 pub struct LoadOperation {
     pub silent: bool,
     pub source: NamedNode,
-    pub destination: GraphName,
+    pub destination: Option<NamedNode>,
 }
 
 impl LoadOperation {
@@ -452,8 +452,10 @@ impl LoadOperation {
         if self.silent {
             f.write_str("silent ")?;
         }
-        write!(f, "{} ", self.source)?;
-        self.destination.fmt_sse(f)?;
+        write!(f, "{}", self.source)?;
+        if let Some(destination) = &self.destination {
+            write!(f, " {destination}")?;
+        }
         f.write_str(")")
     }
 }
@@ -465,8 +467,8 @@ impl fmt::Display for LoadOperation {
             f.write_str("SILENT ")?;
         }
         write!(f, "{}", self.source)?;
-        if self.destination != GraphName::DefaultGraph {
-            write!(f, " INTO GRAPH {}", self.destination)?;
+        if let Some(destination) = &self.destination {
+            write!(f, " INTO GRAPH {destination}")?;
         }
         Ok(())
     }
