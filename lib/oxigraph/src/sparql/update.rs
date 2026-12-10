@@ -404,7 +404,7 @@ impl<'a, 'b: 'a> ReadableUpdateEvaluator<'a, 'b> {
         ) {
             Ok(quads) => {
                 // We insert the named graph explicitly to work even if the input is empty
-                if let GraphName::NamedNode(graph_name) = &operation.destination {
+                if let Some(graph_name) = &operation.destination {
                     self.transaction
                         .insert_named_graph(graph_name.clone().into());
                 }
@@ -618,7 +618,7 @@ impl WriteOnlyUpdateEvaluator<'_, '_> {
         ) {
             Ok(quads) => {
                 // We insert the named graph explicitly to work even if the input is empty
-                if let GraphName::NamedNode(graph_name) = &operation.destination {
+                if let Some(graph_name) = &operation.destination {
                     self.transaction
                         .insert_named_graph(graph_name.clone().into());
                 }
@@ -694,22 +694,24 @@ fn eval_load(
     operation: &LoadOperation,
     client: &HttpClient,
 ) -> Result<Vec<OxQuad>, UpdateEvaluationError> {
+    let accept = if operation.destination.is_some() {
+        "application/n-triples, text/turtle, application/rdf+xml, application/ld+json"
+    } else {
+        "application/n-quads, application/n-triples, application/trig, text/turtle, application/rdf+xml, application/ld+json"
+    };
     let (content_type, body) = client
-        .get(
-            operation.source.as_str(),
-            "application/n-triples, text/turtle, application/rdf+xml",
-        )
+        .get(operation.source.as_str(), accept)
         .map_err(|e| UpdateEvaluationError::Service(Box::new(e)))?;
     let format = RdfFormat::from_media_type(&content_type)
         .ok_or_else(|| UpdateEvaluationError::UnsupportedContentType(content_type))?;
-    let to_graph_name = match &operation.destination {
-        GraphName::NamedNode(graph_name) => graph_name.clone().into(),
-        GraphName::DefaultGraph => OxGraphName::DefaultGraph,
-    };
-    Ok(RdfParser::from_format(format)
+    let mut parser = RdfParser::from_format(format);
+    if let Some(destination) = operation.destination.clone() {
+        parser = parser
+            .with_default_graph(destination)
+            .without_named_graphs();
+    }
+    Ok(parser
         .rename_blank_nodes()
-        .without_named_graphs()
-        .with_default_graph(to_graph_name)
         .with_base_iri(operation.source.as_str())
         .map_err(|e| {
             UpdateEvaluationError::Unexpected(
