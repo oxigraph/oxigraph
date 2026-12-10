@@ -331,7 +331,13 @@ impl fmt::Display for DescribeQuery {
 
         f.write_str("DESCRIBE ")?;
         if select_variables.is_empty() && iris.is_empty() {
-            writeln!(f, " *")?;
+            // We make sure there is no in-scope variable, if yes, it's not serializable
+            let mut with_in_scope = false;
+            pattern.on_in_scope_variable(|_| with_in_scope = true);
+            if with_in_scope {
+                return Err(fmt::Error);
+            }
+            f.write_str(" *")?;
         }
         for variable in select_variables {
             write!(f, " {variable}")?;
