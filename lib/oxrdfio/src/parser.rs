@@ -692,10 +692,7 @@ impl<R: Read> ReaderQuadParser<R> {
                         )
                         .into());
                     }
-                    Ok(JsonLdRemoteDocument {
-                        document: response.content,
-                        document_url: response.url.into(),
-                    })
+                    Ok(JsonLdRemoteDocument::new(response.content, response.url))
                 }))
             }
             i => i,
@@ -989,10 +986,7 @@ impl SliceQuadParser<'_> {
                         )
                         .into());
                     }
-                    Ok(JsonLdRemoteDocument {
-                        document: response.content,
-                        document_url: response.url.into(),
-                    })
+                    Ok(JsonLdRemoteDocument::new(response.content, response.url))
                 }))
             }
             i => i,

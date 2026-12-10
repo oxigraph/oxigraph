@@ -2785,7 +2785,7 @@ impl<'a> LiteralSortKey<'a> {
         const SECONDS_PER_DAY: i64 = 86_400;
         // Measure months from a fixed calendar date. A Gregorian cycle has an exact
         // length, so only the remaining months need date arithmetic.
-        let reference = DateTime::from_be_bytes([0; _]); // 0001-01-01T00:00:00Z
+        let reference = DateTime::from_be_bytes([0; 18]); // 0001-01-01T00:00:00Z
         let months = duration.years() * 12 + duration.months();
         let cycles = i128::from(months.div_euclid(MONTHS_PER_CYCLE));
         let remaining_months = YearMonthDuration::new(months.rem_euclid(MONTHS_PER_CYCLE));

@@ -384,10 +384,10 @@ fn parse_json_ld(
         .with_base_iri(base_url.unwrap_or(url))?
         .for_slice(&read_file_to_string(url)?)
         .with_load_document_callback(|url, _| {
-            Ok(JsonLdRemoteDocument {
-                document: read_file_to_string(url)?.into(),
-                document_url: OxString::new_owned(url),
-            })
+            Ok(JsonLdRemoteDocument::new(
+                read_file_to_string(url)?,
+                OxString::new_owned(url),
+            ))
         })
         .collect())
 }

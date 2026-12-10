@@ -1,0 +1,7 @@
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+ASK {
+  FILTER(isNumeric("INF"^^xsd:double) && isNumeric("-INF"^^xsd:float) && isNumeric("NaN"^^xsd:double))
+  FILTER(!isNumeric("inf"^^xsd:double) && !isNumeric("Infinity"^^xsd:float) && !isNumeric("nan"^^xsd:double))
+  BIND(xsd:double("infinity") AS ?cast)
+  FILTER(!BOUND(?cast))
+}

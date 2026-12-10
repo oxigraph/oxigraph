@@ -381,10 +381,10 @@ impl<R: Read> ReaderJsonLdParser<R> {
     ///     .for_reader(file.as_bytes())
     ///     .with_load_document_callback(|url, _options| {
     ///         assert_eq!(url, "file://context.jsonld");
-    ///         Ok(JsonLdRemoteDocument {
-    ///             document: br#"{"@context":{"schema": "http://schema.org/"}}"#.to_vec(),
-    ///             document_url: "file://context.jsonld".into(),
-    ///         })
+    ///         Ok(JsonLdRemoteDocument::new(
+    ///             br#"{"@context":{"schema": "http://schema.org/"}}"#,
+    ///             "file://context.jsonld",
+    ///         ))
     ///     })
     /// {
     ///     let quad = quad?;
@@ -678,10 +678,10 @@ impl SliceJsonLdParser<'_> {
     ///     .for_slice(file)
     ///     .with_load_document_callback(|url, _options| {
     ///         assert_eq!(url, "file://context.jsonld");
-    ///         Ok(JsonLdRemoteDocument {
-    ///             document: br#"{"@context":{"schema": "http://schema.org/"}}"#.to_vec(),
-    ///             document_url: "file://context.jsonld".into(),
-    ///         })
+    ///         Ok(JsonLdRemoteDocument::new(
+    ///             br#"{"@context":{"schema": "http://schema.org/"}}"#,
+    ///             "file://context.jsonld",
+    ///         ))
     ///     })
     /// {
     ///     let quad = quad?;

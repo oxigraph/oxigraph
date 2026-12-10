@@ -337,7 +337,13 @@ impl From<&AlExpression> for Expression {
             AlExpression::In(left, right) => {
                 let left = left.as_ref().into();
                 match right.len() {
-                    0 => Self::if_cond(left, false.into(), false.into()),
+                    // The empty list is always false but errors on the left side must still propagate.
+                    // isIRI is used to evaluate the left side without computing its effective boolean value.
+                    0 => Self::if_cond(
+                        Self::FunctionCall(sparql::IS_IRI, vec![left]),
+                        false.into(),
+                        false.into(),
+                    ),
                     1 => Self::equal(left, (&right[0]).into()),
                     _ => Self::Or(
                         right

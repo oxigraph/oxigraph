@@ -644,7 +644,6 @@ struct TsvInnerSolutionsParser {
 }
 
 impl TsvInnerSolutionsParser {
-    #[expect(clippy::unwrap_in_result)]
     pub fn parse_next(
         &self,
         line: &str,
@@ -661,28 +660,22 @@ impl TsvInnerSolutionsParser {
                     Ok(None)
                 } else {
                     Ok(Some(Term::from_str(v).map_err(|e| {
-                        let start_position_char = line
-                            .split('\t')
-                            .take(i)
-                            .map(|c| c.chars().count() + 1)
-                            .sum::<usize>();
-                        let start_position_bytes =
-                            line.split('\t').take(i).map(|c| c.len() + 1).sum::<usize>();
+                        let start_column = u64::try_from(
+                            line.split('\t').take(i).map(|c| c.len() + 1).sum::<usize>(),
+                        )
+                        .unwrap();
+                        let end_column = start_column + u64::try_from(v.len()).unwrap();
                         QueryResultsSyntaxError::term(
                             e,
                             v.into(),
                             TextPosition {
                                 line: self.line_reader.line_count - 1,
-                                column: start_position_char.try_into().unwrap(),
-                                offset: self.line_reader.last_line_start
-                                    + u64::try_from(start_position_bytes).unwrap(),
+                                column: start_column,
+                                offset: self.line_reader.last_line_start + start_column,
                             }..TextPosition {
                                 line: self.line_reader.line_count - 1,
-                                column: (start_position_char + v.chars().count())
-                                    .try_into()
-                                    .unwrap(),
-                                offset: self.line_reader.last_line_start
-                                    + u64::try_from(start_position_bytes + v.len()).unwrap(),
+                                column: end_column,
+                                offset: self.line_reader.last_line_start + end_column,
                             },
                         )
                     })?))
@@ -708,7 +701,7 @@ impl TsvInnerSolutionsParser {
                     offset: self.line_reader.last_line_start,
                 }..TextPosition {
                     line: self.line_reader.line_count - 1,
-                    column: line.chars().count().try_into().unwrap(),
+                    column: self.line_reader.last_line_end - self.line_reader.last_line_start,
                     offset: self.line_reader.last_line_end,
                 },
             ))
