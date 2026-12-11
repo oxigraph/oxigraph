@@ -390,6 +390,15 @@ impl fmt::Display for DeleteInsertOperation {
         if let Some(base_iri) = &self.base_iri {
             writeln!(f, "BASE <{base_iri}>")?;
         }
+        let mut using = self.using.as_ref();
+        if let Some([graph]) = using
+            .filter(|dataset| dataset.named.is_none())
+            .map(|dataset| dataset.default.as_slice())
+        {
+            // A bare WITH leaves named graphs unrestricted
+            writeln!(f, "WITH {graph}")?;
+            using = None;
+        }
         if !self.delete.is_empty() {
             writeln!(f, "DELETE {{")?;
             for quad in &self.delete {
@@ -404,7 +413,7 @@ impl fmt::Display for DeleteInsertOperation {
             }
             writeln!(f, "}}")?;
         }
-        if let Some(using) = &self.using {
+        if let Some(using) = using {
             for g in &using.default {
                 writeln!(f, "USING {g}")?;
             }
