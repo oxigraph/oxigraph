@@ -93,7 +93,7 @@ impl QueryEvaluator {
         #[cfg_attr(not(feature = "geosparql"), expect(unused_mut))]
         let mut custom_functions = CustomFunctionRegistry::default();
         #[cfg(feature = "geosparql")]
-        for (name, implementation) in GEOSPARQL_EXTENSION_FUNCTIONS {
+        for (name, implementation) in GEOSPARQL_EXTENSION_FUNCTIONS.iter().cloned() {
             custom_functions.insert(name, Arc::new(implementation));
         }
         Self {
