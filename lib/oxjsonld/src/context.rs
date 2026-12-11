@@ -91,13 +91,13 @@ pub struct JsonLdRemoteDocument {
     /// The retrieved document
     document: Vec<u8>,
     /// The final URL of the loaded document. This is important to handle HTTP redirects properly
-    document_url: OxString,
+    document_url: String,
 }
 
 impl JsonLdRemoteDocument {
     /// Builds a new document based on its content and its final URL.
     #[inline]
-    pub fn new(document: impl Into<Vec<u8>>, document_url: impl Into<OxString>) -> Self {
+    pub fn new(document: impl Into<Vec<u8>>, document_url: impl Into<String>) -> Self {
         Self {
             document: document.into(),
             document_url: document_url.into(),
@@ -1424,7 +1424,7 @@ impl JsonLdContextProcessor {
                 JsonLdErrorCode::InvalidRemoteContext,
             ));
         };
-        let document_url = Iri::parse(context_document.document_url).ok();
+        let document_url = Iri::parse(context_document.document_url.into()).ok();
         remote_context_cache.insert(url, (document_url.clone(), loaded_context.clone()));
         Ok((document_url, loaded_context))
     }
