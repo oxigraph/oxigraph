@@ -276,7 +276,10 @@ impl<W: Write> WriterSolutionsSerializer<W> {
     /// let mut buffer = Vec::new();
     /// let mut serializer = json_serializer.serialize_solutions_to_writer(&mut buffer, vec![Variable::new("foo")?, Variable::new("bar")?])?;
     /// serializer.serialize(once((&Variable::new("foo")?, &Literal::from("test").into())))?;
-    /// serializer.serialize(&QuerySolution::from((vec![Variable::new("bar")?], vec![Some(Literal::from("test").into())])))?;
+    /// serializer.serialize(&QuerySolution::new(
+    ///     vec![Variable::new("bar")?],
+    ///     vec![Some(Literal::from("test").into())],
+    /// )?)?;
     /// serializer.finish()?;
     /// assert_eq!(buffer, br#"{"head":{"vars":["foo","bar"]},"results":{"bindings":[{"foo":{"type":"literal","value":"test"}},{"bar":{"type":"literal","value":"test"}}]}}"#);
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
@@ -373,7 +376,10 @@ impl<W: AsyncWrite + Unpin> TokioAsyncWriterSolutionsSerializer<W> {
     /// let mut buffer = Vec::new();
     /// let mut serializer = json_serializer.serialize_solutions_to_tokio_async_write(&mut buffer, vec![Variable::new("foo")?, Variable::new("bar")?]).await?;
     /// serializer.serialize(once((&Variable::new("foo")?, &Literal::from("test").into()))).await?;
-    /// serializer.serialize(&QuerySolution::from((vec![Variable::new("bar")?], vec![Some(Literal::from("test").into())]))).await?;
+    /// serializer.serialize(&QuerySolution::new(
+    ///     vec![Variable::new("bar")?],
+    ///     vec![Some(Literal::from("test").into())],
+    /// )?).await?;
     /// serializer.finish().await?;
     /// assert_eq!(buffer, br#"{"head":{"vars":["foo","bar"]},"results":{"bindings":[{"foo":{"type":"literal","value":"test"}},{"bar":{"type":"literal","value":"test"}}]}}"#);
     /// # Ok(())

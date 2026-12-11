@@ -391,7 +391,7 @@ impl<R: Read> Iterator for ReaderSolutionsParser<R> {
                 ReaderSolutionsParserKind::Tsv(reader) => reader.parse_next(),
             }
             .transpose()?
-            .map(|values| (Arc::clone(&self.variables), values).into()),
+            .map(|values| QuerySolution::new_unchecked(Arc::clone(&self.variables), values)),
         )
     }
 }
@@ -520,7 +520,7 @@ impl<R: AsyncRead + Unpin> TokioAsyncReaderSolutionsParser<R> {
                 TokioAsyncReaderSolutionsParserKind::Tsv(reader) => reader.parse_next().await,
             }
             .transpose()?
-            .map(|values| (Arc::clone(&self.variables), values).into()),
+            .map(|values| QuerySolution::new_unchecked(Arc::clone(&self.variables), values)),
         )
     }
 }
@@ -631,7 +631,7 @@ impl Iterator for SliceSolutionsParser<'_> {
                 SliceSolutionsParserKind::Tsv(reader) => reader.parse_next(),
             }
             .transpose()?
-            .map(|values| (Arc::clone(&self.variables), values).into()),
+            .map(|values| QuerySolution::new_unchecked(Arc::clone(&self.variables), values)),
         )
     }
 }

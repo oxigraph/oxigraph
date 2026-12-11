@@ -1,6 +1,7 @@
 //! Definition of [`QuerySolution`] structure and associated utility constructions.
 
 use oxrdf::{Term, Variable};
+use std::collections::HashSet;
 use std::fmt;
 use std::iter::Zip;
 use std::ops::Index;
@@ -14,7 +15,10 @@ use std::sync::Arc;
 /// use sparesults::QuerySolution;
 /// use oxrdf::{Variable, Literal};
 ///
-/// let solution = QuerySolution::from((vec![Variable::new("foo")?, Variable::new("bar")?], vec![Some(Literal::from(1).into()), None]));
+/// let solution = QuerySolution::new(
+///     vec![Variable::new("foo")?, Variable::new("bar")?],
+///     vec![Some(Literal::from(1).into()), None],
+/// )?;
 /// assert_eq!(solution.get("foo"), Some(&Literal::from(1).into())); // Get the value of the variable ?foo if it exists (here yes).
 /// assert_eq!(solution.get(1), None); // Get the value of the second column if it exists (here no).
 /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
@@ -26,16 +30,48 @@ pub struct QuerySolution {
 }
 
 impl QuerySolution {
+    /// Builds a solution from distinct variables and an equally sized list of values.
+    ///
+    /// Use `None` for an unbound variable.
+    #[inline]
+    pub fn new(
+        variables: impl Into<Arc<[Variable]>>,
+        values: impl Into<Vec<Option<Term>>>,
+    ) -> Result<Self, QuerySolutionConstructionError> {
+        let variables = variables.into();
+        let values = values.into();
+        if variables.len() != values.len() || !are_variables_distinct(&variables) {
+            return Err(QuerySolutionConstructionError);
+        }
+        Ok(Self::new_unchecked(variables, values))
+    }
+
+    /// Builds a solution from distinct variables and an equally sized list of values.
+    ///
+    /// Use [`QuerySolution::new`] to validate the input.
+    ///
+    /// Use `None` for an unbound variable.
+    #[inline]
+    pub fn new_unchecked(
+        variables: impl Into<Arc<[Variable]>>,
+        values: impl Into<Vec<Option<Term>>>,
+    ) -> Self {
+        Self {
+            variables: variables.into(),
+            values: values.into(),
+        }
+    }
+
     /// Returns a value for a given position in the tuple ([`usize`](std::usize)) or a given variable name ([`&str`](std::str), [`Variable`] or [`&Variable`](Variable)).
     ///
     /// ```
     /// use oxrdf::{Literal, Variable};
     /// use sparesults::QuerySolution;
     ///
-    /// let solution = QuerySolution::from((
+    /// let solution = QuerySolution::new(
     ///     vec![Variable::new("foo")?, Variable::new("bar")?],
     ///     vec![Some(Literal::from(1).into()), None],
-    /// ));
+    /// )?;
     /// let foo = Variable::new("foo")?;
     /// assert_eq!(solution.get(&foo), Some(&Literal::from(1).into()));
     /// assert_eq!(Some(&solution[&foo]), solution.get(&foo));
@@ -56,10 +92,10 @@ impl QuerySolution {
     /// use oxrdf::{Literal, Variable};
     /// use sparesults::QuerySolution;
     ///
-    /// let solution = QuerySolution::from((
+    /// let solution = QuerySolution::new(
     ///     vec![Variable::new("foo")?, Variable::new("bar")?],
     ///     vec![Some(Literal::from(1).into()), None],
-    /// ));
+    /// )?;
     /// assert_eq!(solution.len(), 2);
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
@@ -74,16 +110,16 @@ impl QuerySolution {
     /// use oxrdf::{Literal, Variable};
     /// use sparesults::QuerySolution;
     ///
-    /// let solution = QuerySolution::from((
+    /// let solution = QuerySolution::new(
     ///     vec![Variable::new("foo")?, Variable::new("bar")?],
     ///     vec![Some(Literal::from(1).into()), None],
-    /// ));
+    /// )?;
     /// assert!(!solution.is_empty());
     ///
-    /// let empty_solution = QuerySolution::from((
+    /// let empty_solution = QuerySolution::new(
     ///     vec![Variable::new("foo")?, Variable::new("bar")?],
     ///     vec![None, None],
-    /// ));
+    /// )?;
     /// assert!(empty_solution.is_empty());
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
@@ -98,10 +134,10 @@ impl QuerySolution {
     /// use oxrdf::{Literal, Variable};
     /// use sparesults::QuerySolution;
     ///
-    /// let solution = QuerySolution::from((
+    /// let solution = QuerySolution::new(
     ///     vec![Variable::new("foo")?, Variable::new("bar")?],
     ///     vec![Some(Literal::from(1).into()), None],
-    /// ));
+    /// )?;
     /// assert_eq!(
     ///     solution.iter().collect::<Vec<_>>(),
     ///     vec![(&Variable::new("foo")?, &Literal::from(1).into())]
@@ -119,10 +155,10 @@ impl QuerySolution {
     /// use oxrdf::{Literal, Variable};
     /// use sparesults::QuerySolution;
     ///
-    /// let solution = QuerySolution::from((
+    /// let solution = QuerySolution::new(
     ///     vec![Variable::new("foo")?, Variable::new("bar")?],
     ///     vec![Some(Literal::from(1).into()), None],
-    /// ));
+    /// )?;
     /// assert_eq!(solution.values(), &[Some(Literal::from(1).into()), None]);
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
@@ -137,10 +173,10 @@ impl QuerySolution {
     /// use oxrdf::{Literal, Variable};
     /// use sparesults::QuerySolution;
     ///
-    /// let solution = QuerySolution::from((
+    /// let solution = QuerySolution::new(
     ///     vec![Variable::new("foo")?, Variable::new("bar")?],
     ///     vec![Some(Literal::from(1).into()), None],
-    /// ));
+    /// )?;
     /// assert_eq!(
     ///     solution.variables(),
     ///     &[Variable::new("foo")?, Variable::new("bar")?]
@@ -150,16 +186,6 @@ impl QuerySolution {
     #[inline]
     pub fn variables(&self) -> &[Variable] {
         &self.variables
-    }
-}
-
-impl<V: Into<Arc<[Variable]>>, S: Into<Vec<Option<Term>>>> From<(V, S)> for QuerySolution {
-    #[inline]
-    fn from((v, s): (V, S)) -> Self {
-        Self {
-            variables: v.into(),
-            values: s.into(),
-        }
     }
 }
 
@@ -241,16 +267,21 @@ impl fmt::Debug for QuerySolution {
     }
 }
 
+/// An error raised during [`QuerySolution`] construction.
+#[derive(Debug, thiserror::Error)]
+#[error("The query solution is invalid")]
+pub struct QuerySolutionConstructionError;
+
 /// An iterator over [`QuerySolution`] bound variables.
 ///
 /// ```
 /// use oxrdf::{Literal, Variable};
 /// use sparesults::QuerySolution;
 ///
-/// let solution = QuerySolution::from((
+/// let solution = QuerySolution::new(
 ///     vec![Variable::new("foo")?, Variable::new("bar")?],
 ///     vec![Some(Literal::from(1).into()), None],
-/// ));
+/// )?;
 /// assert_eq!(
 ///     solution.iter().collect::<Vec<_>>(),
 ///     vec![(&Variable::new("foo")?, &Literal::from(1).into())]
@@ -313,4 +344,10 @@ impl VariableSolutionIndex for Variable {
     fn index(self, solution: &QuerySolution) -> Option<usize> {
         VariableSolutionIndex::index(&self, solution)
     }
+}
+
+#[inline]
+fn are_variables_distinct(variables: &[Variable]) -> bool {
+    let mut seen = HashSet::with_capacity(variables.len());
+    variables.iter().all(|variable| seen.insert(variable))
 }
