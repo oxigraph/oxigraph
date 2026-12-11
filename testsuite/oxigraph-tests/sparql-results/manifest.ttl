@@ -21,6 +21,9 @@
     :results_json_trailing_boolean
     :results_xml_truncated_boolean
     :results_xml_trailing_boolean
+    :results_xml_truncated_solutions
+    :results_xml_unclosed_sparql_solutions
+    :results_xml_trailing_solutions
     :late_head
     ) .
 
@@ -77,6 +80,18 @@
 :results_xml_trailing_boolean rdf:type ox:NegativeXmlResultsSyntaxTest ;
     mf:name "Boolean results reject trailing XML content" ;
     mf:action <trailing_boolean.srx> .
+
+:results_xml_truncated_solutions rdf:type ox:NegativeXmlResultsSyntaxTest ;
+    mf:name "Solutions require a closed <results> tag" ;
+    mf:action <truncated_solutions.srx> .
+
+:results_xml_unclosed_sparql_solutions rdf:type ox:NegativeXmlResultsSyntaxTest ;
+    mf:name "Solutions require a closed <sparql> tag" ;
+    mf:action <unclosed_sparql_solutions.srx> .
+
+:results_xml_trailing_solutions rdf:type ox:NegativeXmlResultsSyntaxTest ;
+    mf:name "Solutions reject trailing XML content" ;
+    mf:action <trailing_solutions.srx> .
 
 :late_head rdf:type ox:PositiveJsonResultsSyntaxTest ;
     mf:name "head after the list of results" ;

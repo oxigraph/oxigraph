@@ -299,6 +299,7 @@ impl<R: Read> ReaderXmlSolutionsParser<R> {
             self.reader_buffer.clear();
             let event = self.reader.read_event_into(&mut self.reader_buffer)?;
             if event == Event::Eof {
+                self.inner.end()?;
                 return Ok(None);
             }
             if let Some(solution) = self.inner.read_event(event)? {
@@ -372,6 +373,7 @@ impl<R: AsyncRead + Unpin> TokioAsyncReaderXmlSolutionsParser<R> {
                 .read_event_into_async(&mut self.reader_buffer)
                 .await?;
             if event == Event::Eof {
+                self.inner.end()?;
                 return Ok(None);
             }
             if let Some(solution) = self.inner.read_event(event)? {
@@ -454,6 +456,7 @@ impl SliceXmlSolutionsParser<'_> {
             self.reader_buffer.clear();
             let event = self.reader.read_event_into(&mut self.reader_buffer)?;
             if event == Event::Eof {
+                self.inner.end()?;
                 return Ok(None);
             }
             if let Some(solution) = self.inner.read_event(event)? {
@@ -1095,6 +1098,25 @@ impl XmlInnerSolutionsParser {
             .into()),
         }
     }
+
+    /// Fails once if the document ends with the `<results>` or `<sparql>` tag still open, or with text after them.
+    fn end(&mut self) -> Result<(), QueryResultsSyntaxError> {
+        if !take(&mut self.state_stack).is_empty() {
+            self.text_buffer.clear();
+            Err(QueryResultsSyntaxError::msg(
+                "Unexpected early file end. The <results> and <sparql> tags must be closed",
+            ))
+        } else if take(&mut self.text_buffer)
+            .trim_matches(['\t', '\n', '\r', ' '])
+            .is_empty()
+        {
+            Ok(())
+        } else {
+            Err(QueryResultsSyntaxError::msg(
+                "Extra XML is not allowed at the end of the document",
+            ))
+        }
+    }
 }
 
 fn build_literal(
@@ -1203,5 +1225,60 @@ fn map_xml_error(error: Error) -> io::Error {
             Arc::try_unwrap(error).unwrap_or_else(|error| io::Error::new(error.kind(), error))
         }
         _ => io::Error::new(io::ErrorKind::InvalidData, error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UNCLOSED_RESULTS: &str = r#"<sparql xmlns="http://www.w3.org/2005/sparql-results#"><head><variable name="s"/></head><results><result><binding name="s"><literal>one</literal></binding></result>"#;
+    const INCOMPLETE_ENDS: [&str; 4] = [
+        "",
+        "</results>",
+        "</results></sparql>junk",
+        r#"<result><binding name="s"><literal>tw"#,
+    ];
+
+    #[test]
+    fn slice_solutions_require_complete_document() {
+        let data = format!("{UNCLOSED_RESULTS}</results></sparql>\n<!-- end --><?end?>\n");
+        let SliceXmlQueryResultsParserOutput::Solutions { mut solutions, .. } =
+            SliceXmlQueryResultsParserOutput::read(data.as_bytes()).unwrap()
+        else {
+            unreachable!()
+        };
+        assert!(solutions.parse_next().unwrap().is_some());
+        assert!(solutions.parse_next().unwrap().is_none());
+
+        for end in INCOMPLETE_ENDS {
+            let data = format!("{UNCLOSED_RESULTS}{end}");
+            let SliceXmlQueryResultsParserOutput::Solutions { mut solutions, .. } =
+                SliceXmlQueryResultsParserOutput::read(data.as_bytes()).unwrap()
+            else {
+                unreachable!()
+            };
+            assert!(solutions.parse_next().unwrap().is_some());
+            solutions.parse_next().unwrap_err();
+            assert!(solutions.parse_next().unwrap().is_none());
+        }
+    }
+
+    #[cfg(feature = "async-tokio")]
+    #[tokio::test]
+    async fn tokio_solutions_require_complete_document() {
+        for end in INCOMPLETE_ENDS {
+            let data = format!("{UNCLOSED_RESULTS}{end}");
+            let TokioAsyncReaderXmlQueryResultsParserOutput::Solutions { mut solutions, .. } =
+                TokioAsyncReaderXmlQueryResultsParserOutput::read(data.as_bytes())
+                    .await
+                    .unwrap()
+            else {
+                unreachable!()
+            };
+            assert!(solutions.parse_next().await.unwrap().is_some());
+            solutions.parse_next().await.unwrap_err();
+            assert!(solutions.parse_next().await.unwrap().is_none());
+        }
     }
 }
