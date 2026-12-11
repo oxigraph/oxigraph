@@ -443,6 +443,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
     pub fn new(
         dataset: D,
         base_iri: Option<Iri<OxString>>,
+        now: Option<DateTime>,
         service_handler: Rc<ServiceHandlerRegistry>,
         custom_functions: Rc<CustomFunctionRegistry>,
         custom_aggregate_functions: Rc<CustomAggregateFunctionRegistry>,
@@ -454,7 +455,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         Ok(Self {
             dataset: EvalDataset::new(dataset, dataset_spec, cancellation_token)?,
             base_iri,
-            now: DateTime::now(),
+            now: now.unwrap_or_else(DateTime::now),
             service_handler,
             custom_functions,
             custom_aggregate_functions,
