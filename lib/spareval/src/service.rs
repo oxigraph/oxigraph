@@ -35,15 +35,16 @@ use std::sync::Arc;
 ///         &self,
 ///         _expression: &QueryExpression,
 ///         _base_iri: Option<&Iri<OxString>>,
-///     ) -> Result<QuerySolutionIter<'static>, Self::Error> {
+///     ) -> Result<QuerySolutionIter<'static>, Infallible> {
 ///         // Always return a single binding foo -> 1
-///         let variables = [Variable::new_unchecked("foo")].into();
+///         let variables = Arc::from([Variable::new_unchecked("foo")]);
 ///         Ok(QuerySolutionIter::new(
 ///             Arc::clone(&variables),
-///             once(Ok(QuerySolution::from((
+///             once(Ok(QuerySolution::new(
 ///                 variables,
 ///                 vec![Some(Literal::from(1).into())],
-///             )))),
+///             )
+///             .unwrap())),
 ///         ))
 ///     }
 /// }
@@ -105,15 +106,16 @@ pub trait ServiceHandler: Send + Sync {
 ///         service_name: &NamedNode,
 ///         _expression: &QueryExpression,
 ///         _base_iri: Option<&Iri<OxString>>,
-///     ) -> Result<QuerySolutionIter<'static>, Self::Error> {
+///     ) -> Result<QuerySolutionIter<'static>, Infallible> {
 ///         // Always return a single binding name -> name of service
 ///         let variables = [Variable::new_unchecked("foo")].into();
 ///         Ok(QuerySolutionIter::new(
 ///             Arc::clone(&variables),
-///             once(Ok(QuerySolution::from((
+///             once(Ok(QuerySolution::new(
 ///                 variables,
 ///                 vec![Some(service_name.clone().into())],
-///             )))),
+///             )
+///             .unwrap())),
 ///         ))
 ///     }
 /// }
