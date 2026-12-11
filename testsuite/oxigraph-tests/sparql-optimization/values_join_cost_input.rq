@@ -1,0 +1,6 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    VALUES ?s { ex:a ex:a ex:a ex:a ex:b }
+    ?s ex:right ?y .
+}

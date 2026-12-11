@@ -3,17 +3,10 @@
 //!
 //! Builds a small store with N persons and M orders per person, then runs the
 //! exact query shape that triggered the bug with execution statistics enabled.
-//! Inspects the explanation tree and asserts:
-//!   1. The OPTIONAL was rewritten to a `ForLoopLeftJoin` (Lateral form).
-//!   2. The max `exec_count` across QuadPattern nodes under that
-//!      ForLoopLeftJoin stays well below the quadratic floor.
-//!
-//! With the fix, the inner BGP is reordered so `?order schema:customer ?c`
-//! runs first as an indexed FK lookup, yielding ~N * ORDERS_PER_PERSON inner
-//! work per node. Without the BGP reorder, the inner BGP would start with
-//! `?order a schema:Order` and each outer iteration scans every order,
-//! yielding ~N * total_orders inner work — the quadratic regression we want
-//! to catch.
+//! Checks the OPTIONAL's join algorithm and the number of rows produced by
+//! its triple patterns. Scanning every order for every person would produce
+//! N * total_orders rows. Both an indexed lookup per person and a single
+//! scan for a hash join keep the work proportional to the number of orders.
 
 #![cfg(test)]
 #![expect(clippy::panic, clippy::panic_in_result_fn)]
@@ -46,7 +39,73 @@ SELECT * WHERE {
 fn optional_on_foreign_key_is_not_quadratic() -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::new()?;
     insert_orders(&store)?;
-    check_optional_on_foreign_key(&store)
+    check_optional_on_foreign_key(&store, "ForLoopLeftJoin")
+}
+
+#[test]
+fn optional_chain_with_partial_statistics_uses_indexed_lookups()
+-> Result<(), Box<dyn std::error::Error>> {
+    let store = Store::new()?;
+    let selected_reviews = 4_u64;
+    let predicates = (0..9)
+        .map(|i| NamedNode::new(format!("http://example.org/p{i}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let review_for = NamedNode::new("http://example.org/reviewFor")?;
+    let selected = NamedNode::new("http://example.org/selected")?;
+    let other = NamedNode::new("http://example.org/other")?;
+    // The selective anchor has statistics. The other predicates exceed the memory
+    // store's statistics limit, as in the BSBM Explore 5,000 review query.
+    for i in 0..128 {
+        let review = NamedNode::new(format!("http://example.org/review{i}"))?;
+        store.insert(Quad::new(
+            review.clone(),
+            review_for.clone(),
+            if i < selected_reviews {
+                selected.clone()
+            } else {
+                other.clone()
+            },
+            GraphName::DefaultGraph,
+        ))?;
+        for predicate in &predicates {
+            store.insert(Quad::new(
+                review.clone(),
+                predicate.clone(),
+                Literal::from(i),
+                GraphName::DefaultGraph,
+            ))?;
+        }
+    }
+    let (results, explanation) = SparqlEvaluator::new()
+        .parse_query(
+            "PREFIX ex: <http://example.org/>
+             SELECT * WHERE {
+                 ?review ex:reviewFor ex:selected ;
+                     ex:p0 ?v0 ; ex:p1 ?v1 ; ex:p2 ?v2 ; ex:p3 ?v3 ; ex:p4 ?v4 .
+                 OPTIONAL { ?review ex:p5 ?v5 }
+                 OPTIONAL { ?review ex:p6 ?v6 }
+                 OPTIONAL { ?review ex:p7 ?v7 }
+                 OPTIONAL { ?review ex:p8 ?v8 }
+             }",
+        )?
+        .on_store(&store)
+        .compute_statistics()
+        .explain();
+    let QueryResults::Solutions(solutions) = results? else {
+        panic!("expected solutions");
+    };
+    assert_eq!(
+        solutions.collect::<Result<Vec<_>, _>>()?.len(),
+        usize::try_from(selected_reviews)?
+    );
+    let mut buffer = Vec::new();
+    explanation.write_in_json(&mut buffer)?;
+    let explanation: Value = serde_json::from_slice(&buffer)?;
+    assert!(
+        max_quad_pattern_exec_count(&explanation["plan"]) <= selected_reviews,
+        "OPTIONAL should look up the selected reviews, not scan every rating:\n{explanation:#}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -58,7 +117,7 @@ fn optional_on_foreign_key_with_disk_statistics() -> Result<(), Box<dyn std::err
         insert_orders(&store)?;
         store.optimize()?;
     }
-    check_optional_on_foreign_key(&Store::open_read_only(dir.path())?)
+    check_optional_on_foreign_key(&Store::open_read_only(dir.path())?, "ForLoopLeftJoin")
 }
 
 fn insert_orders(store: &Store) -> Result<(), Box<dyn std::error::Error>> {
@@ -125,12 +184,11 @@ fn insert_orders(store: &Store) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn check_optional_on_foreign_key(store: &Store) -> Result<(), Box<dyn std::error::Error>> {
+fn check_optional_on_foreign_key(
+    store: &Store,
+    algorithm: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let total_orders = N_PERSONS * ORDERS_PER_PERSON;
-    // Inner BGP, when iterated per outer person via ForLoopLeftJoin, hits
-    // ~total_orders work per person if it scans `?order a Order` first
-    // (regression), and ~ORDERS_PER_PERSON work per person if it scans
-    // `?order schema:customer ?c` first (optimized FK lookup).
     let quadratic_floor = N_PERSONS * total_orders; // regression plan order of magnitude
 
     let (results, explanation) = SparqlEvaluator::new()
@@ -149,20 +207,9 @@ fn check_optional_on_foreign_key(store: &Store) -> Result<(), Box<dyn std::error
     let json: Value = serde_json::from_slice(&buf)?;
 
     let plan = &json["plan"];
-    let for_loop = find_label(plan, "ForLoopLeftJoin").unwrap_or_else(|| {
-        panic!("expected the OPTIONAL to be rewritten as ForLoopLeftJoin (Lateral); plan was:\n{plan:#}")
-    });
-
-    // The inner BGP under the ForLoopLeftJoin is iterated per outer person.
-    // With the FK-first reorder, each outer iteration's first inner pattern
-    // (`?order schema:customer ?c`) is an indexed lookup yielding
-    // ~ORDERS_PER_PERSON, so the max exec_count across the inner triple
-    // patterns stays at ~N_PERSONS * ORDERS_PER_PERSON.
-    // Regression: if the inner BGP starts with `?order a schema:Order` (or
-    // any pattern not constrained by the outer bindings), each outer iteration
-    // scans the full order set and exec_count blows up to
-    // ~N_PERSONS * total_orders.
-    let max_quad_pattern_work = max_quad_pattern_exec_count(for_loop);
+    let optional = find_label(plan, algorithm)
+        .unwrap_or_else(|| panic!("expected {algorithm} for the OPTIONAL, got:\n{plan:#}"));
+    let max_quad_pattern_work = max_quad_pattern_exec_count(optional);
     assert!(
         max_quad_pattern_work < (quadratic_floor / 4) as u64,
         "max inner QuadPattern exec_count = {max_quad_pattern_work} is in the quadratic regime (floor = {quadratic_floor}); plan:\n{plan:#}"

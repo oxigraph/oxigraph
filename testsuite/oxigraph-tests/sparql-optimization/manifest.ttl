@@ -45,6 +45,22 @@
     :lateral_subquery_input_bindings
     :lateral_union_reordering
     :lateral_filter_group_reordering
+    :inner_join_cost_hash
+    :inner_join_cost_loop
+    :inner_join_cost_no_statistics
+    :optional_join_cost_hash
+    :optional_join_cost_loop
+    :optional_join_cost_no_statistics
+    :optional_cost_without_statistics
+    :values_join_cost_hash
+    :values_join_cost_loop
+    :values_optional_cost_hash
+    :values_optional_cost_loop
+    :filter_join_cost
+    :filter_scope_join_cost
+    :group_join_cost
+    :distinct_join_cost
+    :values_predicate_join_cost
     :statistics_join_order
     :statistics_bound_subject
     :statistics_type_instances
@@ -269,3 +285,83 @@
     mf:name "Join reordering divides the triple count by the number of distinct predicates when the predicate is bound" ;
     mf:action [ qt:query <statistics_bound_predicate_input.rq> ; qt:data <statistics_bound_predicate.ttl> ] ;
     mf:result <statistics_bound_predicate_output.rq> .
+
+:inner_join_cost_hash rdf:type ox:QueryOptimizationTest ;
+    mf:name "Inner join uses a hash join for expensive repeated lookups" ;
+    mf:action [ qt:query <inner_join_cost_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <inner_join_cost_input.rq> .
+
+:inner_join_cost_loop rdf:type ox:QueryOptimizationTest ;
+    mf:name "Inner join uses a for-loop join for selective lookups" ;
+    mf:action [ qt:query <inner_join_cost_input.rq> ; qt:data <join_cost_loop.ttl> ] ;
+    mf:result <inner_join_cost_loop.rq> .
+
+:optional_join_cost_hash rdf:type ox:QueryOptimizationTest ;
+    mf:name "OPTIONAL uses a hash join for expensive repeated lookups" ;
+    mf:action [ qt:query <optional_join_cost_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <optional_join_cost_input.rq> .
+
+:optional_join_cost_loop rdf:type ox:QueryOptimizationTest ;
+    mf:name "OPTIONAL uses a for-loop join for selective lookups" ;
+    mf:action [ qt:query <optional_join_cost_input.rq> ; qt:data <join_cost_loop.ttl> ] ;
+    mf:result <optional_join_cost_loop.rq> .
+
+:inner_join_cost_no_statistics rdf:type ox:QueryOptimizationTest ;
+    mf:name "Inner join keeps its for-loop plan without dataset statistics" ;
+    mf:action <inner_join_cost_input.rq> ;
+    mf:result <inner_join_cost_loop.rq> .
+
+:optional_join_cost_no_statistics rdf:type ox:QueryOptimizationTest ;
+    mf:name "OPTIONAL keeps its for-loop plan without dataset statistics" ;
+    mf:action <optional_join_cost_input.rq> ;
+    mf:result <optional_join_cost_loop.rq> .
+
+:optional_cost_without_statistics rdf:type ox:QueryOptimizationTest ;
+    mf:name "Without statistics, two OPTIONAL clauses keep the selective type pattern first" ;
+    mf:action <optional_cost_without_statistics_input.rq> ;
+    mf:result <optional_cost_without_statistics_output.rq> .
+
+:values_join_cost_hash rdf:type ox:QueryOptimizationTest ;
+    mf:name "Known VALUES cardinality enables a hash join for expensive lookups" ;
+    mf:action [ qt:query <values_join_cost_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <values_join_cost_input.rq> .
+
+:values_join_cost_loop rdf:type ox:QueryOptimizationTest ;
+    mf:name "Known VALUES cardinality enables a for-loop join for selective lookups" ;
+    mf:action [ qt:query <values_join_cost_input.rq> ; qt:data <join_cost_loop.ttl> ] ;
+    mf:result <values_join_cost_loop.rq> .
+
+:values_optional_cost_hash rdf:type ox:QueryOptimizationTest ;
+    mf:name "Known VALUES cardinality enables a hash OPTIONAL for expensive lookups" ;
+    mf:action [ qt:query <values_optional_cost_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <values_optional_cost_input.rq> .
+
+:values_optional_cost_loop rdf:type ox:QueryOptimizationTest ;
+    mf:name "Known VALUES cardinality enables a for-loop OPTIONAL for selective lookups" ;
+    mf:action [ qt:query <values_optional_cost_input.rq> ; qt:data <join_cost_loop.ttl> ] ;
+    mf:result <values_optional_cost_loop.rq> .
+
+:filter_join_cost rdf:type ox:QueryOptimizationTest ;
+    mf:name "Unknown filter selectivity keeps indexed lookups for the filtered rows" ;
+    mf:action [ qt:query <filter_join_cost_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_join_cost_output.rq> .
+
+:filter_scope_join_cost rdf:type ox:QueryOptimizationTest ;
+    mf:name "Unknown filter selectivity keeps indexed lookups inside the filter scope" ;
+    mf:action [ qt:query <filter_scope_join_cost_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_join_cost_output.rq> .
+
+:group_join_cost rdf:type ox:QueryOptimizationTest ;
+    mf:name "Unknown group cardinality keeps indexed lookups for the groups" ;
+    mf:action [ qt:query <group_join_cost_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <group_join_cost_output.rq> .
+
+:distinct_join_cost rdf:type ox:QueryOptimizationTest ;
+    mf:name "Unknown distinct cardinality keeps indexed lookups for the distinct rows" ;
+    mf:action [ qt:query <distinct_join_cost_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <distinct_join_cost_output.rq> .
+
+:values_predicate_join_cost rdf:type ox:QueryOptimizationTest ;
+    mf:name "VALUES selecting rare predicates does not inherit the average predicate cardinality" ;
+    mf:action [ qt:query <values_predicate_join_cost_input.rq> ; qt:data <values_predicate_join_cost.ttl> ] ;
+    mf:result <values_predicate_join_cost_output.rq> .

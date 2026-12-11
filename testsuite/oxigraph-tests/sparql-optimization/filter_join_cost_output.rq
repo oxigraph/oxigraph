@@ -1,0 +1,6 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    { ?s ex:left ?x . FILTER(?x < 2) }
+    LATERAL { ?s ex:right ?y . }
+}

@@ -1,7 +1,9 @@
 PREFIX ex: <http://example.com/>
 
 SELECT * WHERE {
-    ?g ex:source ?s
-    LATERAL { GRAPH ?g { ?x ex:p ?o } }
-    LATERAL { ?s ex:r ?w }
+    ?s ex:r ?w .
+    {
+        ?g ex:source ?s
+        LATERAL { GRAPH ?g { ?x ex:p ?o } }
+    }
 }
