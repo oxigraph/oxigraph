@@ -5,7 +5,7 @@
 //! `geoJSONLiteral` inputs restricted to the CRS84 reference system.
 //! Serialization always produces CRS84 `wktLiteral` output.
 
-use crate::geosparql;
+use crate::vocab::geosparql;
 use geo::Geometry;
 use geojson::{GeoJson, Geometry as GeoJsonGeometry};
 use oxrdf::{Literal, Term};
@@ -15,7 +15,7 @@ use wkt::{ToWkt, TryFromWkt};
 
 /// CRS84 reference system URI used as the implicit coordinate reference
 /// system for GeoSPARQL literals in this crate.
-pub const CRS84_URI: &str = "http://www.opengis.net/def/crs/OGC/1.3/CRS84";
+pub(crate) const CRS84_URI: &str = "http://www.opengis.net/def/crs/OGC/1.3/CRS84";
 
 /// Parse a GeoSPARQL literal argument term into a `geo::Geometry`.
 ///
