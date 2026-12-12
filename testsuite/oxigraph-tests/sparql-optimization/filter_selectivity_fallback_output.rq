@@ -1,0 +1,5 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    { ?s ex:p ?x . FILTER(isIRI(?x)) }
+    ?s ex:q12 ?y .
+}
