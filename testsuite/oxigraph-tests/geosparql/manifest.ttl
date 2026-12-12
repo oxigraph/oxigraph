@@ -50,6 +50,7 @@
         :union
         :difference
         :sym_difference
+        :mixed_geometry_result_datatype
         :area
         :distance
         :length
@@ -294,6 +295,12 @@
     mf:feature geof:symDifference ;
     mf:action [ qt:query <sym_difference.rq> ] ;
     mf:result <sym_difference.srx> .
+
+:mixed_geometry_result_datatype rdf:type mf:QueryEvaluationTest ;
+    mf:name "Set operations preserve the datatype of the first geometry" ;
+    mf:feature geof:union, geof:intersection, geof:difference, geof:symDifference ;
+    mf:action [ qt:query <mixed_geometry_result_datatype.rq> ] ;
+    mf:result <mixed_geometry_result_datatype.srx> .
 
 :area rdf:type mf:QueryEvaluationTest ;
     mf:name "area of unit-edge polygon within tolerance" ;
