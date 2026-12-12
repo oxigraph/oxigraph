@@ -79,7 +79,7 @@ Function IRIs live under `http://www.opengis.net/def/function/geosparql/` and ar
 |----------|--------|-------|
 | `geof:dimension` | implemented | returns xsd:integer topological dimension |
 | `geof:coordinateDimension` | implemented | always 2 because only CRS84 is parsed |
-| `geof:spatialDimension` | implemented | matches `geof:dimension` because 3D inputs are not supported |
+| `geof:spatialDimension` | implemented | returns 2 for the supported XY geometries |
 | `geof:isEmpty` | implemented | |
 | `geof:isSimple` | partial | uses `geo::Validation` as a conservative approximation |
 | `geof:hasSerialization` | missing | |
