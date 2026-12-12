@@ -14,6 +14,7 @@
 		<#language_normalization_ttl>
 		<#language_normalization_xml>
 		<#xml_empty_lang>
+		<#xml_relative_base>
 		<#langtag_with_numbers_nt>
 		<#langtag_with_numbers_ttl>
 		<#xml_entities>
@@ -79,6 +80,12 @@
 	mf:name "empty xml:lang removes the language" ;
 	mf:action <xml_empty_lang.rdf> ;
 	mf:result <xml_empty_lang.nt> .
+
+<#xml_relative_base>
+	rdf:type rdft:TestXMLEval ;
+	mf:name "relative xml:base is resolved against the parent base" ;
+	mf:action <xml_relative_base.rdf> ;
+	mf:result <xml_relative_base.nt> .
 
 <#langtag_with_numbers_nt>
 	rdf:type rdft:TestNTriplesPositiveSyntax ;
