@@ -1160,9 +1160,9 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                 expression,
             ),
             QueryExpression::Filter { inner, expression } => QueryExpression::filter(
-                // Filters are pushed into the chosen join tree later. Until their
-                // selectivity is estimated, input sizes overestimate the lookups
-                // remaining after this pushdown.
+                // Filters are pushed into the chosen join tree later. Their
+                // output selectivity does not yet describe the intermediate
+                // inputs of joins inside this scope.
                 Self {
                     statistics: self.statistics,
                     use_cost_model: false,
@@ -1522,8 +1522,7 @@ fn join_key_variables(
 struct Estimate {
     rows: u64,
     cost: u64,
-    // The input sizes are based on data, without an unestimated reduction or
-    // pattern-shape heuristic.
+    // Input sizes are based on data, with estimates for any cardinality reductions.
     is_data_based: bool,
 }
 
@@ -1770,8 +1769,17 @@ fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
                 is_data_based: left.is_data_based && right.is_data_based,
             }
         }
-        QueryExpression::Filter { inner, .. }
-        | QueryExpression::Group { inner, .. }
+        QueryExpression::Filter {
+            inner,
+            expression: filter,
+        } => {
+            let inner = child(inner, input_types);
+            Estimate {
+                rows: estimate_filtered_rows(inner.rows, filter),
+                ..inner
+            }
+        }
+        QueryExpression::Group { inner, .. }
         | QueryExpression::Distinct { inner }
         | QueryExpression::Reduced { inner } => Estimate {
             // Their output cardinality is not estimated yet. The input row
@@ -1798,6 +1806,72 @@ fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
             }
         }
     }
+}
+
+/// Default selectivities assume independent conditions. They affect estimates,
+/// never whether a filter or its input is evaluated.
+fn filter_selectivity(expression: &Expression) -> f64 {
+    match expression {
+        Expression::And(inner) => inner.iter().map(filter_selectivity).product(),
+        Expression::Or(inner) => {
+            1. - inner
+                .iter()
+                .map(|e| 1. - filter_selectivity(e))
+                .product::<f64>()
+        }
+        Expression::FunctionCall(name, args) => {
+            if *name == sparql::LOGICAL_NOT {
+                if let [arg] = args.as_slice() {
+                    return 1. - filter_selectivity(arg);
+                }
+            } else if *name == sparql::SAME_TERM || *name == sparql::EQUALS {
+                return if args.iter().any(
+                    |arg| matches!(arg, Expression::FunctionCall(name, _) if *name == sparql::LANG),
+                ) {
+                    0.25
+                } else {
+                    0.1
+                };
+            } else if *name == sparql::NOT_EQUALS {
+                return 0.9;
+            } else if [
+                sparql::GREATER_THAN,
+                sparql::GREATER_THAN_OR_EQUAL,
+                sparql::LESS_THAN,
+                sparql::LESS_THAN_OR_EQUAL,
+            ]
+            .contains(name)
+            {
+                return 0.33;
+            } else if [
+                sparql::STRSTARTS,
+                sparql::STRENDS,
+                sparql::CONTAINS,
+                sparql::REGEX,
+                sparql::LANG_MATCHES,
+            ]
+            .contains(name)
+            {
+                return 0.25;
+            }
+            0.5
+        }
+        _ => expression
+            .effective_boolean_value()
+            .map_or(0.5, |value| if value { 1. } else { 0. }),
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "Cardinalities are approximate; selectivities are between zero and one"
+)]
+fn estimate_filtered_rows(rows: u64, expression: &Expression) -> u64 {
+    // Round up and keep a positive estimate for a nonempty input. Guessed
+    // selectivity, including underflow in a long conjunction, must not hide work.
+    rows.min(((rows as f64 * filter_selectivity(expression)).ceil() as u64).max(1))
 }
 
 fn hash_join(

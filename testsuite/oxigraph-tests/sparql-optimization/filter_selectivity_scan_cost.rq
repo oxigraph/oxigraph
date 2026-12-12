@@ -1,0 +1,8 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?s ex:q3 ?y .
+    OPTIONAL {
+        { ?s ex:cost ?x . FILTER(?x = 1) }
+        BIND(?x AS ?z)
+    }
+}
