@@ -332,27 +332,29 @@ fn geof_eh_overlap(args: &[Term]) -> Option<Term> {
 
 /// <http://www.opengis.net/def/function/geosparql/ehCovers>.
 fn geof_eh_covers(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_covers())
+    binary_geo_fn(args, |a, b| {
+        a.relate(&b).matches("T*TFT*FF*").unwrap_or(false)
+    })
 }
 
 /// <http://www.opengis.net/def/function/geosparql/ehCoveredBy>.
 fn geof_eh_covered_by(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_coveredby())
+    binary_geo_fn(args, |a, b| {
+        a.relate(&b).matches("TFF*TFT**").unwrap_or(false)
+    })
 }
 
 /// <http://www.opengis.net/def/function/geosparql/ehInside>.
 fn geof_eh_inside(args: &[Term]) -> Option<Term> {
     binary_geo_fn(args, |a, b| {
-        let m = a.relate(&b);
-        m.is_within() && !m.is_equal_topo()
+        a.relate(&b).matches("TFF*FFT**").unwrap_or(false)
     })
 }
 
 /// <http://www.opengis.net/def/function/geosparql/ehContains>.
 fn geof_eh_contains(args: &[Term]) -> Option<Term> {
     binary_geo_fn(args, |a, b| {
-        let m = a.relate(&b);
-        m.is_contains() && !m.is_equal_topo()
+        a.relate(&b).matches("T*TFF*FF*").unwrap_or(false)
     })
 }
 
