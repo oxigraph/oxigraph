@@ -322,13 +322,13 @@
     mf:result <distance.srx> .
 
 :length rdf:type mf:QueryEvaluationTest ;
-    mf:name "length of polyline within tolerance" ;
+    mf:name "Length of a line and the boundary of a polygon with a hole" ;
     mf:feature geof:length ;
     mf:action [ qt:query <length.rq> ] ;
     mf:result <length.srx> .
 
 :perimeter rdf:type mf:QueryEvaluationTest ;
-    mf:name "perimeter of polygon within tolerance" ;
+    mf:name "Perimeter of a polygon and a line" ;
     mf:feature geof:perimeter ;
     mf:action [ qt:query <perimeter.rq> ] ;
     mf:result <perimeter.srx> .

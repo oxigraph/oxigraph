@@ -93,8 +93,8 @@ Function IRIs live under `http://www.opengis.net/def/function/geosparql/` and ar
 | Function | Status | Notes |
 |----------|--------|-------|
 | `geof:area` | partial | geodesic unsigned area, CRS84 only, square_metre and square_kilometre units |
-| `geof:length` | partial | haversine length, CRS84, linear geometries only (Line, LineString, MultiLineString), returns zero for other types |
-| `geof:perimeter` | partial | haversine length around polygon exteriors, CRS84 only, returns zero for non polygonal geometries |
+| `geof:length` | partial | Haversine length of linear geometries and polygon boundaries, including holes, in CRS84 |
+| `geof:perimeter` | partial | Haversine length of polygon boundaries and linear geometries in CRS84 |
 | `geof:centroid` | partial | arithmetic centroid in CRS84 coordinates, not geodesic |
 
 ### Aggregate functions

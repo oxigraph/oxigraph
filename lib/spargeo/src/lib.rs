@@ -127,11 +127,16 @@ fn geof_length(args: &[Term]) -> Option<Term> {
     let geom = extract_argument(&args[0])?;
     let units_iri = extract_units_iri(&args[1])?;
     let factor = length_iri_to_meter_factor(units_iri)?;
-    let metres = match geom {
-        Geometry::Line(l) => Haversine.length(&l),
-        Geometry::LineString(ls) => Haversine.length(&ls),
-        Geometry::MultiLineString(mls) => Haversine.length(&mls),
-        _ => 0.0,
+    let metres = match &geom {
+        Geometry::Line(l) => Haversine.length(l),
+        Geometry::LineString(ls) => Haversine.length(ls),
+        Geometry::MultiLineString(mls) => Haversine.length(mls),
+        Geometry::Polygon(p) => polygon_perimeter(p),
+        Geometry::MultiPolygon(mp) => mp.iter().map(polygon_perimeter).sum(),
+        Geometry::Rect(r) => polygon_perimeter(&r.to_polygon()),
+        Geometry::Triangle(t) => polygon_perimeter(&t.to_polygon()),
+        Geometry::Point(_) | Geometry::MultiPoint(_) => 0.,
+        Geometry::GeometryCollection(_) => return None,
     };
     Some(Literal::from(metres / factor).into())
 }
@@ -283,22 +288,7 @@ fn geof_relate(args: &[Term]) -> Option<Term> {
 
 /// <http://www.opengis.net/def/function/geosparql/perimeter>.
 fn geof_perimeter(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 2] = args.try_into().ok()?;
-    let geom = extract_argument(&args[0])?;
-    let units_iri = extract_units_iri(&args[1])?;
-    let factor = length_iri_to_meter_factor(units_iri)?;
-    let metres = polygonal_perimeter(&geom);
-    Some(Literal::from(metres / factor).into())
-}
-
-fn polygonal_perimeter(geom: &Geometry) -> f64 {
-    match geom {
-        Geometry::Polygon(p) => polygon_perimeter(p),
-        Geometry::MultiPolygon(mp) => mp.iter().map(polygon_perimeter).sum(),
-        Geometry::Rect(r) => polygon_perimeter(&r.to_polygon()),
-        Geometry::Triangle(t) => polygon_perimeter(&t.to_polygon()),
-        _ => 0.0,
-    }
+    geof_length(args)
 }
 
 fn polygon_perimeter(p: &Polygon) -> f64 {
