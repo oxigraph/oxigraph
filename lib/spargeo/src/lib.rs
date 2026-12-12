@@ -107,52 +107,17 @@ fn as_point(geom: &Geometry) -> Option<Point> {
     }
 }
 
-/// Geometry literal datatype observed on an input argument. Used by geometry
-/// returning functions to pick the matching output serialization so that WKT
-/// inputs produce WKT outputs and GeoJSON inputs produce GeoJSON outputs.
-#[derive(Copy, Clone)]
-enum GeometryLiteralKind {
-    Wkt,
-    GeoJson,
-}
-
-fn detect_literal_kind(term: &Term) -> Option<GeometryLiteralKind> {
-    let Term::Literal(literal) = term else {
+/// Serializes a geometry using the datatype of the source literal.
+fn geometry_to_term(geom: &Geometry, source: &Term) -> Option<Term> {
+    let Term::Literal(source) = source else {
         return None;
     };
-    if *literal.datatype() == geosparql::WKT_LITERAL {
-        Some(GeometryLiteralKind::Wkt)
-    } else if *literal.datatype() == geosparql::GEO_JSON_LITERAL {
-        Some(GeometryLiteralKind::GeoJson)
+    if *source.datatype() == geosparql::WKT_LITERAL {
+        Some(result_to_wkt_literal(geom).into())
+    } else if *source.datatype() == geosparql::GEO_JSON_LITERAL {
+        Some(result_to_geojson_literal(geom).into())
     } else {
         None
-    }
-}
-
-/// Pick the output serialization format for a geometry returning function.
-///
-/// WKT inputs produce WKT output, GeoJSON inputs produce GeoJSON output, and
-/// any mix (or any unrecognised datatype) falls back to WKT.
-fn pick_output_kind(args: &[Term]) -> GeometryLiteralKind {
-    let mut seen_geojson = false;
-    for term in args {
-        match detect_literal_kind(term) {
-            Some(GeometryLiteralKind::Wkt) => return GeometryLiteralKind::Wkt,
-            Some(GeometryLiteralKind::GeoJson) => seen_geojson = true,
-            None => {}
-        }
-    }
-    if seen_geojson {
-        GeometryLiteralKind::GeoJson
-    } else {
-        GeometryLiteralKind::Wkt
-    }
-}
-
-fn geometry_to_literal(geom: &Geometry, kind: GeometryLiteralKind) -> Literal {
-    match kind {
-        GeometryLiteralKind::Wkt => result_to_wkt_literal(geom),
-        GeometryLiteralKind::GeoJson => result_to_geojson_literal(geom),
     }
 }
 
@@ -176,13 +141,7 @@ fn geof_envelope(args: &[Term]) -> Option<Term> {
     let args: &[Term; 1] = args.try_into().ok()?;
     let geom = extract_argument(&args[0])?;
     let rect = geom.bounding_rect()?;
-    Some(
-        geometry_to_literal(
-            &Geometry::Polygon(rect.to_polygon()),
-            pick_output_kind(args),
-        )
-        .into(),
-    )
+    geometry_to_term(&Geometry::Polygon(rect.to_polygon()), &args[0])
 }
 
 /// <http://www.opengis.net/def/function/geosparql/centroid>.
@@ -190,7 +149,7 @@ fn geof_centroid(args: &[Term]) -> Option<Term> {
     let args: &[Term; 1] = args.try_into().ok()?;
     let geom = extract_argument(&args[0])?;
     let point = geom.centroid()?;
-    Some(geometry_to_literal(&Geometry::Point(point), pick_output_kind(args)).into())
+    geometry_to_term(&Geometry::Point(point), &args[0])
 }
 
 /// <http://www.opengis.net/def/function/geosparql/convexHull>.
@@ -198,7 +157,7 @@ fn geof_convex_hull(args: &[Term]) -> Option<Term> {
     let args: &[Term; 1] = args.try_into().ok()?;
     let geom = extract_argument(&args[0])?;
     let hull = geom.convex_hull();
-    Some(geometry_to_literal(&Geometry::Polygon(hull), pick_output_kind(args)).into())
+    geometry_to_term(&Geometry::Polygon(hull), &args[0])
 }
 
 /// <http://www.opengis.net/def/function/geosparql/getSRID>.
@@ -278,7 +237,7 @@ fn geof_intersection(args: &[Term]) -> Option<Term> {
     let a = as_multi_polygon(extract_argument(&args[0])?)?;
     let b = as_multi_polygon(extract_argument(&args[1])?)?;
     let result = a.intersection(&b);
-    Some(geometry_to_literal(&Geometry::MultiPolygon(result), pick_output_kind(args)).into())
+    geometry_to_term(&Geometry::MultiPolygon(result), &args[0])
 }
 
 /// <http://www.opengis.net/def/function/geosparql/union>.
@@ -287,7 +246,7 @@ fn geof_union(args: &[Term]) -> Option<Term> {
     let a = as_multi_polygon(extract_argument(&args[0])?)?;
     let b = as_multi_polygon(extract_argument(&args[1])?)?;
     let result = a.union(&b);
-    Some(geometry_to_literal(&Geometry::MultiPolygon(result), pick_output_kind(args)).into())
+    geometry_to_term(&Geometry::MultiPolygon(result), &args[0])
 }
 
 /// <http://www.opengis.net/def/function/geosparql/difference>.
@@ -296,7 +255,7 @@ fn geof_difference(args: &[Term]) -> Option<Term> {
     let a = as_multi_polygon(extract_argument(&args[0])?)?;
     let b = as_multi_polygon(extract_argument(&args[1])?)?;
     let result = a.difference(&b);
-    Some(geometry_to_literal(&Geometry::MultiPolygon(result), pick_output_kind(args)).into())
+    geometry_to_term(&Geometry::MultiPolygon(result), &args[0])
 }
 
 /// <http://www.opengis.net/def/function/geosparql/symDifference>.
@@ -305,7 +264,7 @@ fn geof_sym_difference(args: &[Term]) -> Option<Term> {
     let a = as_multi_polygon(extract_argument(&args[0])?)?;
     let b = as_multi_polygon(extract_argument(&args[1])?)?;
     let result = a.xor(&b);
-    Some(geometry_to_literal(&Geometry::MultiPolygon(result), pick_output_kind(args)).into())
+    geometry_to_term(&Geometry::MultiPolygon(result), &args[0])
 }
 
 /// <http://www.opengis.net/def/function/geosparql/relate>.

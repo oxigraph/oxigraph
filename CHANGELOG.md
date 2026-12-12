@@ -22,6 +22,7 @@
 - `oxrdf`: Removed the model's `*Ref` types. Pass Rust references such as `&Quad` to dataset and graph lookups. `sparopt::Statistics` and `sparesults::QuerySolution` lookups also use ordinary references.
 
 ### Fixed
+- `spargeo`: `union`, `intersection`, `difference`, and `symDifference` return the datatype of their first geometry argument when WKT and GeoJSON are mixed.
 - Rust: RDFC-1.0 counts repeated blank node relationships across distinct quads. Canonical labels and digests can change for affected datasets.
 - JSON-LD: preserve absolute IRIs when a configured prefix has the same name as their scheme.
 - RDF/XML: the serializer no longer writes a typed node when the type IRI can only be split inside its local name, like `http://example.org/1Class`, unless that namespace has a declared prefix. It writes `rdf:type` as a property instead of inventing the `http://example.org/1` namespace.
