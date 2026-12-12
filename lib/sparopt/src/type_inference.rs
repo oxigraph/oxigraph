@@ -420,7 +420,7 @@ impl VariableTypes {
 }
 
 #[expect(clippy::struct_excessive_bools)]
-#[derive(Clone, Copy, Eq, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, Eq, PartialEq, Hash, Debug, Default)]
 pub struct VariableType {
     pub undef: bool,
     pub named_node: bool,
