@@ -1,0 +1,5 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    { ?s ex:p ?x . FILTER(STRSTARTS(STR(?x), "1") || CONTAINS(STR(?x), "2")) }
+    ?s ex:q10 ?y .
+}

@@ -1,0 +1,5 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?s ex:q3 ?y .
+    { ?s ex:p ?x . FILTER(LANG(?x) = "en") }
+}
