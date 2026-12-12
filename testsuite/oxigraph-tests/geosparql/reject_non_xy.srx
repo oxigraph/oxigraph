@@ -1,0 +1,45 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+    <head>
+        <variable name="case"/>
+        <variable name="hasDimension"/>
+        <variable name="hasSerialization"/>
+    </head>
+    <results>
+        <result>
+            <binding name="case"><literal>XY WKT</literal></binding>
+            <binding name="hasDimension"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal></binding>
+            <binding name="hasSerialization"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>XY GeoJSON</literal></binding>
+            <binding name="hasDimension"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal></binding>
+            <binding name="hasSerialization"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>XYZ WKT</literal></binding>
+            <binding name="hasDimension"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="hasSerialization"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>XYM WKT</literal></binding>
+            <binding name="hasDimension"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="hasSerialization"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>XYZ GeoJSON</literal></binding>
+            <binding name="hasDimension"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="hasSerialization"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>XYZ WKT member</literal></binding>
+            <binding name="hasDimension"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="hasSerialization"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>XYZ GeoJSON member</literal></binding>
+            <binding name="hasDimension"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+            <binding name="hasSerialization"><literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal></binding>
+        </result>
+    </results>
+</sparql>

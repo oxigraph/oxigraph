@@ -11,7 +11,7 @@ spargeo is a partial [GeoSPARQL 1.1](https://docs.ogc.org/is/22-047r1/22-047r1.h
 
 Its entry point is the [`GEOSPARQL_EXTENSION_FUNCTIONS`] constant that lists GeoSPARQL extension functions ready to be registered in spargebra or oxigraph query evaluators.
 
-Current scope covers the three OGC Simple Features, Egenhofer, and RCC8 topology families, the planar boolean set operations (intersection, union, difference, symmetric difference), the DE-9IM `relate` tester, the topological accessor functions (`dimension`, `coordinateDimension`, `spatialDimension`, `isEmpty`, `isSimple`), the `envelope`, `convexHull`, and `centroid` constructors, the `asGeoJSON` serialiser, and partial metric functions (`area`, `length`, `perimeter`, `distance`). WKT and GeoJSON inputs are honoured under the CRS84 reference system only. Geometry constructors and set operations return the datatype of the first geometry argument. No aggregate or transformation functions. No GML, KML, DGGS literals. No query rewrite extension.
+Current scope covers the three OGC Simple Features, Egenhofer, and RCC8 topology families, the planar boolean set operations (intersection, union, difference, symmetric difference), the DE-9IM `relate` tester, the topological accessor functions (`dimension`, `coordinateDimension`, `spatialDimension`, `isEmpty`, `isSimple`), the `envelope`, `convexHull`, and `centroid` constructors, the `asGeoJSON` serialiser, and partial metric functions (`area`, `length`, `perimeter`, `distance`). WKT and GeoJSON inputs support XY coordinates in CRS84. Inputs with extra coordinate ordinates raise an expression error. Geometry constructors and set operations return the datatype of the first geometry argument. No aggregate or transformation functions. No GML, KML, DGGS literals. No query rewrite extension.
 
 Coverage vs OGC 22-047r1
 ------------------------
@@ -78,7 +78,7 @@ Function IRIs live under `http://www.opengis.net/def/function/geosparql/` and ar
 | Function | Status | Notes |
 |----------|--------|-------|
 | `geof:dimension` | implemented | returns xsd:integer topological dimension |
-| `geof:coordinateDimension` | implemented | always 2 because only CRS84 is parsed |
+| `geof:coordinateDimension` | implemented | returns 2 for the supported XY geometries |
 | `geof:spatialDimension` | implemented | returns 2 for the supported XY geometries |
 | `geof:isEmpty` | implemented | |
 | `geof:isSimple` | partial | uses `geo::Validation` as a conservative approximation |

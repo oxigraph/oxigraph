@@ -7,11 +7,11 @@
 
 use crate::vocab::geosparql;
 use geo::Geometry;
-use geojson::{GeoJson, Geometry as GeoJsonGeometry};
+use geojson::{GeoJson, Geometry as GeoJsonGeometry, GeometryValue, Position};
 use oxrdf::{Literal, Term};
 use oxstr::oxformat;
-use std::str::FromStr;
-use wkt::{ToWkt, TryFromWkt};
+use wkt::types::Dimension;
+use wkt::{ToWkt, Wkt};
 
 /// CRS84 reference system URI used as the implicit coordinate reference
 /// system for GeoSPARQL literals in this crate.
@@ -41,18 +41,67 @@ pub fn extract_argument(term: &Term) -> Option<Geometry> {
 pub fn parse_wkt_literal(value: &str) -> Option<Geometry> {
     let mut value = value.trim_start();
     if let Some(val) = value.strip_prefix('<') {
-        let (system, val) = val.split_once('>').unwrap_or((val, ""));
+        let (system, val) = val.split_once('>')?;
         if system != CRS84_URI {
             return None;
         }
         value = val.trim_start();
     }
-    Geometry::try_from_wkt_str(value).ok()
+    let geometry = value.parse().ok()?;
+    if !wkt_is_xy(&geometry) {
+        return None;
+    }
+    geometry.try_into().ok()
+}
+
+fn wkt_is_xy(geometry: &Wkt) -> bool {
+    if geometry.dimension() != Dimension::XY {
+        return false;
+    }
+    if let Wkt::GeometryCollection(collection) = geometry {
+        return collection.geometries().iter().all(wkt_is_xy);
+    }
+    true
 }
 
 /// Parse a GeoJSON literal value into a geometry.
 pub fn parse_geo_json_literal(value: &str) -> Option<Geometry> {
-    GeoJson::from_str(value).ok()?.try_into().ok()
+    let geometry = value.parse().ok()?;
+    if !geojson_is_xy(&geometry) {
+        return None;
+    }
+    geometry.try_into().ok()
+}
+
+fn geojson_is_xy(geo_json: &GeoJson) -> bool {
+    match &geo_json {
+        GeoJson::Geometry(geometry) => geojson_geometry_is_xy(geometry),
+        GeoJson::Feature(feature) => feature.geometry.as_ref().is_none_or(geojson_geometry_is_xy),
+        GeoJson::FeatureCollection(collection) => collection
+            .features
+            .iter()
+            .filter_map(|feature| feature.geometry.as_ref())
+            .all(geojson_geometry_is_xy),
+    }
+}
+
+fn geojson_geometry_is_xy(geometry: &GeoJsonGeometry) -> bool {
+    let is_xy = |position: &Position| position.len() == 2;
+    match &geometry.value {
+        GeometryValue::Point { coordinates } => is_xy(coordinates),
+        GeometryValue::MultiPoint { coordinates } | GeometryValue::LineString { coordinates } => {
+            coordinates.iter().all(is_xy)
+        }
+        GeometryValue::MultiLineString { coordinates } | GeometryValue::Polygon { coordinates } => {
+            coordinates.iter().flatten().all(is_xy)
+        }
+        GeometryValue::MultiPolygon { coordinates } => {
+            coordinates.iter().flatten().flatten().all(is_xy)
+        }
+        GeometryValue::GeometryCollection { geometries } => {
+            geometries.iter().all(geojson_geometry_is_xy)
+        }
+    }
 }
 
 /// Serialize a geometry as a CRS84 `wktLiteral`.

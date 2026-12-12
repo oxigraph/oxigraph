@@ -40,6 +40,7 @@
         :is_simple
         :dimension
         :coordinate_dimension
+        :reject_non_xy
         :spatial_dimension
         :as_geojson
         :get_srid
@@ -235,6 +236,12 @@
     mf:feature geof:coordinateDimension ;
     mf:action [ qt:query <coordinate_dimension.rq> ] ;
     mf:result <coordinate_dimension.srx> .
+
+:reject_non_xy rdf:type mf:QueryEvaluationTest ;
+    mf:name "Geometry functions reject extra coordinate ordinates" ;
+    mf:feature geof:coordinateDimension, geof:asGeoJSON ;
+    mf:action [ qt:query <reject_non_xy.rq> ] ;
+    mf:result <reject_non_xy.srx> .
 
 :spatial_dimension rdf:type mf:QueryEvaluationTest ;
     mf:name "spatialDimension accessor" ;
