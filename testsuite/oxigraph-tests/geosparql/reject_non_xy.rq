@@ -1,0 +1,17 @@
+PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+
+SELECT ?case (BOUND(?dimension) AS ?hasDimension) (BOUND(?serialization) AS ?hasSerialization)
+WHERE {
+    VALUES (?case ?input) {
+        ("XY WKT" "POINT(1 2)"^^geo:wktLiteral)
+        ("XY GeoJSON" '{"type":"Point","coordinates":[1,2]}'^^geo:geoJSONLiteral)
+        ("XYZ WKT" "POINT Z (1 2 3)"^^geo:wktLiteral)
+        ("XYM WKT" "POINT M (1 2 3)"^^geo:wktLiteral)
+        ("XYZ GeoJSON" '{"type":"Point","coordinates":[1,2,3]}'^^geo:geoJSONLiteral)
+        ("XYZ WKT member" "GEOMETRYCOLLECTION(POINT(1 2), POINT Z (1 2 3))"^^geo:wktLiteral)
+        ("XYZ GeoJSON member" '{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"Point","coordinates":[1,2,3]}]}'^^geo:geoJSONLiteral)
+    }
+    BIND(geof:coordinateDimension(?input) AS ?dimension)
+    BIND(geof:asGeoJSON(?input) AS ?serialization)
+}

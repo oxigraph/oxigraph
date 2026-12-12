@@ -26,6 +26,7 @@
 - `oxrdf`: Removed the model's `*Ref` types. Pass Rust references such as `&Quad` to dataset and graph lookups. `sparopt::Statistics` and `sparesults::QuerySolution` lookups also use ordinary references.
 
 ### Fixed
+- `spargeo`: WKT and GeoJSON literals with extra coordinate ordinates raise a SPARQL expression error.
 - `spargeo`: `spatialDimension` returns 2 for XY points and lines.
 - `spargeo`: `ehContains`, `ehInside`, `ehCovers`, and `ehCoveredBy` use the GeoSPARQL DE-9IM masks to distinguish strict containment, containment with shared boundaries, and equality.
 - `spargeo`: `union`, `intersection`, `difference`, and `symDifference` return the datatype of their first geometry argument when WKT and GeoJSON are mixed.
