@@ -209,9 +209,8 @@ fn geof_coordinate_dimension(args: &[Term]) -> Option<Term> {
 
 /// <http://www.opengis.net/def/function/geosparql/spatialDimension>.
 fn geof_spatial_dimension(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 1] = args.try_into().ok()?;
-    let geom = extract_argument(&args[0])?;
-    Some(Literal::from(dim_to_int(geom.dimensions())).into())
+    // The geometry representation stores only XY coordinates.
+    geof_coordinate_dimension(args)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/asGeoJSON>.
