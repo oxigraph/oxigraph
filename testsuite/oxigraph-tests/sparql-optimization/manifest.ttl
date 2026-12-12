@@ -62,6 +62,7 @@
     :distinct_join_cost
     :values_predicate_join_cost
     :join_enumeration
+    :join_enumeration_bound_keys
     :join_enumeration_partial_statistics
     :join_enumeration_components
     :join_enumeration_self_join_chain
@@ -379,6 +380,11 @@
     mf:name "Join enumeration compares the total cost beyond the smallest starting operand" ;
     mf:action [ qt:query <join_enumeration_input.rq> ; qt:data <join_enumeration.ttl> ] ;
     mf:result <join_enumeration_output.rq> .
+
+:join_enumeration_bound_keys rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration distinguishes subject and object lookups for the same pattern" ;
+    mf:action [ qt:query <join_enumeration_bound_keys_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <join_enumeration_bound_keys_output.rq> .
 
 :join_enumeration_star_10 rdf:type ox:QueryOptimizationTest ;
     mf:name "Join enumeration keeps written ties in a 10-operand star" ;
