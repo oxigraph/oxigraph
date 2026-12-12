@@ -1,0 +1,13 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?s ex:p0 ?v0 .
+    ?s ex:p1 ?v1 .
+    ?s ex:p2 ?v2 .
+    ?s ex:p3 ?v3 .
+    ?s ex:p4 ?v4 .
+    ?s ex:p5 ?v5 .
+    ?s ex:p6 ?v6 .
+    ?s ex:p7 ?v7 .
+    ?s ex:p8 ?v8 .
+    ?s ex:p9 ?v9 .
+}

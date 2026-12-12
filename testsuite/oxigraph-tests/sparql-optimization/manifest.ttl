@@ -61,6 +61,15 @@
     :group_join_cost
     :distinct_join_cost
     :values_predicate_join_cost
+    :join_enumeration
+    :join_enumeration_partial_statistics
+    :join_enumeration_components
+    :join_enumeration_self_join_chain
+    :join_enumeration_star_10
+    :join_enumeration_star_11
+    :join_enumeration_star_20
+    :join_enumeration_star_21
+    :join_enumeration_no_statistics
     :statistics_join_order
     :statistics_bound_subject
     :statistics_type_instances
@@ -365,3 +374,48 @@
     mf:name "VALUES selecting rare predicates does not inherit the average predicate cardinality" ;
     mf:action [ qt:query <values_predicate_join_cost_input.rq> ; qt:data <values_predicate_join_cost.ttl> ] ;
     mf:result <values_predicate_join_cost_output.rq> .
+
+:join_enumeration rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration compares the total cost beyond the smallest starting operand" ;
+    mf:action [ qt:query <join_enumeration_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <join_enumeration_output.rq> .
+
+:join_enumeration_star_10 rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration keeps written ties in a 10-operand star" ;
+    mf:action [ qt:query <join_enumeration_star_10.rq> ; qt:data <join_enumeration_star.ttl> ] ;
+    mf:result <join_enumeration_star_10.rq> .
+
+:join_enumeration_star_11 rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration keeps written ties in a 11-operand star" ;
+    mf:action [ qt:query <join_enumeration_star_11.rq> ; qt:data <join_enumeration_star.ttl> ] ;
+    mf:result <join_enumeration_star_11.rq> .
+
+:join_enumeration_star_20 rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration keeps written ties in a 20-operand star" ;
+    mf:action [ qt:query <join_enumeration_star_20.rq> ; qt:data <join_enumeration_star.ttl> ] ;
+    mf:result <join_enumeration_star_20.rq> .
+
+:join_enumeration_star_21 rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration keeps written ties in a 21-operand star" ;
+    mf:action [ qt:query <join_enumeration_star_21.rq> ; qt:data <join_enumeration_star.ttl> ] ;
+    mf:result <join_enumeration_star_21.rq> .
+
+:join_enumeration_no_statistics rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration keeps the legacy heuristic without statistics" ;
+    mf:action <join_enumeration_input.rq> ;
+    mf:result <join_enumeration_input.rq> .
+
+:join_enumeration_components rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration orders disconnected components independently" ;
+    mf:action [ qt:query <join_enumeration_components_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <join_enumeration_components_output.rq> .
+
+:join_enumeration_self_join_chain rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration preserves a connected self-join chain" ;
+    mf:action [ qt:query <join_enumeration_self_join_chain.rq> ; qt:data <join_enumeration_self_join_chain.ttl> ] ;
+    mf:result <join_enumeration_self_join_chain.rq> .
+
+:join_enumeration_partial_statistics rdf:type ox:QueryOptimizationTest ;
+    mf:name "A component without statistics does not block enumerating other components" ;
+    mf:action [ qt:query <join_enumeration_partial_statistics_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <join_enumeration_partial_statistics_output.rq> .

@@ -12,6 +12,7 @@ use spargebra::term::{NamedNodePattern, TermPattern};
 use spargebra::vocab::sparql;
 use std::borrow::Cow;
 use std::cmp::min;
+use std::collections::HashMap;
 
 pub struct Optimizer;
 
@@ -898,6 +899,59 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                     .map(|(i, _)| i)
                     .min_by_key(|i| estimates[*i].rows)
                 {
+                    // Search a whole connected component when its costs are comparable.
+                    // Keep the existing greedy heuristic if any estimate is missing.
+                    if self.use_cost_model && estimates[next_entry_id].is_data_based {
+                        let mut component = vec![next_entry_id];
+                        let mut component_types = to_reorder_types[next_entry_id].clone();
+                        loop {
+                            let previous_len = component.len();
+                            for (i, remaining) in not_yet_reordered_ids.iter().enumerate() {
+                                if *remaining
+                                    && !component.contains(&i)
+                                    && has_common_variables(
+                                        &component_types,
+                                        &to_reorder_types[i],
+                                        input_types,
+                                    )
+                                {
+                                    component.push(i);
+                                    component_types.intersect_with(to_reorder_types[i].clone());
+                                }
+                            }
+                            if previous_len == component.len() {
+                                break;
+                            }
+                        }
+                        component.sort_unstable();
+                        // Two-input joins keep the algorithm choice from the
+                        // existing greedy path. Search the ordering of larger groups.
+                        if component.len() > 2
+                            && component.iter().all(|id| estimates[*id].is_data_based)
+                        {
+                            if let Some(plan) = (JoinOrderSearch {
+                                reorderer: self,
+                                operands: &to_reorder,
+                                originals: &not_reordered,
+                                types: &to_reorder_types,
+                                estimates: &estimates,
+                                input_types,
+                            })
+                            .search(&component)
+                            {
+                                for (id, _) in &plan.order {
+                                    not_yet_reordered_ids[*id] = false;
+                                }
+                                output_cartesian_product_joins.push(self.build_join_order(
+                                    plan,
+                                    &to_reorder,
+                                    &mut not_reordered,
+                                    input_types,
+                                ));
+                                continue;
+                            }
+                        }
+                    }
                     not_yet_reordered_ids[next_entry_id] = false; // It's now done
                     let mut output = self.plan_join_operand(
                         to_reorder[next_entry_id].clone(),
@@ -1232,6 +1286,57 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
         }
     }
 
+    fn build_join_order(
+        &self,
+        plan: JoinOrder,
+        operands: &[QueryExpression],
+        originals: &mut [Option<QueryExpression>],
+        input_types: &VariableTypes,
+    ) -> QueryExpression {
+        let mut order = plan.order.into_iter();
+        let (first, _) = order.next().unwrap();
+        let mut output = self.plan_join_operand(
+            operands[first].clone(),
+            originals[first].take(),
+            input_types,
+        );
+        for (id, use_for_loop) in order {
+            let left_types = infer_query_expression_types(&output, input_types.clone());
+            let original = originals[id].take();
+            #[cfg(feature = "sep-0006")]
+            if use_for_loop {
+                if let Some(bound) =
+                    self.for_loop_plan(&operands[id], original.as_ref(), input_types, &left_types)
+                {
+                    output = QueryExpression::lateral(
+                        output,
+                        self.plan_for_loop_join_right(
+                            bound.into_owned(),
+                            original,
+                            input_types,
+                            &left_types,
+                        ),
+                    );
+                    continue;
+                }
+            }
+            #[cfg(not(feature = "sep-0006"))]
+            let _: bool = use_for_loop;
+            let right = self.plan_join_operand(operands[id].clone(), original, input_types);
+            let right_types = infer_query_expression_types(&right, input_types.clone());
+            let left_rows = estimate(&output, input_types, self.statistics).rows;
+            let right_rows = estimate(&right, input_types, self.statistics).rows;
+            output = hash_join(
+                output,
+                left_rows,
+                right,
+                right_rows,
+                join_key_variables(&left_types, &right_types, input_types),
+            );
+        }
+        output
+    }
+
     /// Use a preliminary plan to cost this candidate. Only the selected operand
     /// recursively finalizes its nested for-loop joins with the outer bindings.
     fn for_loop_plan<'p>(
@@ -1270,6 +1375,199 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
             }
         }
         planned
+    }
+}
+
+/// A left-deep join order. Plans are materialized only after the search.
+#[derive(Clone)]
+struct JoinOrder {
+    order: Vec<(usize, bool)>,
+    estimate: Estimate,
+    types: VariableTypes,
+}
+
+struct BoundJoinEstimates<'a> {
+    variables: Vec<&'a Variable>,
+    estimates: HashMap<Vec<VariableType>, Option<Estimate>>,
+}
+
+struct JoinOrderSearch<'a, 's, S: ?Sized> {
+    reorderer: &'a JoinReorderer<'s, S>,
+    operands: &'a [QueryExpression],
+    originals: &'a [Option<QueryExpression>],
+    types: &'a [VariableTypes],
+    estimates: &'a [Estimate],
+    input_types: &'a VariableTypes,
+}
+
+impl<S: Statistics + ?Sized> JoinOrderSearch<'_, '_, S> {
+    fn search(&self, component: &[usize]) -> Option<JoinOrder> {
+        let mut bound_estimates = self
+            .operands
+            .iter()
+            .map(|operand| {
+                let mut variables = Vec::new();
+                operand.lookup_used_variables(&mut |v| variables.push(v));
+                variables.sort_unstable();
+                variables.dedup();
+                BoundJoinEstimates {
+                    variables,
+                    estimates: HashMap::new(),
+                }
+            })
+            .collect::<Vec<_>>();
+        // Keep one cheapest plan for each connected subset. Extending it by a
+        // connected operand enumerates left-deep trees without Cartesian products.
+        if component.len() <= 10 {
+            let mut best = vec![None; 1 << component.len()];
+            for (i, id) in component.iter().enumerate() {
+                best[1 << i] = Some(self.start(*id));
+            }
+            for subset in 1..best.len() {
+                let Some(left) = best[subset].clone() else {
+                    continue;
+                };
+                for (i, id) in component.iter().enumerate() {
+                    if subset & (1 << i) != 0 {
+                        continue;
+                    }
+                    if let Some(next) = self.extend(&left, *id, &mut bound_estimates[*id]).ok()? {
+                        let entry = &mut best[subset | (1 << i)];
+                        if entry.as_ref().is_none_or(|old| Self::is_better(&next, old)) {
+                            *entry = Some(next);
+                        }
+                    }
+                }
+            }
+            return best.pop()?;
+        }
+
+        // Medium components try each starting operand. Limit larger components
+        // to one greedy search, starting from the smallest operand.
+        let starts = if component.len() <= 20 {
+            component.to_vec()
+        } else {
+            vec![
+                *component
+                    .iter()
+                    .min_by_key(|id| self.estimates[**id].rows)?,
+            ]
+        };
+        let mut best = None;
+        for start in starts {
+            let mut plan = self.start(start);
+            while plan.order.len() < component.len() {
+                let mut next = None;
+                for id in component {
+                    if plan.order.iter().any(|(used, _)| used == id) {
+                        continue;
+                    }
+                    if let Some(candidate) =
+                        self.extend(&plan, *id, &mut bound_estimates[*id]).ok()?
+                    {
+                        if next
+                            .as_ref()
+                            .is_none_or(|old| Self::is_better(&candidate, old))
+                        {
+                            next = Some(candidate);
+                        }
+                    }
+                }
+                plan = next?;
+            }
+            if best.as_ref().is_none_or(|old| Self::is_better(&plan, old)) {
+                best = Some(plan);
+            }
+        }
+        best
+    }
+
+    fn start(&self, id: usize) -> JoinOrder {
+        JoinOrder {
+            order: vec![(id, false)],
+            estimate: self.estimates[id],
+            types: self.types[id].clone(),
+        }
+    }
+
+    // An absent estimate aborts the search: costs and shape heuristics must not
+    // compete, including for bound lookups and intermediate results.
+    fn extend(
+        &self,
+        left: &JoinOrder,
+        id: usize,
+        bound_estimates: &mut BoundJoinEstimates<'_>,
+    ) -> Result<Option<JoinOrder>, ()> {
+        if !has_common_variables(&left.types, &self.types[id], self.input_types) {
+            return Ok(None);
+        }
+        if !left.estimate.is_data_based {
+            return Err(());
+        }
+        let hash = self.estimates[id];
+        let keys = join_key_variables(&left.types, &self.types[id], self.input_types);
+        let mut joined = left.estimate.hash_join(hash, &keys);
+        let mut use_for_loop = false;
+        // Only the variables used by this operand affect its bound plan.
+        let bound_types = bound_estimates
+            .variables
+            .iter()
+            .map(|v| left.types.get(v))
+            .collect::<Vec<_>>();
+        let bound = *bound_estimates
+            .estimates
+            .entry(bound_types)
+            .or_insert_with(|| {
+                self.reorderer
+                    .for_loop_plan(
+                        &self.operands[id],
+                        self.originals[id].as_ref(),
+                        self.input_types,
+                        &left.types,
+                    )
+                    .map(|bound| estimate(&bound, &left.types, self.reorderer.statistics))
+            });
+        if let Some(bound) = bound {
+            if !bound.is_data_based {
+                return Err(());
+            }
+            let left_is_values = left.order.len() == 1
+                && matches!(
+                    self.operands[left.order[0].0],
+                    QueryExpression::Values { .. }
+                );
+            let cost = bound.for_loop_cost(left.estimate.rows);
+            if (bound.rows < hash.rows || left.estimate.rows <= 1 || left_is_values)
+                && cost <= hash.hash_cost(left.estimate.rows)
+            {
+                use_for_loop = true;
+                joined = Estimate {
+                    rows: left.estimate.rows.saturating_mul(bound.rows),
+                    cost: left.estimate.cost.saturating_add(cost),
+                    is_data_based: !left_is_values,
+                };
+            }
+        }
+        let mut order = left.order.clone();
+        order.push((id, use_for_loop));
+        let mut types = left.types.clone();
+        types.intersect_with(self.types[id].clone());
+        Ok(Some(JoinOrder {
+            order,
+            estimate: joined,
+            types,
+        }))
+    }
+
+    fn is_better(candidate: &JoinOrder, old: &JoinOrder) -> bool {
+        candidate.estimate.cost < old.estimate.cost
+            || (candidate.estimate.cost == old.estimate.cost
+                && candidate
+                    .order
+                    .iter()
+                    .map(|(id, _)| id)
+                    .cmp(old.order.iter().map(|(id, _)| id))
+                    .is_lt())
     }
 }
 
