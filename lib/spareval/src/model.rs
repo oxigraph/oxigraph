@@ -101,8 +101,12 @@ impl<'a> QuerySolutionIter<'a> {
     ) -> Self {
         Self::new(
             Arc::clone(&variables),
-            iter.into_iter()
-                .map(move |values| Ok((Arc::clone(&variables), values?).into())),
+            iter.into_iter().map(move |values| {
+                Ok(QuerySolution::new_unchecked(
+                    Arc::clone(&variables),
+                    values?,
+                ))
+            }),
         )
     }
 

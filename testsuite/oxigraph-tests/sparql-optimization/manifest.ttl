@@ -56,11 +56,37 @@
     :values_join_cost_loop
     :values_optional_cost_hash
     :values_optional_cost_loop
+    :filter_selectivity_equality
+    :filter_selectivity_same_term
+    :filter_selectivity_string
+    :filter_selectivity_regex
+    :filter_selectivity_range
+    :filter_selectivity_range_vs_string
+    :filter_selectivity_not_equal
+    :filter_selectivity_not_equal_selective
+    :filter_selectivity_language
+    :filter_selectivity_fallback
+    :filter_selectivity_and
+    :filter_selectivity_rounding
+    :filter_selectivity_or
+    :filter_selectivity_not
+    :filter_selectivity_no_statistics
+    :filter_selectivity_scan_cost
     :filter_join_cost
     :filter_scope_join_cost
     :group_join_cost
     :distinct_join_cost
     :values_predicate_join_cost
+    :join_enumeration
+    :join_enumeration_bound_keys
+    :join_enumeration_partial_statistics
+    :join_enumeration_components
+    :join_enumeration_self_join_chain
+    :join_enumeration_star_10
+    :join_enumeration_star_11
+    :join_enumeration_star_20
+    :join_enumeration_star_21
+    :join_enumeration_no_statistics
     :statistics_join_order
     :statistics_bound_subject
     :statistics_type_instances
@@ -365,3 +391,132 @@
     mf:name "VALUES selecting rare predicates does not inherit the average predicate cardinality" ;
     mf:action [ qt:query <values_predicate_join_cost_input.rq> ; qt:data <values_predicate_join_cost.ttl> ] ;
     mf:result <values_predicate_join_cost_output.rq> .
+
+:join_enumeration rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration compares the total cost beyond the smallest starting operand" ;
+    mf:action [ qt:query <join_enumeration_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <join_enumeration_output.rq> .
+
+:join_enumeration_bound_keys rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration distinguishes subject and object lookups for the same pattern" ;
+    mf:action [ qt:query <join_enumeration_bound_keys_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <join_enumeration_bound_keys_output.rq> .
+
+:join_enumeration_star_10 rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration keeps written ties in a 10-operand star" ;
+    mf:action [ qt:query <join_enumeration_star_10.rq> ; qt:data <join_enumeration_star.ttl> ] ;
+    mf:result <join_enumeration_star_10.rq> .
+
+:join_enumeration_star_11 rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration keeps written ties in a 11-operand star" ;
+    mf:action [ qt:query <join_enumeration_star_11.rq> ; qt:data <join_enumeration_star.ttl> ] ;
+    mf:result <join_enumeration_star_11.rq> .
+
+:join_enumeration_star_20 rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration keeps written ties in a 20-operand star" ;
+    mf:action [ qt:query <join_enumeration_star_20.rq> ; qt:data <join_enumeration_star.ttl> ] ;
+    mf:result <join_enumeration_star_20.rq> .
+
+:join_enumeration_star_21 rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration keeps written ties in a 21-operand star" ;
+    mf:action [ qt:query <join_enumeration_star_21.rq> ; qt:data <join_enumeration_star.ttl> ] ;
+    mf:result <join_enumeration_star_21.rq> .
+
+:join_enumeration_no_statistics rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration keeps the legacy heuristic without statistics" ;
+    mf:action <join_enumeration_input.rq> ;
+    mf:result <join_enumeration_input.rq> .
+
+:join_enumeration_components rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration orders disconnected components independently" ;
+    mf:action [ qt:query <join_enumeration_components_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <join_enumeration_components_output.rq> .
+
+:join_enumeration_self_join_chain rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join enumeration preserves a connected self-join chain" ;
+    mf:action [ qt:query <join_enumeration_self_join_chain.rq> ; qt:data <join_enumeration_self_join_chain.ttl> ] ;
+    mf:result <join_enumeration_self_join_chain.rq> .
+
+:join_enumeration_partial_statistics rdf:type ox:QueryOptimizationTest ;
+    mf:name "A component without statistics does not block enumerating other components" ;
+    mf:action [ qt:query <join_enumeration_partial_statistics_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <join_enumeration_partial_statistics_output.rq> .
+:filter_selectivity_equality rdf:type ox:QueryOptimizationTest ;
+    mf:name "Default filter selectivity: equality" ;
+    mf:action [ qt:query <filter_selectivity_equality_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_equality_output.rq> .
+
+:filter_selectivity_same_term rdf:type ox:QueryOptimizationTest ;
+    mf:name "Default filter selectivity: same term" ;
+    mf:action [ qt:query <filter_selectivity_same_term_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_same_term_output.rq> .
+
+:filter_selectivity_string rdf:type ox:QueryOptimizationTest ;
+    mf:name "Default filter selectivity: string" ;
+    mf:action [ qt:query <filter_selectivity_string_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_string_output.rq> .
+
+:filter_selectivity_regex rdf:type ox:QueryOptimizationTest ;
+    mf:name "Default filter selectivity: regex" ;
+    mf:action [ qt:query <filter_selectivity_regex_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_regex_output.rq> .
+
+:filter_selectivity_range rdf:type ox:QueryOptimizationTest ;
+    mf:name "Default filter selectivity: range" ;
+    mf:action [ qt:query <filter_selectivity_range_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_range_output.rq> .
+
+:filter_selectivity_range_vs_string rdf:type ox:QueryOptimizationTest ;
+    mf:name "Default filter selectivity: range vs string" ;
+    mf:action [ qt:query <filter_selectivity_range_vs_string_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_range_vs_string_input.rq> .
+
+:filter_selectivity_not_equal rdf:type ox:QueryOptimizationTest ;
+    mf:name "Default filter selectivity: not equal" ;
+    mf:action [ qt:query <filter_selectivity_not_equal_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_not_equal_input.rq> .
+
+:filter_selectivity_not_equal_selective rdf:type ox:QueryOptimizationTest ;
+    mf:name "Default filter selectivity: not equal selective" ;
+    mf:action [ qt:query <filter_selectivity_not_equal_selective_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_not_equal_selective_output.rq> .
+
+:filter_selectivity_language rdf:type ox:QueryOptimizationTest ;
+    mf:name "Default filter selectivity: language" ;
+    mf:action [ qt:query <filter_selectivity_language_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_language_input.rq> .
+
+:filter_selectivity_fallback rdf:type ox:QueryOptimizationTest ;
+    mf:name "Default filter selectivity: fallback" ;
+    mf:action [ qt:query <filter_selectivity_fallback_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_fallback_output.rq> .
+
+:filter_selectivity_and rdf:type ox:QueryOptimizationTest ;
+    mf:name "Default filter selectivity: and" ;
+    mf:action [ qt:query <filter_selectivity_and_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_and_output.rq> .
+
+:filter_selectivity_rounding rdf:type ox:QueryOptimizationTest ;
+    mf:name "Default filter selectivity: rounding" ;
+    mf:action [ qt:query <filter_selectivity_rounding_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_rounding_input.rq> .
+
+:filter_selectivity_or rdf:type ox:QueryOptimizationTest ;
+    mf:name "Default filter selectivity: or" ;
+    mf:action [ qt:query <filter_selectivity_or_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_or_output.rq> .
+
+:filter_selectivity_not rdf:type ox:QueryOptimizationTest ;
+    mf:name "Default filter selectivity: not" ;
+    mf:action [ qt:query <filter_selectivity_not_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_not_input.rq> .
+
+:filter_selectivity_no_statistics rdf:type ox:QueryOptimizationTest ;
+    mf:name "Filter selectivity also affects ordering without statistics" ;
+    mf:action <filter_selectivity_string_input.rq> ;
+    mf:result <filter_selectivity_no_statistics_output.rq> .
+
+:filter_selectivity_scan_cost rdf:type ox:QueryOptimizationTest ;
+    mf:name "A selective filter still pays for reading its entire input" ;
+    mf:action [ qt:query <filter_selectivity_scan_cost.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_selectivity_scan_cost.rq> .

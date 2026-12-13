@@ -657,13 +657,13 @@ impl<R: Read> ReaderQuadParser<R> {
     /// .for_reader(file.as_bytes())
     /// .with_document_loader(|url: &str, _accepted_formats: &[RdfFormat]| {
     ///     assert_eq!(url, "file://context.jsonld");
-    ///     Ok::<_, Infallible>(LoadedDocument {
-    ///         url: "file://context.jsonld".into(),
-    ///         content: br#"{"@context":{"schema": "http://schema.org/"}}"#.to_vec(),
-    ///         format: RdfFormat::JsonLd {
+    ///     Ok::<_, Infallible>(LoadedDocument::new(
+    ///         url,
+    ///         br#"{"@context":{"schema": "http://schema.org/"}}"#,
+    ///         RdfFormat::JsonLd {
     ///             profile: JsonLdProfile::Context.into(),
     ///         },
-    ///     })
+    ///     ))
     /// }) {
     ///     let quad = quad?;
     ///     if quad.predicate == rdf::TYPE && quad.object == schema_person {
@@ -949,13 +949,13 @@ impl SliceQuadParser<'_> {
     /// .for_slice(file)
     /// .with_document_loader(|url: &str, _accepted_formats: &[RdfFormat]| {
     ///     assert_eq!(url, "file://context.jsonld");
-    ///     Ok::<_, Infallible>(LoadedDocument {
-    ///         url: "file://context.jsonld".into(),
-    ///         content: br#"{"@context":{"schema": "http://schema.org/"}}"#.to_vec(),
-    ///         format: RdfFormat::JsonLd {
+    ///     Ok::<_, Infallible>(LoadedDocument::new(
+    ///         url,
+    ///         br#"{"@context":{"schema": "http://schema.org/"}}"#,
+    ///         RdfFormat::JsonLd {
     ///             profile: JsonLdProfile::Context.into(),
     ///         },
-    ///     })
+    ///     ))
     /// }) {
     ///     let quad = quad?;
     ///     if quad.predicate == rdf::TYPE && quad.object == schema_person {

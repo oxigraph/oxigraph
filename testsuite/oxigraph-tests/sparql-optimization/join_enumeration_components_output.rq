@@ -1,0 +1,9 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?s ex:p ?sp .
+    ?s ex:r ?sr .
+    ?s ex:q ?sq .
+    ?t ex:p ?tp .
+    ?t ex:r ?tr .
+    ?t ex:q ?tq .
+}
