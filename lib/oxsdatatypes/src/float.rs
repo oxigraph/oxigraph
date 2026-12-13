@@ -203,14 +203,12 @@ impl FromStr for Float {
 impl fmt::Display for Float {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.value == f32::INFINITY {
-            f.write_str("INF")
-        } else if self.value == f32::NEG_INFINITY {
-            f.write_str("-INF")
+        if self.value.is_infinite() {
+            f.pad_integral(self.value.is_sign_positive(), "", "INF")
         } else if self.value.is_nan() {
-            f.write_str("NaN")
+            fmt::Display::fmt(&self.value, f)
         } else {
-            format_finite_float::<47>(self.value, f)
+            format_finite_float(self.value, f)
         }
     }
 }
@@ -371,5 +369,10 @@ mod tests {
         assert_eq!(Float::from(f32::MAX).to_string(), "3.4028235E38");
         assert_eq!(Float::from(f32::EPSILON).to_string(), "1.1920929E-7");
         assert_eq!(Float::from(f32::from_bits(1)).to_string(), "1.0E-45");
+        assert_eq!(Float::from(-f32::from_bits(1)).to_string(), "-1.0E-45");
+        assert_eq!(format!("{:+09}", Float::from(12.)), "+0001.2E1");
+        assert_eq!(format!("{:.0}", Float::from(1.25)), "1.25E0");
+        assert_eq!(format!("{:+}", Float::NAN), "NaN");
+        assert_eq!(format!("{:*>8}", Float::NEG_INFINITY), "****-INF");
     }
 }

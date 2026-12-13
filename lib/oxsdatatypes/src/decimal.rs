@@ -559,54 +559,31 @@ impl FromStr for Decimal {
 }
 
 impl fmt::Display for Decimal {
-    /// Formats the decimal following its canonical representation.
-    #[expect(clippy::cast_possible_truncation)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.value == 0 {
             return f.pad_integral(true, "", "0");
         }
 
-        let mut value = self.value;
-        let mut digits = [b'0'; 40];
-        let mut i = 0;
-        while value != 0 {
-            digits[i] = b'0' + ((value % 10).unsigned_abs() as u8);
-            value /= 10;
-            i += 1;
-        }
+        let mut buffer = fmt::NumBuffer::new();
+        let digits = self.value.unsigned_abs().format_into(&mut buffer);
+        let scale = usize::try_from(DECIMAL_PART_DIGITS).map_err(|_| fmt::Error)?;
+        let (integer, fraction) = digits.split_at(digits.len().saturating_sub(scale));
 
-        let last_non_zero = i - 1;
-        let first_non_zero = digits.iter().position(|v| *v != b'0').unwrap_or(40);
-
-        let decimal_part_digits = usize::try_from(DECIMAL_PART_DIGITS).map_err(|_| fmt::Error)?;
-        let mut output = [0; 40];
-        let mut output_len = 0;
-        if last_non_zero >= decimal_part_digits {
-            for c in digits[decimal_part_digits..=last_non_zero].iter().rev() {
-                output[output_len] = *c;
-                output_len += 1;
-            }
+        // A 128-bit magnitude has at most 39 decimal digits, plus the point.
+        let mut output = [b'0'; 40];
+        output[..integer.len()].copy_from_slice(integer.as_bytes());
+        let integer_end = integer.len().max(1);
+        let fraction_start = integer_end + 1 + scale - fraction.len();
+        let fraction = fraction.trim_end_matches('0').as_bytes();
+        let precision = f.precision().unwrap_or(scale).min(scale);
+        let output_len = if fraction.is_empty() || precision == 0 {
+            integer_end
         } else {
-            output[output_len] = b'0';
-            output_len += 1;
-        }
-        if decimal_part_digits > first_non_zero {
-            output[output_len] = b'.';
-            output_len += 1;
-            let start = if let Some(precision) = f.precision() {
-                if decimal_part_digits - first_non_zero > precision {
-                    decimal_part_digits - precision
-                } else {
-                    first_non_zero
-                }
-            } else {
-                first_non_zero
-            };
-            for c in digits[start..decimal_part_digits].iter().rev() {
-                output[output_len] = *c;
-                output_len += 1;
-            }
-        }
+            output[integer_end] = b'.';
+            let end = fraction_start + fraction.len();
+            output[fraction_start..end].copy_from_slice(fraction);
+            end.min(integer_end + 1 + precision)
+        };
 
         f.pad_integral(
             !self.value.is_negative(),
@@ -741,6 +718,13 @@ mod tests {
             format!("{:030}", Decimal::from(-1)),
             "-00000000000000000000000000001"
         );
+
+        let decimal = Decimal::new(1_239, 3).unwrap();
+        assert_eq!(format!("{decimal:.0}"), "1");
+        assert_eq!(format!("{decimal:.2}"), "1.23");
+        assert_eq!(format!("{decimal:.4}"), "1.239");
+        assert_eq!(format!("{:.0}", Decimal::new(-1_239, 3).unwrap()), "-1");
+        assert_eq!(format!("{:.2}", Decimal::STEP), "0.00");
     }
 
     #[test]
