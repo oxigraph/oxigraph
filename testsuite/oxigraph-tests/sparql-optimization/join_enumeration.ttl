@@ -1,0 +1,9 @@
+@prefix ex: <http://example.com/> .
+
+# Counts: p = 2, q = 3, r = 4. Distinct subjects: p = 1, q = 3, r = 1.
+# Starting with p, the greedy p-q-r order costs 16; p-r-q costs 14.
+ex:s0 ex:p 0, 1 ;
+    ex:q 0 ;
+    ex:r 0, 1, 2, 3 .
+ex:s1 ex:q 1 .
+ex:s2 ex:q 2 .
