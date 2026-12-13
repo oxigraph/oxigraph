@@ -436,6 +436,11 @@ fn read_literal(s: &str) -> Result<(Literal, &str), TermParseError> {
         }
 
         if cursor < input.len() && (input[cursor] == b'e' || input[cursor] == b'E') {
+            if count_before == 0 && count_after == 0 {
+                return Err(TermParseError::msg(
+                    "Double serialization without digit before the exponent",
+                ));
+            }
             cursor += 1;
             cursor += match input.get(cursor) {
                 Some(b'+' | b'-') => 1,
@@ -608,11 +613,11 @@ impl TermParseError {
 }
 
 #[cfg(test)]
-#[cfg(feature = "rdf-12")]
 mod tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "rdf-12")]
     fn triple_term_parsing() {
         assert_eq!(
             Term::from_str("\"ex\\u00E9\\U000000E9\"").unwrap(),
@@ -641,6 +646,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "rdf-12")]
     fn nested_triple_term_limit() {
         let nested = |depth: usize| {
             format!(
@@ -654,5 +660,20 @@ mod tests {
         Triple::from_str(&format!("<http://e/s> <http://e/p> {}", nested(128))).unwrap();
         Triple::from_str(&format!("<http://e/s> <http://e/p> {}", nested(129))).unwrap_err();
         Quad::from_str(&format!("<http://e/s> <http://e/p> {} .", nested(129))).unwrap_err();
+    }
+
+    #[test]
+    fn double_requires_a_digit_before_the_exponent() {
+        for valid in ["1E1", "1.e1", ".5e1", "+1.5E-2", "-0e0"] {
+            assert_eq!(
+                Term::from_str(valid).unwrap(),
+                Term::from(Literal::new_typed_unchecked(valid, xsd::DOUBLE)),
+                "{valid}"
+            );
+        }
+        for invalid in ["E1", "e0", ".E1", "+E1", "-.e5"] {
+            Term::from_str(invalid).unwrap_err();
+            Literal::from_str(invalid).unwrap_err();
+        }
     }
 }
