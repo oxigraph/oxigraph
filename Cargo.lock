@@ -2642,8 +2642,6 @@ version = "0.5.0-dev"
 dependencies = [
  "chumsky",
  "logos",
- "logos-codegen",
- "logos-derive",
  "oxiri",
  "oxrdf",
  "oxstr",

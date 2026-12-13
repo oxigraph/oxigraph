@@ -47,7 +47,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
         with:
-          version: 1.95.0
+          version: 1.100.1
           component: clippy
       - run: cargo clippy --all-targets -- -D warnings -D clippy::all
         working-directory: ./lib/oxsdatatypes
@@ -111,7 +111,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
         with:
-          version: 1.95.0
+          version: 1.100.1
           target: wasm32-unknown-unknown
           component: clippy
       - run: cargo clippy --lib --tests --target wasm32-unknown-unknown --no-default-features -- -D warnings -D clippy::all
@@ -128,7 +128,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
         with:
-          version: 1.95.0
+          version: 1.100.1
           target: wasm32-wasip1
           component: clippy
       - run: cargo clippy --lib --tests --target wasm32-wasip1 -- -D warnings -D clippy::all
@@ -145,7 +145,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
         with:
-          version: 1.95.0
+          version: 1.100.1
           target: wasm32-unknown-emscripten
           component: clippy
       - run: cargo clippy --lib --tests --target wasm32-unknown-emscripten -- -D warnings -D clippy::all
@@ -162,7 +162,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
         with:
-          version: 1.95.0
+          version: 1.100.1
           target: wasm32-unknown-unknown
           component: clippy
       - run: cargo clippy --lib --tests --target wasm32-unknown-unknown --features oxsdatatypes/custom-now -- -D warnings -D clippy::all
@@ -327,7 +327,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
         with:
-          version: 1.95.0
+          version: 1.100.1
       - run: cargo doc --no-deps
         env:
           RUSTDOCFLAGS: -D warnings

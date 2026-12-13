@@ -1,3 +1,12 @@
+#![allow(
+    unknown_lints,
+    reason = "Older Clippy versions do not recognize the stack-frame lint"
+)]
+#![expect(
+    clippy::large_unopt_stack_frames,
+    reason = "Clap generates this stack frame when building the subcommands"
+)]
+
 use clap::{Parser, Subcommand, ValueHint};
 use std::path::PathBuf;
 

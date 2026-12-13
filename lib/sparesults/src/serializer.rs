@@ -114,15 +114,15 @@ impl QueryResultsSerializer {
         }
     }
 
-    /// Returns a `SolutionsSerializer` allowing writing query solutions into the given [`Write`] implementation.
+    /// Serializes query solutions to a [`Write`] implementation.
     ///
     /// <div class="warning">
     ///
-    /// Do not forget to run the [`finish`](WriterSolutionsSerializer::finish()) method to properly write the last bytes of the file.</div>
+    /// Call [`finish`](WriterSolutionsSerializer::finish) to write the final bytes.
     ///
-    /// <div class="warning">
+    /// </div>
     ///
-    /// This writer does unbuffered writes. You might want to use [`BufWriter`](io::BufWriter) to avoid that.</div>
+    /// Use a [`BufWriter`](io::BufWriter) to buffer writes and flush it after `finish`.
     ///
     /// Example in XML (the API is the same for JSON, CSV and TSV):
     /// ```
@@ -161,15 +161,16 @@ impl QueryResultsSerializer {
         })
     }
 
-    /// Returns a `SolutionsSerializer` allowing writing query solutions into the given [`Write`] implementation.
+    /// Serializes query solutions to a Tokio [`AsyncWrite`] implementation.
     ///
     /// <div class="warning">
     ///
-    /// Do not forget to run the [`finish`](WriterSolutionsSerializer::finish()) method to properly write the last bytes of the file.</div>
+    /// Call and await [`finish`](TokioAsyncWriterSolutionsSerializer::finish) to write the final bytes.
     ///
-    /// <div class="warning">
+    /// </div>
     ///
-    /// This writer does unbuffered writes. You might want to use [`BufWriter`](io::BufWriter) to avoid that.</div>
+    /// Use a [Tokio `BufWriter`](https://docs.rs/tokio/latest/tokio/io/struct.BufWriter.html)
+    /// to buffer writes and flush it after `finish`.
     ///
     /// Example in XML (the API is the same for JSON, CSV and TSV):
     /// ```
@@ -225,11 +226,11 @@ impl From<QueryResultsFormat> for QueryResultsSerializer {
 ///
 /// <div class="warning">
 ///
-/// Do not forget to run the [`finish`](WriterSolutionsSerializer::finish()) method to properly write the last bytes of the file.</div>
+/// Call [`finish`](Self::finish) to write the final bytes.
 ///
-/// <div class="warning">
+/// </div>
 ///
-/// This writer does unbuffered writes. You might want to use [`BufWriter`](io::BufWriter) to avoid that.</div>
+/// Use a [`BufWriter`](io::BufWriter) to buffer writes and flush it after `finish`.
 ///
 /// Example in TSV (the API is the same for JSON, XML and CSV):
 /// ```
@@ -313,11 +314,12 @@ impl<W: Write> WriterSolutionsSerializer<W> {
 ///
 /// <div class="warning">
 ///
-/// Do not forget to run the [`finish`](TokioAsyncWriterSolutionsSerializer::finish()) method to properly write the last bytes of the file.</div>
+/// Call and await [`finish`](Self::finish) to write the final bytes.
 ///
-/// <div class="warning">
+/// </div>
 ///
-/// This writer does unbuffered writes. You might want to use [`BufWriter`](tokio::io::BufWriter) to avoid that.</div>
+/// Use a [Tokio `BufWriter`](https://docs.rs/tokio/latest/tokio/io/struct.BufWriter.html)
+/// to buffer writes and flush it after `finish`.
 ///
 /// Example in TSV (the API is the same for JSON, CSV and XML):
 /// ```

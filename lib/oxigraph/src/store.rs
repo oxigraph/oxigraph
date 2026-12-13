@@ -568,7 +568,10 @@ impl Store {
     ///
     /// <div class="warning">
     ///
-    /// This operation uses a memory heavy transaction internally, use the [`bulk_loader`](Store::bulk_loader) if you plan to add ten of millions of triples.</div>
+    /// This operation uses a memory-intensive transaction. Use [`Store::bulk_loader`]
+    /// when adding tens of millions of quads.
+    ///
+    /// </div>
     pub fn extend(&self, quads: impl IntoIterator<Item = Quad>) -> Result<(), StorageError> {
         let mut transaction = self.storage.start_transaction()?;
         for quad in quads {
@@ -864,10 +867,10 @@ impl Store {
     ///
     /// <div class="warning">
     ///
-    /// Backups are only possible for on-disk databases created using [`Store::open`].</div>
-    /// Temporary in-memory databases created using [`Store::new`] are not compatible with RocksDB backup system.
+    /// Backups require an on-disk database. If the `target_directory` already exists,
+    /// this method returns an error.
     ///
-    /// <div class="warning">An error is raised if the `target_directory` already exists.</div>
+    /// </div>
     ///
     /// If the target directory is in the same file system as the current database,
     /// the database content will not be fully copied

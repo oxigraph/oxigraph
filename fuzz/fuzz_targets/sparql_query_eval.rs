@@ -272,13 +272,13 @@ impl DatasetWithStatistics<'_> {
     }
 
     fn statistic(&self, key: impl Hash, value: impl FnOnce() -> usize) -> Precision<u64> {
-        if self.seed % 4 == 0 {
+        if self.seed.is_multiple_of(4) {
             return Precision::Absent;
         }
         let value = u64::try_from(value()).unwrap();
         let mut hasher = DefaultHasher::new();
         (self.seed, key).hash(&mut hasher);
-        if hasher.finish() % 2 == 0 {
+        if hasher.finish().is_multiple_of(2) {
             Precision::Exact(value)
         } else {
             Precision::Inexact(value)
