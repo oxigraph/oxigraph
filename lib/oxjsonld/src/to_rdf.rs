@@ -778,12 +778,11 @@ impl<'a> Iterator for JsonLdPrefixesIter<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let (prefix, term_definition) = self.term_definitions.next()?;
-            if term_definition.prefix_flag {
-                if let Some(Some(mapping)) = &term_definition.iri_mapping {
-                    if self.lenient || Iri::parse(mapping.as_str()).is_ok() {
-                        return Some((prefix, mapping));
-                    }
-                }
+            if term_definition.prefix_flag
+                && let Some(Some(mapping)) = &term_definition.iri_mapping
+                && (self.lenient || Iri::parse(mapping.as_str()).is_ok())
+            {
+                return Some((prefix, mapping));
             }
         }
     }

@@ -486,7 +486,7 @@ impl From<Boolean> for Literal {
 impl From<Float> for Literal {
     #[inline]
     fn from(value: Float) -> Self {
-        Self::new_typed_unchecked(value.to_string(), xsd::FLOAT)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::FLOAT)
     }
 }
 
@@ -494,7 +494,7 @@ impl From<Float> for Literal {
 impl From<Double> for Literal {
     #[inline]
     fn from(value: Double) -> Self {
-        Self::new_typed_unchecked(value.to_string(), xsd::DOUBLE)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::DOUBLE)
     }
 }
 
@@ -502,7 +502,7 @@ impl From<Double> for Literal {
 impl From<Integer> for Literal {
     #[inline]
     fn from(value: Integer) -> Self {
-        Self::new_typed_unchecked(value.to_string(), xsd::INTEGER)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::INTEGER)
     }
 }
 
@@ -510,7 +510,7 @@ impl From<Integer> for Literal {
 impl From<Decimal> for Literal {
     #[inline]
     fn from(value: Decimal) -> Self {
-        Self::new_typed_unchecked(value.to_string(), xsd::DECIMAL)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::DECIMAL)
     }
 }
 
@@ -518,7 +518,7 @@ impl From<Decimal> for Literal {
 impl From<DateTime> for Literal {
     #[inline]
     fn from(value: DateTime) -> Self {
-        Self::new_typed_unchecked(value.to_string(), xsd::DATE_TIME)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::DATE_TIME)
     }
 }
 
@@ -526,7 +526,7 @@ impl From<DateTime> for Literal {
 impl From<Time> for Literal {
     #[inline]
     fn from(value: Time) -> Self {
-        Self::new_typed_unchecked(value.to_string(), xsd::TIME)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::TIME)
     }
 }
 
@@ -534,7 +534,7 @@ impl From<Time> for Literal {
 impl From<Date> for Literal {
     #[inline]
     fn from(value: Date) -> Self {
-        Self::new_typed_unchecked(value.to_string(), xsd::DATE)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::DATE)
     }
 }
 
@@ -542,7 +542,7 @@ impl From<Date> for Literal {
 impl From<GYearMonth> for Literal {
     #[inline]
     fn from(value: GYearMonth) -> Self {
-        Self::new_typed_unchecked(value.to_string(), xsd::G_YEAR_MONTH)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::G_YEAR_MONTH)
     }
 }
 

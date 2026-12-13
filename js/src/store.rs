@@ -26,11 +26,11 @@ impl JsStore {
             store: Store::new().map_err(JsError::from)?,
             data_factory: default_data_factory(),
         };
-        if let Some(quads) = to_option_ref(quads) {
-            if let Some(quads) = try_iter(quads)? {
-                for quad in quads {
-                    store.add(&quad?)?;
-                }
+        if let Some(quads) = to_option_ref(quads)
+            && let Some(quads) = try_iter(quads)?
+        {
+            for quad in quads {
+                store.add(&quad?)?;
             }
         }
         Ok(store)

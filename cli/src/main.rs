@@ -674,10 +674,10 @@ fn do_convert<R: Read, W: Write>(
         serializer = serializer
             .with_base_iri(base_iri)
             .with_context(|| format!("Invalid base IRI: {base_iri}"))?;
-    } else if let Some(base_iri) = parser.base_iri() {
-        if let Ok(configured) = serializer.clone().with_base_iri(base_iri) {
-            serializer = configured;
-        }
+    } else if let Some(base_iri) = parser.base_iri()
+        && let Ok(configured) = serializer.clone().with_base_iri(base_iri)
+    {
+        serializer = configured;
     }
     for (prefix_name, prefix_iri) in parser.prefixes() {
         if let Ok(configured) = serializer.clone().with_prefix(prefix_name, prefix_iri) {
@@ -1256,10 +1256,10 @@ fn base_url(request: &Request<Body>) -> String {
     if uri.query().is_some() {
         // We remove the query
         let mut parts = uri.clone().into_parts();
-        if let Some(path_and_query) = &mut parts.path_and_query {
-            if path_and_query.query().is_some() {
-                *path_and_query = PathAndQuery::try_from(path_and_query.path()).unwrap();
-            }
+        if let Some(path_and_query) = &mut parts.path_and_query
+            && path_and_query.query().is_some()
+        {
+            *path_and_query = PathAndQuery::try_from(path_and_query.path()).unwrap();
         }
         Uri::from_parts(parts).unwrap().to_string()
     } else {
@@ -1720,12 +1720,11 @@ fn query_results_content_negotiation(
         |media_type| {
             let format = QueryResultsFormat::from_media_type(media_type)?;
             for parameter in media_type.split(';').skip(1) {
-                if let Some((name, value)) = parameter.split_once('=') {
-                    if name.trim().eq_ignore_ascii_case("charset")
-                        && !value.trim().trim_matches('"').eq_ignore_ascii_case("utf-8")
-                    {
-                        return None;
-                    }
+                if let Some((name, value)) = parameter.split_once('=')
+                    && name.trim().eq_ignore_ascii_case("charset")
+                    && !value.trim().trim_matches('"').eq_ignore_ascii_case("utf-8")
+                {
+                    return None;
                 }
             }
             Some(format)
@@ -1767,15 +1766,13 @@ fn content_negotiation<F: Copy + Eq, M: AsRef<str>>(
         .collect();
     for mut possible in header.split(',') {
         let mut score = 1.;
-        if let Some((possible_type, last_parameter)) = possible.rsplit_once(';') {
-            if let Some((name, value)) = last_parameter.split_once('=') {
-                if name.trim().eq_ignore_ascii_case("q") {
-                    score = f32::from_str(value.trim()).map_err(|_| {
-                        bad_request(format!("Invalid Accept media type score: {value}"))
-                    })?;
-                    possible = possible_type;
-                }
-            }
+        if let Some((possible_type, last_parameter)) = possible.rsplit_once(';')
+            && let Some((name, value)) = last_parameter.split_once('=')
+            && name.trim().eq_ignore_ascii_case("q")
+        {
+            score = f32::from_str(value.trim())
+                .map_err(|_| bad_request(format!("Invalid Accept media type score: {value}")))?;
+            possible = possible_type;
         }
         let (possible_base, possible_sub) = possible
             .split_once(';')
@@ -1797,17 +1794,15 @@ fn content_negotiation<F: Copy + Eq, M: AsRef<str>>(
             let candidate_media_type = media_type(*candidate);
             let candidate_media_type = candidate_media_type.as_ref();
             let candidate_base = candidate_media_type.split_once('/').unwrap().0;
-            if format == Some(*candidate)
+            if (format == Some(*candidate)
                 || (possible_sub == "*"
-                    && (possible_base == "*" || possible_base == candidate_base))
-            {
-                if let Some(parameter_count) =
+                    && (possible_base == "*" || possible_base == candidate_base)))
+                && let Some(parameter_count) =
                     matching_media_type_parameters(possible, candidate_media_type)
-                {
-                    let score = ((specificity, parameter_count), score);
-                    if score > *candidate_score {
-                        *candidate_score = score;
-                    }
+            {
+                let score = ((specificity, parameter_count), score);
+                if score > *candidate_score {
+                    *candidate_score = score;
                 }
             }
         }

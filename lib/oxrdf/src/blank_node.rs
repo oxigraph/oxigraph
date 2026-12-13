@@ -138,12 +138,7 @@ fn validate_blank_node_identifier(id: &str) -> Result<(), BlankNodeIdParseError>
         }
     }
 
-    // Could not end with a dot
-    if id.ends_with('.') {
-        Err(BlankNodeIdParseError)
-    } else {
-        Ok(())
-    }
+    (!id.ends_with('.')).ok_or(BlankNodeIdParseError)
 }
 
 /// An error raised during [`BlankNode`] IDs validation.

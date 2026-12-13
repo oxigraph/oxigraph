@@ -825,25 +825,25 @@ impl Iterator for QuadIterator<'_> {
             if !self.reader.is_node_in_range(&current) {
                 continue;
             }
-            if let Some(expect_subject) = &self.expect_subject {
-                if current.quad.subject != *expect_subject {
-                    continue;
-                }
+            if let Some(expect_subject) = &self.expect_subject
+                && current.quad.subject != *expect_subject
+            {
+                continue;
             }
-            if let Some(expect_predicate) = &self.expect_predicate {
-                if current.quad.predicate != *expect_predicate {
-                    continue;
-                }
+            if let Some(expect_predicate) = &self.expect_predicate
+                && current.quad.predicate != *expect_predicate
+            {
+                continue;
             }
-            if let Some(expect_object) = &self.expect_object {
-                if current.quad.object != *expect_object {
-                    continue;
-                }
+            if let Some(expect_object) = &self.expect_object
+                && current.quad.object != *expect_object
+            {
+                continue;
             }
-            if let Some(expect_graph_name) = &self.expect_graph_name {
-                if current.quad.graph_name != *expect_graph_name {
-                    continue;
-                }
+            if let Some(expect_graph_name) = &self.expect_graph_name
+                && current.quad.graph_name != *expect_graph_name
+            {
+                continue;
             }
             return Some(current.quad.clone());
         }

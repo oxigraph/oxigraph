@@ -433,7 +433,7 @@ impl SparqlEvaluator {
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
     pub fn for_query(self, query: Query) -> PreparedSparqlQuery {
-        let dataset = query.dataset().cloned().map(Into::into).unwrap_or_default();
+        let dataset = query.dataset().cloned().map_or_default(Into::into);
         PreparedSparqlQuery {
             dataset,
             query,
