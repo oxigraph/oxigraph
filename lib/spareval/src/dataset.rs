@@ -591,9 +591,86 @@ impl ExpressionTerm {
             ExpressionTerm::DoubleLiteral(value) => Some(Boolean::from(*value).into()),
             ExpressionTerm::IntegerLiteral(value) => Some(Boolean::from(*value).into()),
             ExpressionTerm::DecimalLiteral(value) => Some(Boolean::from(*value).into()),
+            ExpressionTerm::OtherTypedLiteral { value, datatype }
+                if has_invalid_numeric_lexical(value, datatype.as_str()) =>
+            {
+                Some(false)
+            }
             _ => None,
         }
     }
+}
+
+fn has_invalid_numeric_lexical(value: &str, datatype: &str) -> bool {
+    let value = value.trim();
+    let Some(local_name) = datatype.strip_prefix("http://www.w3.org/2001/XMLSchema#") else {
+        return false;
+    };
+    if matches!(
+        local_name,
+        "integer"
+            | "long"
+            | "int"
+            | "short"
+            | "byte"
+            | "nonNegativeInteger"
+            | "positiveInteger"
+            | "unsignedLong"
+            | "unsignedInt"
+            | "unsignedShort"
+            | "unsignedByte"
+            | "nonPositiveInteger"
+            | "negativeInteger"
+    ) {
+        return !is_integer_lexical(value);
+    }
+    if local_name == "decimal" {
+        return !is_decimal_lexical(value);
+    }
+    if matches!(local_name, "float" | "double") {
+        return !is_float_lexical(value);
+    }
+    false
+}
+
+fn is_integer_lexical(value: &str) -> bool {
+    let digits = without_sign(value);
+    !digits.is_empty() && digits.iter().all(|c| c.is_ascii_digit())
+}
+
+fn is_decimal_lexical(value: &str) -> bool {
+    let mut saw_digit = false;
+    let mut saw_dot = false;
+    for &c in without_sign(value) {
+        if c.is_ascii_digit() {
+            saw_digit = true;
+        } else if c == b'.' && !saw_dot {
+            saw_dot = true;
+        } else {
+            return false;
+        }
+    }
+    saw_digit
+}
+
+fn without_sign(value: &str) -> &[u8] {
+    let bytes = value.as_bytes();
+    if bytes.first().is_some_and(|c| *c == b'+' || *c == b'-') {
+        &bytes[1..]
+    } else {
+        bytes
+    }
+}
+
+fn is_float_lexical(value: &str) -> bool {
+    if matches!(value, "INF" | "-INF" | "NaN") {
+        return true;
+    }
+    let (mantissa, exponent) = match value.find(|c| c == 'e' || c == 'E') {
+        Some(index) => (&value[..index], Some(&value[index + 1..])),
+        None => (value, None),
+    };
+    is_decimal_lexical(mantissa) && exponent.is_none_or(is_integer_lexical)
 }
 
 fn integer_in(value: &str, min: i64, max: i64) -> Option<ExpressionTerm> {
