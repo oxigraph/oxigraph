@@ -1,11 +1,14 @@
-include!("src/cli.rs");
+#[path = "src/cli.rs"]
+mod cli;
 
+use crate::cli::Args;
 use clap::{CommandFactory, ValueEnum};
 use clap_complete::Shell;
 use clap_mangen::Man;
 use std::env::var_os;
 use std::fs::create_dir_all;
 use std::io::Result;
+use std::path::PathBuf;
 
 fn main() -> Result<()> {
     let out_dir = PathBuf::from(var_os("OUT_DIR").unwrap());

@@ -5,15 +5,14 @@ use oxigraph_fuzz::{canonicalization_processor, quad_has_blank_nodes};
 use oxrdf::{Dataset, Quad};
 use oxttl::{TriGParser, TriGSerializer};
 
-fn parse<'a>(
-    chunks: impl IntoIterator<Item = &'a [u8]>,
-    unchecked: bool,
-) -> (
+type ParseOutput = (
     Vec<Quad>,
     Vec<String>,
     Vec<(String, String)>,
     Option<String>,
-) {
+);
+
+fn parse<'a>(chunks: impl IntoIterator<Item = &'a [u8]>, unchecked: bool) -> ParseOutput {
     let mut quads = Vec::new();
     let mut errors = Vec::new();
     let mut parser = TriGParser::new()

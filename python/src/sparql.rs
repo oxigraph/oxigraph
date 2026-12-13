@@ -192,18 +192,20 @@ pub fn query_results_to_python<'py>(
 /// It could be indexes by variable name (:py:class:`Variable` or :py:class:`str`) or position in the tuple (:py:class:`int`).
 /// Unpacking also works.
 ///
-/// >>> store = Store()
-/// >>> store.add(Quad(NamedNode('http://example.com'), NamedNode('http://example.com/p'), Literal('1')))
-/// >>> solution = next(store.query('SELECT ?s ?p ?o WHERE { ?s ?p ?o }'))
-/// >>> solution[Variable('s')]
-/// <NamedNode value=http://example.com>
-/// >>> solution['s']
-/// <NamedNode value=http://example.com>
-/// >>> solution[0]
-/// <NamedNode value=http://example.com>
-/// >>> s, p, o = solution
-/// >>> s
-/// <NamedNode value=http://example.com>
+/// .. code-block:: pycon
+///
+///     >>> store = Store()
+///     >>> store.add(Quad(NamedNode('http://example.com'), NamedNode('http://example.com/p'), Literal('1')))
+///     >>> solution = next(store.query('SELECT ?s ?p ?o WHERE { ?s ?p ?o }'))
+///     >>> solution[Variable('s')]
+///     <NamedNode value=http://example.com>
+///     >>> solution['s']
+///     <NamedNode value=http://example.com>
+///     >>> solution[0]
+///     <NamedNode value=http://example.com>
+///     >>> s, p, o = solution
+///     >>> s
+///     <NamedNode value=http://example.com>
 #[pyclass(frozen, name = "QuerySolution", module = "pyoxigraph", eq)]
 #[derive(Eq, PartialEq)]
 pub struct PyQuerySolution {

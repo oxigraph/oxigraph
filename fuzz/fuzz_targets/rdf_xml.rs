@@ -6,15 +6,14 @@ use oxrdf::{Graph, Triple};
 use oxrdfxml::{RdfXmlParser, RdfXmlSerializer};
 use std::io::ErrorKind;
 
-fn parse(
-    data: &[u8],
-    unchecked: bool,
-) -> (
+type ParseOutput = (
     Vec<Triple>,
     Vec<String>,
     Vec<(String, String)>,
     Option<String>,
-) {
+);
+
+fn parse(data: &[u8], unchecked: bool) -> ParseOutput {
     let mut triples = Vec::new();
     let mut errors = Vec::new();
     let mut parser = RdfXmlParser::new();

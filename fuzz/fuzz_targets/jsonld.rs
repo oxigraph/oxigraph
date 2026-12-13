@@ -5,12 +5,14 @@ use oxigraph_fuzz::canonicalization_processor;
 use oxjsonld::{JsonLdParser, JsonLdProcessingMode, JsonLdProfile, JsonLdSerializer};
 use oxrdf::Dataset;
 
+type ParseOutput = (Dataset, Vec<String>, Vec<(String, String)>, Option<String>);
+
 fn parse(
     input: &[u8],
     lenient: bool,
     streaming: bool,
     processing_mode: JsonLdProcessingMode,
-) -> (Dataset, Vec<String>, Vec<(String, String)>, Option<String>) {
+) -> ParseOutput {
     let mut quads = Dataset::new();
     let mut errors = Vec::new();
     let mut parser = JsonLdParser::new()

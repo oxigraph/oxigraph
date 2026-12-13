@@ -12,6 +12,7 @@ ALLOWED_MISSING_PACKAGES = {
     "geo",
     "js-sys",
     "json-event-parser",
+    "logos",
     "oxiri",
     "oxstr",
     "quick-xml",
