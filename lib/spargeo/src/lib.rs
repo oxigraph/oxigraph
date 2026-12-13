@@ -15,8 +15,10 @@ use crate::units::{
 };
 use crate::vocab::{geosparql, geosparql_functions};
 use geo::algorithm::Validation;
+use geo::bool_ops::OpType;
 use geo::coordinate_position::CoordPos;
 use geo::dimensions::Dimensions;
+use geo::relate::IntersectionMatrix;
 use geo::{
     BooleanOps, BoundingRect, Centroid, ConvexHull, Distance, GeodesicArea, Geometry,
     HasDimensions, Haversine, Length, MultiPolygon, Point, Polygon, Relate,
@@ -79,9 +81,11 @@ pub const GEOSPARQL_EXTENSION_FUNCTIONS: &[(NamedNode, fn(&[Term]) -> Option<Ter
 
 /// <http://www.opengis.net/def/function/geosparql/area>.
 fn geof_area(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 2] = args.try_into().ok()?;
-    let geom = extract_argument(&args[0])?;
-    let units_iri = extract_units_iri(&args[1])?;
+    let [left, right] = args else {
+        return None;
+    };
+    let geom = extract_argument(left)?;
+    let units_iri = extract_units_iri(right)?;
     let factor = area_iri_to_square_meter_factor(units_iri)?;
     let square_metres = geom.geodesic_area_unsigned();
     Some(Literal::from(square_metres / factor).into())
@@ -89,10 +93,12 @@ fn geof_area(args: &[Term]) -> Option<Term> {
 
 /// <http://www.opengis.net/def/function/geosparql/distance>.
 fn geof_distance(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 3] = args.try_into().ok()?;
-    let left = extract_argument(&args[0])?;
-    let right = extract_argument(&args[1])?;
-    let units_iri = extract_units_iri(&args[2])?;
+    let [left, right, units] = args else {
+        return None;
+    };
+    let left = extract_argument(left)?;
+    let right = extract_argument(right)?;
+    let units_iri = extract_units_iri(units)?;
     let factor = length_iri_to_meter_factor(units_iri)?;
     let p1 = as_point(&left)?;
     let p2 = as_point(&right)?;
@@ -123,9 +129,11 @@ fn geometry_to_term(geom: &Geometry, source: &Term) -> Option<Term> {
 
 /// <http://www.opengis.net/def/function/geosparql/length>.
 fn geof_length(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 2] = args.try_into().ok()?;
-    let geom = extract_argument(&args[0])?;
-    let units_iri = extract_units_iri(&args[1])?;
+    let [left, right] = args else {
+        return None;
+    };
+    let geom = extract_argument(left)?;
+    let units_iri = extract_units_iri(right)?;
     let factor = length_iri_to_meter_factor(units_iri)?;
     let metres = match &geom {
         Geometry::Line(l) => Haversine.length(l),
@@ -143,46 +151,58 @@ fn geof_length(args: &[Term]) -> Option<Term> {
 
 /// <http://www.opengis.net/def/function/geosparql/envelope>.
 fn geof_envelope(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 1] = args.try_into().ok()?;
-    let geom = extract_argument(&args[0])?;
+    let [arg] = args else {
+        return None;
+    };
+    let geom = extract_argument(arg)?;
     let rect = geom.bounding_rect()?;
-    geometry_to_term(&Geometry::Polygon(rect.to_polygon()), &args[0])
+    geometry_to_term(&Geometry::Polygon(rect.to_polygon()), arg)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/centroid>.
 fn geof_centroid(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 1] = args.try_into().ok()?;
-    let geom = extract_argument(&args[0])?;
+    let [arg] = args else {
+        return None;
+    };
+    let geom = extract_argument(arg)?;
     let point = geom.centroid()?;
-    geometry_to_term(&Geometry::Point(point), &args[0])
+    geometry_to_term(&Geometry::Point(point), arg)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/convexHull>.
 fn geof_convex_hull(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 1] = args.try_into().ok()?;
-    let geom = extract_argument(&args[0])?;
+    let [arg] = args else {
+        return None;
+    };
+    let geom = extract_argument(arg)?;
     let hull = geom.convex_hull();
-    geometry_to_term(&Geometry::Polygon(hull), &args[0])
+    geometry_to_term(&Geometry::Polygon(hull), arg)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/getSRID>.
 fn geof_get_srid(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 1] = args.try_into().ok()?;
-    extract_argument(&args[0])?;
+    let [arg] = args else {
+        return None;
+    };
+    extract_argument(arg)?;
     Some(Literal::new_typed_unchecked(CRS84_URI, xsd::ANY_URI).into())
 }
 
 /// <http://www.opengis.net/def/function/geosparql/isEmpty>.
 fn geof_is_empty(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 1] = args.try_into().ok()?;
-    let geom = extract_argument(&args[0])?;
+    let [arg] = args else {
+        return None;
+    };
+    let geom = extract_argument(arg)?;
     Some(Literal::from(geom.is_empty()).into())
 }
 
 /// <http://www.opengis.net/def/function/geosparql/isSimple>.
 fn geof_is_simple(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 1] = args.try_into().ok()?;
-    let geom = extract_argument(&args[0])?;
+    let [arg] = args else {
+        return None;
+    };
+    let geom = extract_argument(arg)?;
     Some(Literal::from(geom.is_valid()).into())
 }
 
@@ -200,15 +220,19 @@ fn dim_to_int(d: Dimensions) -> i64 {
 
 /// <http://www.opengis.net/def/function/geosparql/dimension>.
 fn geof_dimension(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 1] = args.try_into().ok()?;
-    let geom = extract_argument(&args[0])?;
+    let [arg] = args else {
+        return None;
+    };
+    let geom = extract_argument(arg)?;
     Some(Literal::from(dim_to_int(geom.dimensions())).into())
 }
 
 /// <http://www.opengis.net/def/function/geosparql/coordinateDimension>.
 fn geof_coordinate_dimension(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 1] = args.try_into().ok()?;
-    extract_argument(&args[0])?;
+    let [arg] = args else {
+        return None;
+    };
+    extract_argument(arg)?;
     Some(Literal::from(2_i64).into())
 }
 
@@ -220,8 +244,10 @@ fn geof_spatial_dimension(args: &[Term]) -> Option<Term> {
 
 /// <http://www.opengis.net/def/function/geosparql/asGeoJSON>.
 fn geof_as_geojson(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 1] = args.try_into().ok()?;
-    let geom = extract_argument(&args[0])?;
+    let [arg] = args else {
+        return None;
+    };
+    let geom = extract_argument(arg)?;
     Some(result_to_geojson_literal(&geom).into())
 }
 
@@ -237,53 +263,39 @@ fn as_multi_polygon(geom: Geometry) -> Option<MultiPolygon> {
 
 /// <http://www.opengis.net/def/function/geosparql/intersection>.
 fn geof_intersection(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 2] = args.try_into().ok()?;
-    let a = as_multi_polygon(extract_argument(&args[0])?)?;
-    let b = as_multi_polygon(extract_argument(&args[1])?)?;
-    let result = a.intersection(&b);
-    geometry_to_term(&Geometry::MultiPolygon(result), &args[0])
+    polygon_operation(args, OpType::Intersection)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/union>.
 fn geof_union(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 2] = args.try_into().ok()?;
-    let a = as_multi_polygon(extract_argument(&args[0])?)?;
-    let b = as_multi_polygon(extract_argument(&args[1])?)?;
-    let result = a.union(&b);
-    geometry_to_term(&Geometry::MultiPolygon(result), &args[0])
+    polygon_operation(args, OpType::Union)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/difference>.
 fn geof_difference(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 2] = args.try_into().ok()?;
-    let a = as_multi_polygon(extract_argument(&args[0])?)?;
-    let b = as_multi_polygon(extract_argument(&args[1])?)?;
-    let result = a.difference(&b);
-    geometry_to_term(&Geometry::MultiPolygon(result), &args[0])
+    polygon_operation(args, OpType::Difference)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/symDifference>.
 fn geof_sym_difference(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 2] = args.try_into().ok()?;
-    let a = as_multi_polygon(extract_argument(&args[0])?)?;
-    let b = as_multi_polygon(extract_argument(&args[1])?)?;
-    let result = a.xor(&b);
-    geometry_to_term(&Geometry::MultiPolygon(result), &args[0])
+    polygon_operation(args, OpType::Xor)
+}
+
+fn polygon_operation(args: &[Term], operation: OpType) -> Option<Term> {
+    let [left, right] = args else {
+        return None;
+    };
+    let a = as_multi_polygon(extract_argument(left)?)?;
+    let b = as_multi_polygon(extract_argument(right)?)?;
+    geometry_to_term(&Geometry::MultiPolygon(a.boolean_op(&b, operation)), left)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/relate>.
 fn geof_relate(args: &[Term]) -> Option<Term> {
-    let args: &[Term; 3] = args.try_into().ok()?;
-    let a = extract_argument(&args[0])?;
-    let b = extract_argument(&args[1])?;
-    let Term::Literal(pattern) = &args[2] else {
+    let [geometries @ .., Term::Literal(pattern)] = args else {
         return None;
     };
-    let matrix = a.relate(&b);
-    matrix
-        .matches(pattern.value())
-        .ok()
-        .map(|v| Literal::from(v).into())
+    match_relation(geometries, pattern.value())
 }
 
 /// <http://www.opengis.net/def/function/geosparql/perimeter>.
@@ -301,154 +313,151 @@ fn polygon_perimeter(p: &Polygon) -> f64 {
 
 /// <http://www.opengis.net/def/function/geosparql/ehEquals>.
 fn geof_eh_equals(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_equal_topo())
+    evaluate_relation(args, IntersectionMatrix::is_equal_topo)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/ehDisjoint>.
 fn geof_eh_disjoint(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_disjoint())
+    evaluate_relation(args, IntersectionMatrix::is_disjoint)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/ehMeet>.
 fn geof_eh_meet(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_touches())
+    evaluate_relation(args, IntersectionMatrix::is_touches)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/ehOverlap>.
 fn geof_eh_overlap(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_overlaps())
+    evaluate_relation(args, IntersectionMatrix::is_overlaps)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/ehCovers>.
 fn geof_eh_covers(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| {
-        a.relate(&b).matches("T*TFT*FF*").unwrap_or(false)
-    })
+    match_relation(args, "T*TFT*FF*")
 }
 
 /// <http://www.opengis.net/def/function/geosparql/ehCoveredBy>.
 fn geof_eh_covered_by(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| {
-        a.relate(&b).matches("TFF*TFT**").unwrap_or(false)
-    })
+    match_relation(args, "TFF*TFT**")
 }
 
 /// <http://www.opengis.net/def/function/geosparql/ehInside>.
 fn geof_eh_inside(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| {
-        a.relate(&b).matches("TFF*FFT**").unwrap_or(false)
-    })
+    match_relation(args, "TFF*FFT**")
 }
 
 /// <http://www.opengis.net/def/function/geosparql/ehContains>.
 fn geof_eh_contains(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| {
-        a.relate(&b).matches("T*TFF*FF*").unwrap_or(false)
-    })
+    match_relation(args, "T*TFF*FF*")
 }
 
 /// <http://www.opengis.net/def/function/geosparql/rcc8eq>.
 fn geof_rcc8_eq(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_equal_topo())
+    evaluate_relation(args, IntersectionMatrix::is_equal_topo)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/rcc8dc>.
 fn geof_rcc8_dc(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_disjoint())
+    evaluate_relation(args, IntersectionMatrix::is_disjoint)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/rcc8ec>.
 fn geof_rcc8_ec(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_touches())
+    evaluate_relation(args, IntersectionMatrix::is_touches)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/rcc8po>.
 fn geof_rcc8_po(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_overlaps())
+    evaluate_relation(args, IntersectionMatrix::is_overlaps)
 }
 
-fn boundaries_touch(matrix: &geo::relate::IntersectionMatrix) -> bool {
+fn boundaries_touch(matrix: &IntersectionMatrix) -> bool {
     matrix.get(CoordPos::OnBoundary, CoordPos::OnBoundary) != Dimensions::Empty
 }
 
 /// <http://www.opengis.net/def/function/geosparql/rcc8tpp>.
 fn geof_rcc8_tpp(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| {
-        let m = a.relate(&b);
-        m.is_coveredby() && !m.is_equal_topo() && boundaries_touch(&m)
+    evaluate_relation(args, |m| {
+        m.is_coveredby() && !m.is_equal_topo() && boundaries_touch(m)
     })
 }
 
 /// <http://www.opengis.net/def/function/geosparql/rcc8ntpp>.
 fn geof_rcc8_ntpp(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| {
-        let m = a.relate(&b);
-        m.is_coveredby() && !m.is_equal_topo() && !boundaries_touch(&m)
+    evaluate_relation(args, |m| {
+        m.is_coveredby() && !m.is_equal_topo() && !boundaries_touch(m)
     })
 }
 
 /// <http://www.opengis.net/def/function/geosparql/rcc8tppi>.
 fn geof_rcc8_tppi(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| {
-        let m = a.relate(&b);
-        m.is_covers() && !m.is_equal_topo() && boundaries_touch(&m)
+    evaluate_relation(args, |m| {
+        m.is_covers() && !m.is_equal_topo() && boundaries_touch(m)
     })
 }
 
 /// <http://www.opengis.net/def/function/geosparql/rcc8ntppi>.
 fn geof_rcc8_ntppi(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| {
-        let m = a.relate(&b);
-        m.is_covers() && !m.is_equal_topo() && !boundaries_touch(&m)
+    evaluate_relation(args, |m| {
+        m.is_covers() && !m.is_equal_topo() && !boundaries_touch(m)
     })
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfEquals>.
 fn geof_sf_equals(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_equal_topo())
+    evaluate_relation(args, IntersectionMatrix::is_equal_topo)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfDisjoint>.
 fn geof_sf_disjoint(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_disjoint())
+    evaluate_relation(args, IntersectionMatrix::is_disjoint)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfIntersects>.
 fn geof_sf_intersects(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_intersects())
+    evaluate_relation(args, IntersectionMatrix::is_intersects)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfTouches>.
 fn geof_sf_touches(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_touches())
+    evaluate_relation(args, IntersectionMatrix::is_touches)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfCrosses>.
 fn geof_sf_crosses(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_crosses())
+    evaluate_relation(args, IntersectionMatrix::is_crosses)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfWithin>.
 fn geof_sf_within(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_within())
+    evaluate_relation(args, IntersectionMatrix::is_within)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfContains>.
 fn geof_sf_contains(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_contains())
+    evaluate_relation(args, IntersectionMatrix::is_contains)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfOverlaps>.
 fn geof_sf_overlaps(args: &[Term]) -> Option<Term> {
-    binary_geo_fn(args, |a, b| a.relate(&b).is_overlaps())
+    evaluate_relation(args, IntersectionMatrix::is_overlaps)
 }
 
-fn binary_geo_fn<R: Into<Literal>>(
+fn evaluate_relation(
     args: &[Term],
-    operation: impl FnOnce(Geometry, Geometry) -> R,
+    predicate: impl FnOnce(&IntersectionMatrix) -> bool,
 ) -> Option<Term> {
-    let args: &[Term; 2] = args.try_into().ok()?;
-    let left = extract_argument(&args[0])?;
-    let right = extract_argument(&args[1])?;
-    Some(operation(left, right).into().into())
+    Some(Literal::from(predicate(&intersection_matrix(args)?)).into())
+}
+
+fn match_relation(args: &[Term], pattern: &str) -> Option<Term> {
+    let matches = intersection_matrix(args)?.matches(pattern).ok()?;
+    Some(Literal::from(matches).into())
+}
+
+fn intersection_matrix(args: &[Term]) -> Option<IntersectionMatrix> {
+    let [left, right] = args else {
+        return None;
+    };
+    Some(extract_argument(left)?.relate(&extract_argument(right)?))
 }
