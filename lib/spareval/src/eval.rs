@@ -35,7 +35,7 @@ use sparopt::algebra::{
 };
 use std::cell::Cell;
 use std::cmp::Ordering;
-use std::fmt::Write;
+use std::fmt::{Display, Write};
 use std::hash::{Hash, Hasher};
 use std::iter::{Peekable, empty, once};
 use std::marker::PhantomData;
@@ -1254,24 +1254,21 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
             expression,
             ..
         } = right
+            && nested_left.is_empty_singleton()
         {
-            if nested_left.is_empty_singleton() {
-                // We are in a ForLoopLeftJoin
-                let right =
-                    QueryExpression::filter(nested_right.as_ref().clone(), expression.clone());
-                let (right, right_stats) =
-                    self.query_expression_evaluator(&right, encoded_variables);
-                stat_children.push(right_stats);
-                let right = right?;
-                return Ok(Rc::new(move |from| {
-                    Box::new(ForLoopLeftJoinIterator {
-                        right_evaluator: Rc::clone(&right),
-                        left_iter: left(from.clone()),
-                        current_right: Box::new(empty()),
-                        left_tuple_to_yield: None,
-                    })
-                }));
-            }
+            // We are in a ForLoopLeftJoin
+            let right = QueryExpression::filter(nested_right.as_ref().clone(), expression.clone());
+            let (right, right_stats) = self.query_expression_evaluator(&right, encoded_variables);
+            stat_children.push(right_stats);
+            let right = right?;
+            return Ok(Rc::new(move |from| {
+                Box::new(ForLoopLeftJoinIterator {
+                    right_evaluator: Rc::clone(&right),
+                    left_iter: left(from.clone()),
+                    current_right: Box::new(empty()),
+                    left_tuple_to_yield: None,
+                })
+            }));
         }
         let (right, right_stats) = self.query_expression_evaluator(right, encoded_variables);
         stat_children.push(right_stats);
@@ -4028,10 +4025,10 @@ impl<
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some(current) = &mut self.current {
-                if let Some(next) = current.next() {
-                    return Some(next);
-                }
+            if let Some(current) = &mut self.current
+                && let Some(next) = current.next()
+            {
+                return Some(next);
             }
             self.current = None;
             match self.inner.next()? {
@@ -4197,12 +4194,9 @@ fn eval_node_label(node: &QueryExpression) -> String {
             expression,
             variable,
             ..
-        } => format!(
-            "Extend({} -> {variable})",
-            FormattableExpression(expression)
-        ),
+        } => format!("Extend({} -> {variable})", display_expression(expression)),
         QueryExpression::Filter { expression, .. } => {
-            format!("Filter({})", FormattableExpression(expression))
+            format!("Filter({})", display_expression(expression))
         }
         QueryExpression::Graph { graph_name, .. } => format!("Graph({graph_name})"),
         QueryExpression::Group {
@@ -4227,23 +4221,21 @@ fn eval_node_label(node: &QueryExpression) -> String {
             ),
         },
         #[cfg(feature = "sep-0006")]
-        QueryExpression::Lateral { right, .. } => {
+        QueryExpression::Lateral { right, .. }
             if let QueryExpression::LeftJoin {
                 left: nested_left,
                 expression,
                 ..
             } = right.as_ref()
-            {
-                if nested_left.is_empty_singleton() {
-                    // We are in a ForLoopLeftJoin
-                    return format!(
-                        "ForLoopLeftJoin(expression = {})",
-                        FormattableExpression(expression)
-                    );
-                }
-            }
-            "Lateral".to_owned()
+                && nested_left.is_empty_singleton() =>
+        {
+            format!(
+                "ForLoopLeftJoin(expression = {})",
+                display_expression(expression)
+            )
         }
+        #[cfg(feature = "sep-0006")]
+        QueryExpression::Lateral { .. } => "Lateral".to_owned(),
         QueryExpression::LeftJoin {
             algorithm,
             expression,
@@ -4252,7 +4244,7 @@ fn eval_node_label(node: &QueryExpression) -> String {
             LeftJoinAlgorithm::HashBuildRightProbeLeft { keys } => format!(
                 "LeftJoin(HashBuildRightProbeLeft, keys = {}, expression = {})",
                 format_list(keys),
-                FormattableExpression(expression)
+                display_expression(expression)
             ),
         },
         QueryExpression::Minus { algorithm, .. } => match algorithm {
@@ -4264,7 +4256,7 @@ fn eval_node_label(node: &QueryExpression) -> String {
         QueryExpression::OrderBy { expression, .. } => {
             format!(
                 "Sort({})",
-                format_list(expression.iter().map(FormattableOrderExpression))
+                format_list(expression.iter().map(display_order_expression))
             )
         }
         QueryExpression::Path {
@@ -4324,30 +4316,23 @@ fn eval_node_label(node: &QueryExpression) -> String {
     }
 }
 
-struct FormattableExpression<'a>(&'a Expression);
-
-impl fmt::Display for FormattableExpression<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if spargebra::algebra::Expression::from(self.0).fmt(f).is_err() {
+fn display_expression(expression: &Expression) -> impl Display {
+    fmt::from_fn(move |f| {
+        if spargebra::algebra::Expression::from(expression)
+            .fmt(f)
+            .is_err()
+        {
             f.write_char('?')?;
         }
         Ok(())
-    }
+    })
 }
 
-struct FormattableOrderExpression<'a>(&'a OrderExpression);
-
-impl fmt::Display for FormattableOrderExpression<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            OrderExpression::Asc(expression) => {
-                write!(f, "ASC({})", FormattableExpression(expression))
-            }
-            OrderExpression::Desc(expression) => {
-                write!(f, "DESC({})", FormattableExpression(expression))
-            }
-        }
-    }
+fn display_order_expression(order: &OrderExpression) -> impl Display {
+    fmt::from_fn(move |f| match order {
+        OrderExpression::Asc(expression) => write!(f, "ASC({})", display_expression(expression)),
+        OrderExpression::Desc(expression) => write!(f, "DESC({})", display_expression(expression)),
+    })
 }
 
 fn format_list<T: ToString>(values: impl IntoIterator<Item = T>) -> String {
@@ -4401,10 +4386,6 @@ impl CancellationToken {
     }
 
     fn ensure_alive(&self) -> Result<(), QueryEvaluationError> {
-        if self.is_cancelled() {
-            Err(QueryEvaluationError::Cancelled)
-        } else {
-            Ok(())
-        }
+        (!self.is_cancelled()).ok_or(QueryEvaluationError::Cancelled)
     }
 }

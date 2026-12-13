@@ -60,7 +60,7 @@ impl PreparedSparqlUpdate {
             .iter()
             .map(|operation| {
                 if let UpdateOperation::DeleteInsert(operation) = operation {
-                    Some(operation.using.clone().map(Into::into).unwrap_or_default())
+                    Some(operation.using.clone().map_or_default(Into::into))
                 } else {
                     None
                 }
@@ -316,11 +316,8 @@ impl<'a, 'b: 'a> ReadableUpdateEvaluator<'a, 'b> {
             let source_graph = if let GraphName::NamedNode(source) = source {
                 let source_graph = source.into();
                 if !reader.contains_named_graph(&source_graph)? {
-                    return if silent {
-                        Ok(())
-                    } else {
-                        Err(UpdateEvaluationError::GraphDoesNotExist(source.clone()))
-                    };
+                    return silent
+                        .ok_or_else(|| UpdateEvaluationError::GraphDoesNotExist(source.clone()));
                 }
                 source_graph
             } else {
@@ -413,13 +410,7 @@ impl<'a, 'b: 'a> ReadableUpdateEvaluator<'a, 'b> {
                 }
                 Ok(())
             }
-            Err(error) => {
-                if operation.silent {
-                    Ok(())
-                } else {
-                    Err(error)
-                }
-            }
+            Err(error) => operation.silent.ok_or(error),
         }
     }
 
@@ -452,10 +443,10 @@ impl<'a, 'b: 'a> ReadableUpdateEvaluator<'a, 'b> {
                     .contains_named_graph(&graph_name.into())?
                 {
                     Ok(self.transaction.clear_graph(&graph_name.clone().into())?)
-                } else if operation.silent {
-                    Ok(())
                 } else {
-                    Err(UpdateEvaluationError::GraphDoesNotExist(graph_name.clone()))
+                    operation
+                        .silent
+                        .ok_or_else(|| UpdateEvaluationError::GraphDoesNotExist(graph_name.clone()))
                 }
             }
             GraphTarget::DefaultGraph => {
@@ -478,10 +469,10 @@ impl<'a, 'b: 'a> ReadableUpdateEvaluator<'a, 'b> {
                     self.transaction
                         .remove_named_graph(&graph_name.clone().into())?;
                     Ok(())
-                } else if operation.silent {
-                    Ok(())
                 } else {
-                    Err(UpdateEvaluationError::GraphDoesNotExist(graph_name.clone()))
+                    operation
+                        .silent
+                        .ok_or_else(|| UpdateEvaluationError::GraphDoesNotExist(graph_name.clone()))
                 }
             }
             GraphTarget::DefaultGraph => {
@@ -627,13 +618,7 @@ impl WriteOnlyUpdateEvaluator<'_, '_> {
                 }
                 Ok(())
             }
-            Err(error) => {
-                if operation.silent {
-                    Ok(())
-                } else {
-                    Err(error)
-                }
-            }
+            Err(error) => operation.silent.ok_or(error),
         }
     }
 

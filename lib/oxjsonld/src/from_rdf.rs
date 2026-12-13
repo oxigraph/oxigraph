@@ -666,17 +666,17 @@ impl InnerJsonLdWriter {
     }
 
     fn named_node_id_value<'a>(&self, iri: &'a NamedNode) -> Cow<'a, str> {
-        if let Some(base_iri) = &self.base_iri {
-            if let Ok(relative) = base_iri.relativize(&Iri::parse_unchecked(iri.as_str())) {
-                let relative = relative.into_inner();
-                // We check the relative IRI is not considered as absolute or a keyword by IRI expansion
-                if !relative
-                    .split_once(':')
-                    .is_some_and(|(prefix, suffix)| prefix == "_" || suffix.starts_with("//"))
-                    && !has_keyword_form(&relative)
-                {
-                    return relative.into();
-                }
+        if let Some(base_iri) = &self.base_iri
+            && let Ok(relative) = base_iri.relativize(&Iri::parse_unchecked(iri.as_str()))
+        {
+            let relative = relative.into_inner();
+            // We check the relative IRI is not considered as absolute or a keyword by IRI expansion
+            if !relative
+                .split_once(':')
+                .is_some_and(|(prefix, suffix)| prefix == "_" || suffix.starts_with("//"))
+                && !has_keyword_form(&relative)
+            {
+                return relative.into();
             }
         }
         iri.as_str().into()

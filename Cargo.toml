@@ -27,7 +27,7 @@ version = "0.6.0-dev"
 authors = ["Tpt <thomas@pellissier-tanon.fr>"]
 license = "MIT OR Apache-2.0"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.99"
 
 [workspace.dependencies]
 anyhow = "1.0.72"

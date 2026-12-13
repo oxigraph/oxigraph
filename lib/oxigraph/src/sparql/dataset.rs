@@ -33,10 +33,10 @@ impl<'a> DatasetView<'a> {
     }
 
     pub fn insert_str(&self, key: &StrHash, value: OxString) {
-        if let Entry::Vacant(e) = self.extra.borrow_mut().entry(*key) {
-            if !matches!(self.reader.contains_str(key), Ok(true)) {
-                e.insert(value);
-            }
+        if let Entry::Vacant(e) = self.extra.borrow_mut().entry(*key)
+            && !matches!(self.reader.contains_str(key), Ok(true))
+        {
+            e.insert(value);
         }
     }
 

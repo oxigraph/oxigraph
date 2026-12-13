@@ -433,16 +433,12 @@ impl JsonLdExpansionConverter {
                             // 13.7.2)
                             let mut direction = active_context.default_direction;
                             // 13.7.3)
-                            if let Some(active_property) = &active_property {
-                                if let Some(term_definition) =
+                            if let Some(active_property) = &active_property
+                                && let Some(term_definition) =
                                     active_context.term_definitions.get(active_property)
-                                {
-                                    if let Some(direction_mapping) =
-                                        term_definition.direction_mapping
-                                    {
-                                        direction = direction_mapping;
-                                    }
-                                }
+                                && let Some(direction_mapping) = term_definition.direction_mapping
+                            {
+                                direction = direction_mapping;
                             }
                             self.state.push(JsonLdExpansionState::LanguageContainer {
                                 active_context,
@@ -471,16 +467,16 @@ impl JsonLdExpansionConverter {
                             if let Some(previous_context) = &active_context.previous_context {
                                 active_context = Arc::clone(previous_context);
                             }
-                            if let Some(active_property) = &active_property {
-                                if let Some(property_scoped_context) = self.new_scoped_context(
+                            if let Some(active_property) = &active_property
+                                && let Some(property_scoped_context) = self.new_scoped_context(
                                     &active_context_for_property_scoped_context,
                                     active_property,
                                     true,
                                     true,
                                     errors,
-                                ) {
-                                    active_context = Arc::new(property_scoped_context);
-                                }
+                                )
+                            {
+                                active_context = Arc::new(property_scoped_context);
                             }
                             self.state.push(if self.streaming {
                                 JsonLdExpansionState::ObjectOrContainerStartStreaming {
@@ -886,21 +882,21 @@ impl JsonLdExpansionConverter {
                 if let Some(is_single_id_or_value) = is_single_id_or_value {
                     // 3) 7) 8)
                     let active_context_for_property_scoped_context = Arc::clone(&active_context);
-                    if !is_single_id_or_value {
-                        if let Some(previous_context) = &active_context.previous_context {
-                            active_context = Arc::clone(previous_context);
-                        }
+                    if !is_single_id_or_value
+                        && let Some(previous_context) = &active_context.previous_context
+                    {
+                        active_context = Arc::clone(previous_context);
                     }
-                    if let Some(active_property) = &active_property {
-                        if let Some(property_scoped_context) = self.new_scoped_context(
+                    if let Some(active_property) = &active_property
+                        && let Some(property_scoped_context) = self.new_scoped_context(
                             &active_context_for_property_scoped_context,
                             active_property,
                             true,
                             true,
                             errors,
-                        ) {
-                            active_context = Arc::new(property_scoped_context);
-                        }
+                        )
+                    {
+                        active_context = Arc::new(property_scoped_context);
                     }
                     self.state.push(if self.streaming {
                         JsonLdExpansionState::ObjectOrContainerStartStreaming {
@@ -1093,12 +1089,11 @@ impl JsonLdExpansionConverter {
                                     _ => {
                                         results.push(JsonLdEvent::StartObject);
                                         let has_emitted_id = id.is_some();
-                                        if let Some(id) = id {
-                                            if let Some(id) =
+                                        if let Some(id) = id
+                                            && let Some(id) =
                                                 self.expand_iri(&active_context, id, true, false)
-                                            {
-                                                results.push(JsonLdEvent::Id(id));
-                                            }
+                                        {
+                                            results.push(JsonLdEvent::Id(id));
                                         }
                                         results.extend(types.into_iter().map(JsonLdEvent::Type));
                                         self.state.push(JsonLdExpansionState::Object {
@@ -1948,14 +1943,14 @@ impl JsonLdExpansionConverter {
                                     JsonLdErrorCode::InvalidTypedValue,
                                 ));
                                 return;
-                            } else if !self.lenient {
-                                if let Err(e) = Iri::parse(r#type.as_str()) {
-                                    errors.push(JsonLdSyntaxError::msg_and_code(
-                                        format!("@type value '{type}' must be an IRI: {e}"),
-                                        JsonLdErrorCode::InvalidTypedValue,
-                                    ));
-                                    return;
-                                }
+                            } else if !self.lenient
+                                && let Err(e) = Iri::parse(r#type.as_str())
+                            {
+                                errors.push(JsonLdSyntaxError::msg_and_code(
+                                    format!("@type value '{type}' must be an IRI: {e}"),
+                                    JsonLdErrorCode::InvalidTypedValue,
+                                ));
+                                return;
                             }
                         }
                         if value.len() != 1 {
@@ -2699,12 +2694,11 @@ impl JsonLdExpansionConverter {
                 return Some(value);
             }
             // 6.4)
-            if let Some(term_definition) = active_context.term_definitions.get(prefix) {
-                if let Some(Some(iri_mapping)) = &term_definition.iri_mapping {
-                    if term_definition.prefix_flag {
-                        return Some(OxString::concat([iri_mapping, suffix]));
-                    }
-                }
+            if let Some(term_definition) = active_context.term_definitions.get(prefix)
+                && let Some(Some(iri_mapping)) = &term_definition.iri_mapping
+                && term_definition.prefix_flag
+            {
+                return Some(OxString::concat([iri_mapping, suffix]));
             }
             // 6.5)
             if Iri::parse(value.as_ref()).is_ok() {
@@ -2712,13 +2706,11 @@ impl JsonLdExpansionConverter {
             }
         }
         // 7)
-        if vocab {
-            if let Some(vocabulary_mapping) = &active_context.vocabulary_mapping {
-                return Some(OxString::concat([
-                    vocabulary_mapping.as_str(),
-                    value.as_str(),
-                ]));
-            }
+        if vocab && let Some(vocabulary_mapping) = &active_context.vocabulary_mapping {
+            return Some(OxString::concat([
+                vocabulary_mapping.as_str(),
+                value.as_str(),
+            ]));
         }
         // 8)
         if document_relative {
@@ -2732,10 +2724,10 @@ impl JsonLdExpansionConverter {
                 if iri.is_absolute() {
                     return Some(iri.into_inner());
                 }
-                if let Some(base_iri) = &active_context.base_iri {
-                    if let Ok(iri) = base_iri.resolve(&iri) {
-                        return Some(iri.into_inner().into());
-                    }
+                if let Some(base_iri) = &active_context.base_iri
+                    && let Ok(iri) = base_iri.resolve(&iri)
+                {
+                    return Some(iri.into_inner().into());
                 }
             }
         }

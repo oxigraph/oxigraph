@@ -28,10 +28,10 @@ pub fn check_testsuite(manifest_url: &str, ignored_tests: &[&str]) -> Result<()>
 
     let mut errors = Vec::default();
     for result in results {
-        if let Err(error) = &result.outcome {
-            if !ignored_tests.contains(&result.test.as_str()) {
-                errors.push(format!("{}: failed with error {error:?}", result.test))
-            }
+        if let Err(error) = &result.outcome
+            && !ignored_tests.contains(&result.test.as_str())
+        {
+            errors.push(format!("{}: failed with error {error:?}", result.test))
         }
     }
 

@@ -593,10 +593,10 @@ fn split_iri(iri: &str) -> (&str, &str) {
 }
 
 fn relative_iri<'a>(iri: &'a str, base_iri: &Option<Iri<String>>) -> Cow<'a, str> {
-    if let Some(base_iri) = base_iri {
-        if let Ok(relative) = base_iri.relativize(&Iri::parse_unchecked(iri)) {
-            return relative.into_inner().into();
-        }
+    if let Some(base_iri) = base_iri
+        && let Ok(relative) = base_iri.relativize(&Iri::parse_unchecked(iri))
+    {
+        return relative.into_inner().into();
     }
     iri.into()
 }

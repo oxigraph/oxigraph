@@ -320,12 +320,12 @@ impl PyLiteral {
     ) -> PyResult<Self> {
         if let Some(language) = language {
             if let Some(direction) = direction {
-                if let Some(datatype) = datatype {
-                    if datatype.value() != rdf::DIR_LANG_STRING.as_str() {
-                        return Err(PyValueError::new_err(
-                            "The literals with a language tag and a base direction must use the rdf:dirLangString datatype",
-                        ));
-                    }
+                if let Some(datatype) = datatype
+                    && datatype.value() != rdf::DIR_LANG_STRING.as_str()
+                {
+                    return Err(PyValueError::new_err(
+                        "The literals with a language tag and a base direction must use the rdf:dirLangString datatype",
+                    ));
                 }
                 return Ok(Literal::new_directional_language_tagged(
                     value.extract::<OxStringInput>()?,
@@ -335,12 +335,12 @@ impl PyLiteral {
                 .map_err(|e| PyValueError::new_err(e.to_string()))?
                 .into());
             }
-            if let Some(datatype) = datatype {
-                if datatype.value() != rdf::LANG_STRING.as_str() {
-                    return Err(PyValueError::new_err(
-                        "The literals with a language tag must use the rdf:langString datatype",
-                    ));
-                }
+            if let Some(datatype) = datatype
+                && datatype.value() != rdf::LANG_STRING.as_str()
+            {
+                return Err(PyValueError::new_err(
+                    "The literals with a language tag must use the rdf:langString datatype",
+                ));
             }
             return Ok(
                 Literal::new_language_tagged(value.extract::<OxStringInput>()?, language)
@@ -365,12 +365,12 @@ impl PyLiteral {
         language: Option<OxStringInput>,
     ) -> PyResult<Self> {
         if let Some(language) = language {
-            if let Some(datatype) = datatype {
-                if datatype.value() != rdf::LANG_STRING.as_str() {
-                    return Err(PyValueError::new_err(
-                        "The literals with a language tag must use the rdf:langString datatype",
-                    ));
-                }
+            if let Some(datatype) = datatype
+                && datatype.value() != rdf::LANG_STRING.as_str()
+            {
+                return Err(PyValueError::new_err(
+                    "The literals with a language tag must use the rdf:langString datatype",
+                ));
             }
             Ok(
                 Literal::new_language_tagged(value.extract::<OxStringInput>()?, language)

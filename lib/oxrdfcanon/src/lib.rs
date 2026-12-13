@@ -257,12 +257,10 @@ struct CanonicalizationBudget {
 fn generate_permutations(mut items: Vec<&BlankNode>) -> impl Iterator<Item = Vec<&BlankNode>> {
     // Starting from sorted items, lexicographic order visits each distinct permutation once.
     items.sort_unstable_by_key(|node| node.as_str());
-    // TODO: use array_windows when bumping MSRV to 1.94
-    #[expect(clippy::missing_asserts_for_indexing)]
     iter::successors(Some(items), |items| {
         let pivot = items
-            .windows(2)
-            .rposition(|pair| pair[0].as_str() < pair[1].as_str())?;
+            .array_windows()
+            .rposition(|[left, right]| left.as_str() < right.as_str())?;
         // The suffix is descending, so its last item greater than the pivot is its successor.
         let successor = pivot
             + items[pivot + 1..].partition_point(|node| node.as_str() > items[pivot].as_str());

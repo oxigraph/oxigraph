@@ -871,13 +871,13 @@ impl<R> InternalRdfXmlParser<R> {
             Event::Comment(_) | Event::PI(_) => Ok(()),
             Event::Decl(event) => {
                 self.xml_version = event.xml_version()?;
-                if let Some(encoding) = event.encoding() {
-                    if !is_utf8(&encoding?) {
-                        return Err(RdfXmlSyntaxError::msg(
-                            "Only UTF-8 is supported by the RDF/XML parser",
-                        )
-                        .into());
-                    }
+                if let Some(encoding) = event.encoding()
+                    && !is_utf8(&encoding?)
+                {
+                    return Err(RdfXmlSyntaxError::msg(
+                        "Only UTF-8 is supported by the RDF/XML parser",
+                    )
+                    .into());
                 }
                 Ok(())
             }
@@ -1520,13 +1520,9 @@ impl<R> InternalRdfXmlParser<R> {
                 writer.write_event(Event::Text(BytesText::new(&text)))?;
                 Ok(())
             }
-            _ => {
-                if text.bytes().all(is_whitespace) {
-                    Ok(())
-                } else {
-                    Err(RdfXmlSyntaxError::msg(format!("Unexpected text event: '{text}'")).into())
-                }
-            }
+            _ => text.bytes().all(is_whitespace).ok_or_else(|| {
+                RdfXmlSyntaxError::msg(format!("Unexpected text event: '{text}'")).into()
+            }),
         }
     }
 
