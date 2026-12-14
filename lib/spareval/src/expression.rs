@@ -1,7 +1,7 @@
 #[cfg(feature = "sparql-12")]
 use crate::ExpressionTriple;
 use crate::dataset::ExpressionTerm;
-use md5::{Digest, Md5};
+use md5::Md5;
 use oxiri::{Iri, IriRef};
 #[cfg(feature = "sparql-12")]
 use oxrdf::BaseDirection;
@@ -1456,20 +1456,32 @@ where
                     Ok(Some(ExpressionTerm::StringLiteral(buffer.into())))
                 }));
             }
+            // Each hash crate is called through its own `Digest` trait, as the `digest` major
+            // versions of `md-5`, `sha1` and `sha2` may differ.
             if *function == sparql::MD5 {
-                return build_hash_expression_evaluator::<_, Md5>(function, parameters, context);
+                return build_hash_expression_evaluator(function, parameters, context, |input| {
+                    hex::encode(<Md5 as md5::Digest>::digest(input))
+                });
             }
             if *function == sparql::SHA1 {
-                return build_hash_expression_evaluator::<_, Sha1>(function, parameters, context);
+                return build_hash_expression_evaluator(function, parameters, context, |input| {
+                    hex::encode(<Sha1 as sha1::Digest>::digest(input))
+                });
             }
             if *function == sparql::SHA256 {
-                return build_hash_expression_evaluator::<_, Sha256>(function, parameters, context);
+                return build_hash_expression_evaluator(function, parameters, context, |input| {
+                    hex::encode(<Sha256 as sha2::Digest>::digest(input))
+                });
             }
             if *function == sparql::SHA384 {
-                return build_hash_expression_evaluator::<_, Sha384>(function, parameters, context);
+                return build_hash_expression_evaluator(function, parameters, context, |input| {
+                    hex::encode(<Sha384 as sha2::Digest>::digest(input))
+                });
             }
             if *function == sparql::SHA512 {
-                return build_hash_expression_evaluator::<_, Sha512>(function, parameters, context);
+                return build_hash_expression_evaluator(function, parameters, context, |input| {
+                    hex::encode(<Sha512 as sha2::Digest>::digest(input))
+                });
             }
             if *function == sparql::STRLANG {
                 let [lexical_form, lang_tag] = extract_parameters(function, parameters)?;
@@ -2145,10 +2157,11 @@ where
     }))
 }
 
-fn build_hash_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>, H: Digest>(
+fn build_hash_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
     function_name: &NamedNode,
     parameters: &[Expression],
     context: &mut C,
+    hash: fn(&str) -> String,
 ) -> Result<
     ExpressionEvaluator<'a, C::Tuple, ExpressionTerm, C::Error>,
     ExpressionEvaluationError<C::Error>,
@@ -2162,8 +2175,9 @@ where
         let ExpressionTerm::StringLiteral(input) = try_or_ok!(arg(tuple)?) else {
             return Ok(None);
         };
-        let hash = hex::encode(H::new().chain_update(input.as_str()).finalize());
-        Ok(Some(ExpressionTerm::StringLiteral(hash.into())))
+        Ok(Some(ExpressionTerm::StringLiteral(
+            hash(input.as_str()).into(),
+        )))
     }))
 }
 
