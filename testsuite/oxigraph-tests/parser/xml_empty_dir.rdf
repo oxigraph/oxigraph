@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:its="http://www.w3.org/2005/11/its"
+         rdf:version="1.2" its:version="2.0" its:dir="ltr" xml:lang="en">
+    <rdf:Description rdf:about="http://example.com/a">
+        <rdf:value its:dir="">reset</rdf:value>
+        <rdf:value>inherited</rdf:value>
+    </rdf:Description>
+    <rdf:Description rdf:about="http://example.com/b" its:dir="" rdf:value="reset attribute">
+        <rdf:value>inherited reset</rdf:value>
+        <rdf:value its:dir="rtl">override</rdf:value>
+    </rdf:Description>
+    <rdf:Description rdf:about="http://example.com/c" rdf:value="inherited attribute"/>
+</rdf:RDF>

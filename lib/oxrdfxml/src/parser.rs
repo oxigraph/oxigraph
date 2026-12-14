@@ -730,7 +730,7 @@ enum RdfXmlState {
         base_iri: Option<Iri<OxString>>,
         language: Option<Option<OxString>>,
         #[cfg(feature = "rdf-12")]
-        base_direction: Option<BaseDirection>,
+        base_direction: Option<Option<BaseDirection>>,
         #[cfg(feature = "rdf-12")]
         rdf_version: Option<RdfVersion>,
     },
@@ -738,7 +738,7 @@ enum RdfXmlState {
         base_iri: Option<Iri<OxString>>,
         language: Option<Option<OxString>>,
         #[cfg(feature = "rdf-12")]
-        base_direction: Option<BaseDirection>,
+        base_direction: Option<Option<BaseDirection>>,
         subject: NamedOrBlankNode,
         li_counter: u64,
         #[cfg(feature = "rdf-12")]
@@ -750,7 +750,7 @@ enum RdfXmlState {
         base_iri: Option<Iri<OxString>>,
         language: Option<Option<OxString>>,
         #[cfg(feature = "rdf-12")]
-        base_direction: Option<BaseDirection>,
+        base_direction: Option<Option<BaseDirection>>,
         subject: NamedOrBlankNode,
         object: Option<NodeOrText>,
         id_attr: Option<NamedNode>,
@@ -767,7 +767,7 @@ enum RdfXmlState {
         base_iri: Option<Iri<OxString>>,
         language: Option<Option<OxString>>,
         #[cfg(feature = "rdf-12")]
-        base_direction: Option<BaseDirection>,
+        base_direction: Option<Option<BaseDirection>>,
         subject: NamedOrBlankNode,
         objects: Vec<NamedOrBlankNode>,
         id_attr: Option<NamedNode>,
@@ -783,7 +783,7 @@ enum RdfXmlState {
         base_iri: Option<Iri<OxString>>,
         language: Option<Option<OxString>>,
         #[cfg(feature = "rdf-12")]
-        base_direction: Option<BaseDirection>,
+        base_direction: Option<Option<BaseDirection>>,
         subject: NamedOrBlankNode,
         writer: Writer<Vec<u8>>,
         id_attr: Option<NamedNode>,
@@ -800,7 +800,7 @@ enum RdfXmlState {
         iri: NamedNode,
         base_iri: Option<Iri<OxString>>,
         language: Option<Option<OxString>>,
-        base_direction: Option<BaseDirection>,
+        base_direction: Option<Option<BaseDirection>>,
         subject: NamedOrBlankNode,
         id_attr: Option<NamedNode>,
         annotation_attr: Option<NamedNode>,
@@ -1183,8 +1183,9 @@ impl<R> InternalRdfXmlParser<R> {
         {
             if let Some(attr) = base_direction_attr {
                 Some(match self.convert_attribute(&attr)?.as_ref() {
-                    "ltr" => BaseDirection::Ltr,
-                    "rtl" => BaseDirection::Rtl,
+                    "" => None,
+                    "ltr" => Some(BaseDirection::Ltr),
+                    "rtl" => Some(BaseDirection::Rtl),
                     base => {
                         return Err(RdfXmlSyntaxError::msg(format!(
                             "Invalid base direction: '{base}'"
@@ -1558,7 +1559,7 @@ impl<R> InternalRdfXmlParser<R> {
         iri: NamedNode,
         base_iri: Option<Iri<OxString>>,
         language: Option<Option<OxString>>,
-        #[cfg(feature = "rdf-12")] base_direction: Option<BaseDirection>,
+        #[cfg(feature = "rdf-12")] base_direction: Option<Option<BaseDirection>>,
         id_attr: Option<NamedNode>,
         node_id_attr: Option<BlankNode>,
         about_attr: Option<NamedNode>,
@@ -1623,7 +1624,7 @@ impl<R> InternalRdfXmlParser<R> {
         iri: NamedNode,
         base_iri: Option<Iri<OxString>>,
         language: Option<Option<OxString>>,
-        #[cfg(feature = "rdf-12")] base_direction: Option<BaseDirection>,
+        #[cfg(feature = "rdf-12")] base_direction: Option<Option<BaseDirection>>,
         #[cfg(feature = "rdf-12")] rdf_version: Option<RdfVersion>,
         subject: NamedOrBlankNode,
         id_attr: Option<NamedNode>,
@@ -1839,7 +1840,7 @@ impl<R> InternalRdfXmlParser<R> {
         &self,
         value: OxString,
         language: Option<Option<OxString>>,
-        #[cfg(feature = "rdf-12")] base_direction: Option<BaseDirection>,
+        #[cfg(feature = "rdf-12")] base_direction: Option<Option<BaseDirection>>,
         datatype: Option<NamedNode>,
     ) -> Result<Literal, RdfXmlSyntaxError> {
         Ok(if let Some(datatype) = datatype {
@@ -1853,7 +1854,9 @@ impl<R> InternalRdfXmlParser<R> {
             language.unwrap_or_else(|| self.current_language().map(ToOwned::to_owned))
         {
             #[cfg(feature = "rdf-12")]
-            if let Some(base_direction) = base_direction {
+            if let Some(base_direction) =
+                base_direction.unwrap_or_else(|| self.current_base_direction())
+            {
                 return Ok(Literal::new_directional_language_tagged_unchecked(
                     value,
                     language,
@@ -1917,7 +1920,7 @@ impl<R> InternalRdfXmlParser<R> {
         subject: &NamedOrBlankNode,
         literal_attributes: Vec<(NamedNode, OxString)>,
         language: Option<Option<&OxString>>,
-        #[cfg(feature = "rdf-12")] base_direction: Option<BaseDirection>,
+        #[cfg(feature = "rdf-12")] base_direction: Option<Option<BaseDirection>>,
         results: &mut Vec<Triple>,
     ) {
         for (literal_predicate, literal_value) in literal_attributes {
@@ -1929,7 +1932,7 @@ impl<R> InternalRdfXmlParser<R> {
                     if let Some(language) = language.unwrap_or_else(|| self.current_language()) {
                         #[cfg(feature = "rdf-12")]
                         if let Some(base_direction) =
-                            base_direction.or_else(|| self.current_base_direction())
+                            base_direction.unwrap_or_else(|| self.current_base_direction())
                         {
                             Literal::new_directional_language_tagged_unchecked(
                                 literal_value,
@@ -2071,15 +2074,10 @@ impl<R> InternalRdfXmlParser<R> {
                 | RdfXmlState::NodeElt { base_direction, .. }
                 | RdfXmlState::PropertyElt { base_direction, .. }
                 | RdfXmlState::ParseTypeCollectionPropertyElt { base_direction, .. }
-                | RdfXmlState::ParseTypeLiteralPropertyElt { base_direction, .. } => {
+                | RdfXmlState::ParseTypeLiteralPropertyElt { base_direction, .. }
+                | RdfXmlState::ParseTypeTriplePropertyElt { base_direction, .. } => {
                     if let Some(base_direction) = base_direction {
-                        return Some(*base_direction);
-                    }
-                }
-                #[cfg(feature = "rdf-12")]
-                RdfXmlState::ParseTypeTriplePropertyElt { base_direction, .. } => {
-                    if let Some(base_direction) = base_direction {
-                        return Some(*base_direction);
+                        return *base_direction;
                     }
                 }
             }
