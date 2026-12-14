@@ -14,7 +14,8 @@ use std::path::Path;
 use std::str::FromStr;
 use std::sync::OnceLock;
 use std::{fs, str};
-use tempfile::TempDir;
+use tar::Archive;
+use tempfile::{NamedTempFile, TempDir};
 
 fn parse_bsbm(c: &mut Criterion) {
     for format in [
@@ -143,13 +144,13 @@ fn do_bulk_load(store: &Store, data: &[u8]) {
     store.optimize().unwrap();
 }
 
-fn store_query_and_update(c: &mut Criterion) {
+fn store_bsbm(c: &mut Criterion) {
     for (data_size, without_opts) in [(1_000, true), (5_000, false)] {
-        do_store_query_and_update(c, data_size, without_opts)
+        do_store_bsbm(c, data_size, without_opts)
     }
 }
 
-fn do_store_query_and_update(c: &mut Criterion, data_size: usize, without_opts: bool) {
+fn do_store_bsbm(c: &mut Criterion, data_size: usize, without_opts: bool) {
     // CodSpeed registers every benchmark in each child process. Build the fixtures
     // inside the selected benchmark's callback, before starting the measurement.
     let data = LazyCell::new(|| {
@@ -241,25 +242,81 @@ fn do_store_query_and_update(c: &mut Criterion, data_size: usize, without_opts: 
                     b.iter(|| run_operations(store, operations, true));
                 },
             );
-            if !on_disk {
-                let mut queries = csv::Reader::from_reader(
-                    include_bytes!("sparqloscope-bsbm-5000.csv").as_slice(),
-                );
-                for record in queries.records() {
-                    let record = record.unwrap();
-                    group.bench_function(
-                        format!("Sparqloscope BSBM {data_size} {location} - {}", &record[0]),
-                        |b| {
-                            let store = &*store_fixture;
-                            let operations =
-                                [Operation::Query(Query::from_str(&record[1]).unwrap())];
-                            b.iter(|| run_operations(store, &operations, true));
-                        },
-                    );
-                }
-            }
         }
     }
+}
+
+fn store_sparqloscope(c: &mut Criterion) {
+    let store_fixture = LazyCell::new(|| {
+        let store = Store::new().unwrap();
+        do_bulk_load(&store, bsbm_1000_data());
+        store.update_statistics().unwrap();
+        store
+    });
+    let mut group = c.benchmark_group("store operations");
+    let mut queries =
+        csv::Reader::from_reader(include_bytes!("sparqloscope-bsbm-5000.csv").as_slice());
+    for record in queries.records() {
+        let record = record.unwrap();
+        group.bench_function(
+            format!("Sparqloscope BSBM 1000 in memory - {}", &record[0]),
+            |b| {
+                let store = &*store_fixture;
+                let operations = [Operation::Query(Query::from_str(&record[1]).unwrap())];
+                b.iter(|| run_operations(store, &operations, true));
+            },
+        );
+    }
+}
+
+fn store_watdiv(c: &mut Criterion) {
+    let workload = LazyCell::new(watdiv_queries);
+    let mut group = c.benchmark_group("store operations");
+    for (location, on_disk) in [("in memory", false), ("on disk", true)] {
+        let path = LazyCell::new(|| TempDir::new().unwrap());
+        let store_fixture = LazyCell::new(|| {
+            let store = if on_disk {
+                Store::open(&*path).unwrap()
+            } else {
+                Store::new().unwrap()
+            };
+            load_watdiv(&store);
+            store.update_statistics().unwrap();
+            store
+        });
+        group.bench_function(format!("WatDiv 10M basic query {location}"), |b| {
+            let store = &*store_fixture;
+            let queries = &*workload;
+            b.iter(|| run_operations(store, queries, true));
+        });
+    }
+}
+
+fn load_watdiv(store: &Store) {
+    let file = open_benchmark_data("https://dsg.uwaterloo.ca/watdiv/watdiv.10M.tar.bz2");
+    let mut archive = Archive::new(MultiBzDecoder::new(file));
+    let data = archive
+        .entries()
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| entry.path().unwrap() == Path::new("watdiv.10M.nt"))
+        .unwrap();
+    let mut loader = store.bulk_loader();
+    loader
+        .load_from_reader(RdfParser::from_format(RdfFormat::NTriples).lenient(), data)
+        .unwrap();
+    loader.commit().unwrap();
+    store.optimize().unwrap();
+}
+
+fn watdiv_queries() -> Vec<Operation> {
+    // One instance of each WatDiv v0.6 Basic Testing template on the 10M dataset.
+    // https://dsg.uwaterloo.ca/watdiv/basic-testing.shtml
+    // C2 returns no results on this dataset, and C3 is capped at 10,000 rows.
+    csv::Reader::from_reader(include_bytes!("watdiv-10m-basic.csv").as_slice())
+        .into_records()
+        .map(|record| Operation::Query(Query::from_str(&record.unwrap()[1]).unwrap()))
+        .collect()
 }
 
 fn run_operations(store: &Store, operations: &[Operation], with_opts: bool) {
@@ -326,12 +383,20 @@ criterion_group!(
 criterion_group!(
     name = store;
     config = Criterion::default().sample_size(10);
-    targets = sparql_parsing, store_query_and_update, store_load
+    targets = sparql_parsing, store_bsbm, store_sparqloscope, store_load, store_watdiv
 );
 
 criterion_main!(parse, store);
 
 fn read_bz2_data(url: &str) -> Vec<u8> {
+    let mut buf = Vec::new();
+    MultiBzDecoder::new(open_benchmark_data(url))
+        .read_to_end(&mut buf)
+        .unwrap();
+    buf
+}
+
+fn open_benchmark_data(url: &str) -> File {
     let url = Uri::from_str(url).unwrap();
     let target_data_dir = Path::new("benches").join("data");
     fs::create_dir_all(&target_data_dir).unwrap();
@@ -349,17 +414,11 @@ fn read_bz2_data(url: &str) -> Vec<u8> {
             response.status(),
             response.into_body().to_string().unwrap()
         );
-        std::io::copy(
-            &mut response.into_body(),
-            &mut File::create(&file_path).unwrap(),
-        )
-        .unwrap();
+        let mut download = NamedTempFile::new_in(&target_data_dir).unwrap();
+        std::io::copy(&mut response.into_body(), &mut download).unwrap();
+        download.persist(&file_path).unwrap();
     }
-    let mut buf = Vec::new();
-    MultiBzDecoder::new(File::open(&file_path).unwrap())
-        .read_to_end(&mut buf)
-        .unwrap();
-    buf
+    File::open(file_path).unwrap()
 }
 
 fn bsbm_sparql_operation(file_name: &str) -> Vec<RawOperation> {

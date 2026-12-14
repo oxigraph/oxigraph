@@ -504,12 +504,12 @@ jobs:
           submodules: true
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
-      - uses: actions/cache@v6.1.0
+      - uses: actions/cache/restore@v6.1.0
         with:
           path: lib/oxigraph/benches/data
-          key: bench-data-${{ hashFiles('lib/oxigraph/benches/data') }}
+          key: bench-data-content-
           restore-keys: |
-            bench-data
+            bench-data-
       - uses: taiki-e/install-action@v2.90.8
         with: { tool: cargo-codspeed }
       - run: cargo codspeed build -p oxigraph --features http-client-native-tls
@@ -517,6 +517,10 @@ jobs:
         with:
           run: cargo codspeed run
           mode: simulation
+      - uses: actions/cache/save@v6.1.0
+        with:
+          path: lib/oxigraph/benches/data
+          key: bench-data-content-${{ hashFiles('lib/oxigraph/benches/data') }}
 
   codecov:
     runs-on: ubuntu-latest
