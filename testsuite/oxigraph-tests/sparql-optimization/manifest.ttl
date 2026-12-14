@@ -35,6 +35,15 @@
     :cartesian_product_order
     :optional_lateral_reordering
     :nested_bind_lateral_reordering
+    :lift_bind
+    :lift_bind_cartesian_product
+    :lift_filter
+    :lift_filter_bind
+    :bind_not_liftable
+    :filter_not_liftable
+    :bind_join_key
+    :bind_volatile
+    :filter_exists_scope
     :lateral_optional_service
     :lateral_zero_length_path
     :filter_projection_scope
@@ -223,9 +232,54 @@
     mf:result <optional_lateral_reordering_output.rq> .
 
 :nested_bind_lateral_reordering rdf:type ox:QueryOptimizationTest ;
-    mf:name "Nested BGP below BIND is converted to LATERAL" ;
+    mf:name "A BIND above a nested BGP leaves its inputs available for join reordering" ;
     mf:action <nested_bind_lateral_reordering_input.rq> ;
     mf:result <nested_bind_lateral_reordering_output.rq> .
+
+:lift_bind a ox:QueryOptimizationTest ;
+    mf:name "A BIND on a join operand allows an outside pattern to be ordered between its inputs" ;
+    mf:action [ qt:query <lift_bind_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <lift_bind_output.rq> .
+
+:lift_bind_cartesian_product a ox:QueryOptimizationTest ;
+    mf:name "A pattern outside BIND connects two independent scans without statistics" ;
+    mf:action <lift_bind_cartesian_product_input.rq> ;
+    mf:result <lift_bind_cartesian_product_output.rq> .
+
+:lift_filter a ox:QueryOptimizationTest ;
+    mf:name "A FILTER on a group allows join enumeration across the group boundary" ;
+    mf:action [ qt:query <lift_filter_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <lift_filter_output.rq> .
+
+:lift_filter_bind a ox:QueryOptimizationTest ;
+    mf:name "Lifted filters and dependent BINDs retain their order" ;
+    mf:action [ qt:query <lift_filter_bind_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <lift_filter_bind_output.rq> .
+
+:bind_not_liftable a ox:QueryOptimizationTest ;
+    mf:name "Another operand must not supply an unbound input to BIND" ;
+    mf:action [ qt:query <bind_not_liftable.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <bind_not_liftable.rq> .
+
+:filter_not_liftable a ox:QueryOptimizationTest ;
+    mf:name "Another operand must not supply an unbound input to FILTER" ;
+    mf:action [ qt:query <filter_not_liftable_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <filter_not_liftable_output.rq> .
+
+:bind_join_key a ox:QueryOptimizationTest ;
+    mf:name "A BIND target shared with another operand remains a join key" ;
+    mf:action [ qt:query <bind_join_key_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <bind_join_key_output.rq> .
+
+:bind_volatile a ox:QueryOptimizationTest ;
+    mf:name "A volatile call nested in a BIND keeps its evaluation scope" ;
+    mf:action [ qt:query <bind_volatile.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <bind_volatile.rq> .
+
+:filter_exists_scope a ox:QueryOptimizationTest ;
+    mf:name "An EXISTS filter retains its correlation scope" ;
+    mf:action [ qt:query <filter_exists_scope_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <filter_exists_scope_output.rq> .
 
 :lateral_optional_service rdf:type ox:QueryOptimizationTest ;
     mf:name "LATERAL preserves OPTIONAL SERVICE error handling" ;

@@ -1,0 +1,9 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    {
+        ?s ex:p ?a .
+        ?s ex:q ?b .
+        FILTER EXISTS { ?s ex:test ?c }
+    }
+    LATERAL { ?s ex:r ?c . }
+}

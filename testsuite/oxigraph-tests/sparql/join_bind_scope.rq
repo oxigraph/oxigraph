@@ -1,0 +1,12 @@
+ASK {
+    VALUES ?z { <urn:t> }
+    OPTIONAL {
+        {
+            ?s <urn:p> ?a .
+            ?s <urn:link> ?b .
+            BIND(COALESCE(?z, ?a) AS ?w)
+        }
+        ?s <urn:link> ?z .
+    }
+    FILTER(?w = <urn:a>)
+}

@@ -1,0 +1,9 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?s ex:r ?c .
+    {
+        ?s ex:p ?a .
+        ?s ex:q ?b .
+        FILTER(isNumeric(?b))
+    }
+}

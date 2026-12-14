@@ -1,0 +1,6 @@
+SELECT * WHERE {
+    ?s <urn:p> <urn:A> .
+    ?s <urn:link> ?t .
+    ?t <urn:q> <urn:B> .
+    BIND(STR(?s) AS ?label)
+}
