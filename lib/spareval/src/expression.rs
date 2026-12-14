@@ -332,7 +332,7 @@ where
                 let b = build_expression_evaluator(b, context)?;
                 return Ok(Rc::new(move |tuple| {
                     Ok(Some(
-                        match try_or_ok!(NumericBinaryOperands::new_addition(
+                        match try_or_ok!(NumericBinaryOperands::new(
                             try_or_ok!(a(tuple)?),
                             try_or_ok!(b(tuple)?),
                         )) {
@@ -406,6 +406,50 @@ where
                             NumericBinaryOperands::TimeDayTimeDuration(v1, v2) => {
                                 ExpressionTerm::TimeLiteral(try_or_ok!(
                                     v1.checked_add_day_time_duration(v2)
+                                ))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::DurationDateTime(v1, v2) => {
+                                ExpressionTerm::DateTimeLiteral(try_or_ok!(
+                                    v2.checked_add_duration(v1)
+                                ))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::YearMonthDurationDateTime(v1, v2) => {
+                                ExpressionTerm::DateTimeLiteral(try_or_ok!(
+                                    v2.checked_add_year_month_duration(v1)
+                                ))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::DayTimeDurationDateTime(v1, v2) => {
+                                ExpressionTerm::DateTimeLiteral(try_or_ok!(
+                                    v2.checked_add_day_time_duration(v1)
+                                ))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::DurationDate(v1, v2) => {
+                                ExpressionTerm::DateLiteral(try_or_ok!(v2.checked_add_duration(v1)))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::YearMonthDurationDate(v1, v2) => {
+                                ExpressionTerm::DateLiteral(try_or_ok!(
+                                    v2.checked_add_year_month_duration(v1)
+                                ))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::DayTimeDurationDate(v1, v2) => {
+                                ExpressionTerm::DateLiteral(try_or_ok!(
+                                    v2.checked_add_day_time_duration(v1)
+                                ))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::DurationTime(v1, v2) => {
+                                ExpressionTerm::TimeLiteral(try_or_ok!(v2.checked_add_duration(v1)))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::DayTimeDurationTime(v1, v2) => {
+                                ExpressionTerm::TimeLiteral(try_or_ok!(
+                                    v2.checked_add_day_time_duration(v1)
                                 ))
                             }
                             #[cfg(feature = "sep-0002")]
@@ -516,6 +560,15 @@ where
                                     v1.checked_sub_day_time_duration(v2)
                                 ))
                             }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::DurationDateTime(_, _)
+                            | NumericBinaryOperands::YearMonthDurationDateTime(_, _)
+                            | NumericBinaryOperands::DayTimeDurationDateTime(_, _)
+                            | NumericBinaryOperands::DurationDate(_, _)
+                            | NumericBinaryOperands::YearMonthDurationDate(_, _)
+                            | NumericBinaryOperands::DayTimeDurationDate(_, _)
+                            | NumericBinaryOperands::DurationTime(_, _)
+                            | NumericBinaryOperands::DayTimeDurationTime(_, _) => return Ok(None),
                         },
                     ))
                 }));
@@ -2650,6 +2703,22 @@ pub enum NumericBinaryOperands {
     TimeDuration(Time, Duration),
     #[cfg(feature = "sep-0002")]
     TimeDayTimeDuration(Time, DayTimeDuration),
+    #[cfg(feature = "sep-0002")]
+    DurationDateTime(Duration, DateTime),
+    #[cfg(feature = "sep-0002")]
+    YearMonthDurationDateTime(YearMonthDuration, DateTime),
+    #[cfg(feature = "sep-0002")]
+    DayTimeDurationDateTime(DayTimeDuration, DateTime),
+    #[cfg(feature = "sep-0002")]
+    DurationDate(Duration, Date),
+    #[cfg(feature = "sep-0002")]
+    YearMonthDurationDate(YearMonthDuration, Date),
+    #[cfg(feature = "sep-0002")]
+    DayTimeDurationDate(DayTimeDuration, Date),
+    #[cfg(feature = "sep-0002")]
+    DurationTime(Duration, Time),
+    #[cfg(feature = "sep-0002")]
+    DayTimeDurationTime(DayTimeDuration, Time),
 }
 
 impl NumericBinaryOperands {
@@ -2787,28 +2856,40 @@ impl NumericBinaryOperands {
             (ExpressionTerm::TimeLiteral(v1), ExpressionTerm::DayTimeDurationLiteral(v2)) => {
                 Some(Self::TimeDayTimeDuration(v1, v2))
             }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::DurationLiteral(v1), ExpressionTerm::DateTimeLiteral(v2)) => {
+                Some(Self::DurationDateTime(v1, v2))
+            }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::YearMonthDurationLiteral(v1), ExpressionTerm::DateTimeLiteral(v2)) => {
+                Some(Self::YearMonthDurationDateTime(v1, v2))
+            }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::DayTimeDurationLiteral(v1), ExpressionTerm::DateTimeLiteral(v2)) => {
+                Some(Self::DayTimeDurationDateTime(v1, v2))
+            }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::DurationLiteral(v1), ExpressionTerm::DateLiteral(v2)) => {
+                Some(Self::DurationDate(v1, v2))
+            }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::YearMonthDurationLiteral(v1), ExpressionTerm::DateLiteral(v2)) => {
+                Some(Self::YearMonthDurationDate(v1, v2))
+            }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::DayTimeDurationLiteral(v1), ExpressionTerm::DateLiteral(v2)) => {
+                Some(Self::DayTimeDurationDate(v1, v2))
+            }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::DurationLiteral(v1), ExpressionTerm::TimeLiteral(v2)) => {
+                Some(Self::DurationTime(v1, v2))
+            }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::DayTimeDurationLiteral(v1), ExpressionTerm::TimeLiteral(v2)) => {
+                Some(Self::DayTimeDurationTime(v1, v2))
+            }
             _ => None,
         }
-    }
-
-    pub fn new_addition(a: ExpressionTerm, b: ExpressionTerm) -> Option<Self> {
-        #[cfg(feature = "sep-0002")]
-        let (a, b) = if matches!(
-            (&a, &b),
-            (
-                ExpressionTerm::DurationLiteral(_)
-                    | ExpressionTerm::YearMonthDurationLiteral(_)
-                    | ExpressionTerm::DayTimeDurationLiteral(_),
-                ExpressionTerm::DateTimeLiteral(_)
-                    | ExpressionTerm::DateLiteral(_)
-                    | ExpressionTerm::TimeLiteral(_)
-            )
-        ) {
-            (b, a)
-        } else {
-            (a, b)
-        };
-        Self::new(a, b)
     }
 }
 
