@@ -13,7 +13,7 @@ use spargebra::vocab::sparql;
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::min;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub struct Optimizer;
 
@@ -116,7 +116,7 @@ impl Optimizer {
                 if expression_type == VariableType::UNDEF {
                     QueryExpression::empty()
                 } else {
-                    QueryExpression::filter(inner, expression)
+                    Self::merge_same_term_variables(inner, expression, &inner_types, input_types)
                 }
             }
             QueryExpression::Union { inner } => QueryExpression::union_all(
@@ -189,6 +189,86 @@ impl Optimizer {
                 query_expression
             }
         }
+    }
+
+    /// Turn term identity into a shared variable before looking for connected joins.
+    fn merge_same_term_variables(
+        mut inner: QueryExpression,
+        mut expression: Expression,
+        inner_types: &VariableTypes,
+        input_types: &VariableTypes,
+    ) -> QueryExpression {
+        fn same_term_variables(filter: &Expression) -> Option<(&Variable, &Variable)> {
+            let Expression::FunctionCall(name, args) = filter else {
+                return None;
+            };
+            let [Expression::Variable(a), Expression::Variable(b)] = args.as_slice() else {
+                return None;
+            };
+            (*name == sparql::SAME_TERM).then_some((a, b))
+        }
+
+        let filters = if let Expression::And(filters) = &expression {
+            filters.as_slice()
+        } else {
+            std::slice::from_ref(&expression)
+        };
+        let mut variables = Vec::new();
+        if !filters.iter().any(|f| same_term_variables(f).is_some())
+            || !collect_bgp_variables(&mut inner, &mut variables)
+        {
+            return QueryExpression::filter(inner, expression);
+        }
+
+        let mut aliases = BTreeMap::new();
+        let mut merge = |filter: &Expression| {
+            let Some((a, b)) = same_term_variables(filter) else {
+                return false;
+            };
+            if inner_types.get(a).undef
+                || inner_types.get(b).undef
+                || input_types.get(a) != VariableType::UNDEF
+                || input_types.get(b) != VariableType::UNDEF
+            {
+                return false;
+            }
+            // Keep one representative for each chain of equal variables.
+            let a = aliases.get(a).unwrap_or(a);
+            let b = aliases.get(b).unwrap_or(b);
+            if a != b {
+                let (keep, replace) = if a < b {
+                    (a.clone(), b.clone())
+                } else {
+                    (b.clone(), a.clone())
+                };
+                for target in aliases.values_mut() {
+                    if *target == replace {
+                        target.clone_from(&keep);
+                    }
+                }
+                aliases.insert(replace, keep);
+            }
+            true
+        };
+        // Only top-level conjuncts must hold for every solution.
+        if let Expression::And(filters) = &mut expression {
+            filters.retain(|filter| !merge(filter));
+            if filters.is_empty() {
+                expression = true.into();
+            }
+        } else if merge(&expression) {
+            expression = true.into();
+        }
+        for variable in variables {
+            if let Some(target) = aliases.get(variable) {
+                variable.clone_from(target);
+            }
+        }
+        // Restore both names for projections, other filters and enclosing patterns.
+        for (variable, target) in aliases {
+            inner = QueryExpression::extend(inner, variable, Expression::Variable(target));
+        }
+        QueryExpression::filter(inner, expression)
     }
 
     fn normalize_expression(expression: Expression, types: &VariableTypes) -> Expression {
@@ -1978,6 +2058,40 @@ fn is_expression_fit_for_for_loop_join(
     }
 }
 
+/// Collect every occurrence before renaming so we can decline the entire rewrite
+/// if we encounter a different scope or an operator such as OPTIONAL.
+fn collect_bgp_variables<'a>(
+    pattern: &'a mut QueryExpression,
+    variables: &mut Vec<&'a mut Variable>,
+) -> bool {
+    if let QueryExpression::Join { left, right, .. } = pattern {
+        return collect_bgp_variables(left, variables) && collect_bgp_variables(right, variables);
+    }
+    let QueryExpression::QuadPattern {
+        subject,
+        predicate,
+        object,
+        graph_name: None,
+    } = pattern
+    else {
+        return false;
+    };
+    for term in [subject, object] {
+        // A new binding could produce an invalid triple term during an index lookup.
+        #[cfg(feature = "sparql-12")]
+        if let TermPattern::Triple(_) = term {
+            return false;
+        }
+        if let TermPattern::Variable(v) = term {
+            variables.push(v);
+        }
+    }
+    if let NamedNodePattern::Variable(v) = predicate {
+        variables.push(v);
+    }
+    true
+}
+
 fn has_common_variables(
     left: &VariableTypes,
     right: &VariableTypes,
@@ -1999,7 +2113,6 @@ fn join_keys<'a>(
     right: &'a VariableTypes,
     input_types: &'a VariableTypes,
 ) -> impl Iterator<Item = &'a Variable> {
-    // TODO: we should be smart and count as shared variables FILTER(?a = ?b)
     left.iter()
         .filter(|(variable, left_type)| {
             !left_type.undef && !right.get(variable).undef && input_types.get(variable).undef

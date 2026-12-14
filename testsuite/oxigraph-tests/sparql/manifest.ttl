@@ -24,6 +24,8 @@
     :values_in_filter_not_exists
     :subquery_in_filter_not_exists
     :cmp_langString
+    :same_term_join
+    :same_term_triple_subject
     :is_numeric_derived_integer_range
     :eq_dirLangString
     :nested_path
@@ -81,6 +83,16 @@
     :count_skips_errors
     :boolean_comparison
     ) .
+
+:same_term_join a mf:QueryEvaluationTest ;
+    mf:name "sameTerm preserves both bindings and duplicates while distinguishing 10 from 10.0" ;
+    mf:action [ qt:query <same_term_join.rq> ; qt:data <same_term_join.ttl> ] ;
+    mf:result <same_term_join.srj> .
+
+:same_term_triple_subject a mf:QueryEvaluationTest ;
+    mf:name "A literal cannot match the subject of a triple term through sameTerm" ;
+    mf:action [ qt:query <same_term_triple_subject.rq> ; qt:data <same_term_join.ttl> ] ;
+    mf:result <false.srx> .
 
 :eq_dirLangString rdf:type mf:QueryEvaluationTest ;
     mf:name "Directional language literal equality compares value, language and direction" ;

@@ -1,0 +1,15 @@
+{
+  "head": { "vars": ["a", "b"] },
+  "results": {
+    "bindings": [
+      {
+        "a": { "type": "literal", "datatype": "http://www.w3.org/2001/XMLSchema#integer", "value": "10" },
+        "b": { "type": "literal", "datatype": "http://www.w3.org/2001/XMLSchema#integer", "value": "10" }
+      },
+      {
+        "a": { "type": "literal", "datatype": "http://www.w3.org/2001/XMLSchema#integer", "value": "10" },
+        "b": { "type": "literal", "datatype": "http://www.w3.org/2001/XMLSchema#integer", "value": "10" }
+      }
+    ]
+  }
+}

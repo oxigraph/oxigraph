@@ -1,0 +1,7 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?a ex:p ?x .
+    ?b ex:q ?y .
+    ?c ex:r ?z .
+    FILTER(sameTerm(?b, ?c) && sameTerm(?a, ?b))
+}
