@@ -4,6 +4,8 @@ use oxigraph_testsuite::files::read_file;
 use oxigraph_testsuite::manifest::TestManifest;
 use oxrdf::Dataset;
 use oxrdfcanon::{CanonicalizationAlgorithm, CanonicalizationHashAlgorithm, RdfCanonicalizer};
+use oxttl::{NTriplesParser, QuadSink};
+use std::convert::Infallible;
 use std::io::Read;
 
 fn test_data_from_testsuite(manifest_uri: String, include_tests_types: &[&str]) -> Vec<u8> {
@@ -115,6 +117,101 @@ fn bench_parse_ntriples_with_ntriples(c: &mut Criterion) {
     )
 }
 
+/// A sink that only counts bytes and quads, to measure the parser without term allocations
+#[derive(Default)]
+struct CountingSink {
+    bytes: usize,
+    quads: usize,
+}
+
+impl QuadSink for CountingSink {
+    type Subject = ();
+    type Predicate = ();
+    type Object = ();
+    type GraphName = ();
+    type Error = Infallible;
+
+    fn named_node_subject(&mut self, iri: &str) -> Result<(), Infallible> {
+        self.bytes += iri.len();
+        Ok(())
+    }
+
+    fn blank_node_subject(&mut self, id: &str) -> Result<(), Infallible> {
+        self.bytes += id.len();
+        Ok(())
+    }
+
+    fn predicate(&mut self, iri: &str) -> Result<(), Infallible> {
+        self.bytes += iri.len();
+        Ok(())
+    }
+
+    fn named_node_object(&mut self, iri: &str) -> Result<(), Infallible> {
+        self.bytes += iri.len();
+        Ok(())
+    }
+
+    fn blank_node_object(&mut self, id: &str) -> Result<(), Infallible> {
+        self.bytes += id.len();
+        Ok(())
+    }
+
+    fn simple_literal(&mut self, value: &str) -> Result<(), Infallible> {
+        self.bytes += value.len();
+        Ok(())
+    }
+
+    fn language_tagged_literal(
+        &mut self,
+        value: &str,
+        language: &str,
+        direction: Option<&str>,
+    ) -> Result<(), Infallible> {
+        self.bytes += value.len() + language.len() + direction.map_or(0, str::len);
+        Ok(())
+    }
+
+    fn typed_literal(&mut self, value: &str, datatype: &str) -> Result<(), Infallible> {
+        self.bytes += value.len() + datatype.len();
+        Ok(())
+    }
+
+    fn triple_term(&mut self, (): (), (): (), (): ()) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn named_node_graph_name(&mut self, iri: &str) -> Result<(), Infallible> {
+        self.bytes += iri.len();
+        Ok(())
+    }
+
+    fn blank_node_graph_name(&mut self, id: &str) -> Result<(), Infallible> {
+        self.bytes += id.len();
+        Ok(())
+    }
+
+    fn quad(&mut self, (): (), (): (), (): (), _: Option<()>) -> Result<(), Infallible> {
+        self.quads += 1;
+        Ok(())
+    }
+}
+
+fn bench_parse_ntriples_with_ntriples_sink(c: &mut Criterion) {
+    let data = ntriples_test_data();
+    let mut group = c.benchmark_group("oxttl ntriples");
+    group.throughput(Throughput::Bytes(data.len() as u64));
+    group.bench_with_input("ntriples counting sink", &data, |b, data| {
+        b.iter(|| {
+            let mut sink = CountingSink::default();
+            NTriplesParser::new()
+                .parse_slice_with(data, &mut sink)
+                .unwrap();
+            sink
+        })
+    });
+    group.finish();
+}
+
 fn bench_parse_ntriples_with_turtle(c: &mut Criterion) {
     parse_bench(
         c,
@@ -220,6 +317,7 @@ fn canonicalization_bench(c: &mut Criterion) {
 criterion_group!(
     w3c_testsuite,
     bench_parse_ntriples_with_ntriples,
+    bench_parse_ntriples_with_ntriples_sink,
     bench_parse_ntriples_with_turtle,
     bench_parse_turtle_with_turtle,
     bench_parse_jsonld_with_jsonld,

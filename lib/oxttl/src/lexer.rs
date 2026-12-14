@@ -13,7 +13,7 @@ use std::str;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum N3Token<'a> {
-    IriRef(OxString),
+    IriRef(OxStr<'a>),
     PrefixedName {
         prefix: &'a str,
         local: OxStr<'a>,
@@ -21,8 +21,8 @@ pub enum N3Token<'a> {
     },
     Variable(OxString),
     BlankNodeLabel(&'a str),
-    String(OxString),
-    LongString(OxString),
+    String(OxStr<'a>),
+    LongString(OxStr<'a>),
     Integer(&'a str),
     Decimal(&'a str),
     Double(&'a str),
@@ -202,11 +202,11 @@ impl N3Lexer {
         }
     }
 
-    fn recognize_iri(
+    fn recognize_iri<'a>(
         &mut self,
-        data: &[u8],
+        data: &'a [u8],
         options: &N3LexerOptions,
-    ) -> Option<(usize, Result<N3Token<'static>, TokenRecognizerError>)> {
+    ) -> Option<(usize, Result<N3Token<'a>, TokenRecognizerError>)> {
         // [18] IRIREF  ::=  '<' ([^#x00-#x20<>"{}|^`\] | UCHAR)* '>' /* #x00=NULL #01-#x1F=control codes #x20=space */
         self.raw_buffer.clear();
         let mut i = 1;
@@ -216,21 +216,25 @@ impl N3Lexer {
             match data[i] {
                 b'>' => {
                     let iri = if self.raw_buffer.is_empty() {
-                        &data[1..i]
-                    } else {
-                        self.raw_buffer.extend_from_slice(&data[i - end..i]);
-                        &self.raw_buffer
-                    };
-                    return Some((
-                        i + 1,
                         Self::parse_iri(
                             self.lenient,
                             &mut self.string_buffer,
-                            iri,
+                            &data[1..i],
                             0..i + 1,
                             options,
-                        ),
-                    ));
+                        )
+                    } else {
+                        self.raw_buffer.extend_from_slice(&data[i - end..i]);
+                        Self::parse_iri(
+                            self.lenient,
+                            &mut self.string_buffer,
+                            &self.raw_buffer,
+                            0..i + 1,
+                            options,
+                        )
+                        .map(OxStr::into_owned)
+                    };
+                    return Some((i + 1, iri.map(N3Token::IriRef)));
                 }
                 b'\\' => {
                     self.raw_buffer.extend_from_slice(&data[i - end..i]);
@@ -250,43 +254,43 @@ impl N3Lexer {
         }
     }
 
-    fn parse_iri(
+    fn parse_iri<'b>(
         lenient: bool,
         string_buffer: &mut String,
-        iri: &[u8],
+        iri: &'b [u8],
         position: Range<usize>,
         options: &N3LexerOptions,
-    ) -> Result<N3Token<'static>, TokenRecognizerError> {
+    ) -> Result<OxStr<'b>, TokenRecognizerError> {
         let iri = str_from_utf8(iri, position.clone())?;
         if lenient {
             let Some(base_iri) = options.base_iri.as_ref() else {
-                return Ok(N3Token::IriRef(OxString::new_owned(iri)));
+                return Ok(OxStr::new(iri));
             };
             let iri = IriRef::parse_unchecked(iri);
-            Ok(N3Token::IriRef(OxString::new_owned(if iri.is_absolute() {
-                iri.into_inner()
+            Ok(if iri.is_absolute() {
+                OxStr::new(iri.into_inner())
             } else {
                 string_buffer.clear();
                 base_iri.resolve_into_unchecked(&iri, string_buffer);
-                string_buffer
-            })))
+                OxStr::new_owned(string_buffer)
+            })
         } else {
             let iri = IriRef::parse(iri).map_err(|e| (position.clone(), e.to_string()))?;
-            Ok(N3Token::IriRef(OxString::new_owned(if iri.is_absolute() {
-                iri.into_inner()
+            Ok(if iri.is_absolute() {
+                OxStr::new(iri.into_inner())
             } else if let Some(base_iri) = options.base_iri.as_ref() {
                 string_buffer.clear();
                 base_iri
                     .resolve_into(&iri, string_buffer)
                     .map_err(|e| (position, e.to_string()))?;
-                string_buffer
+                OxStr::new_owned(string_buffer)
             } else {
                 return Err((
                     position,
                     format!("{iri} is a relative IRI even if no @base is set"),
                 )
                     .into());
-            })))
+            })
         }
     }
 
@@ -690,11 +694,11 @@ impl N3Lexer {
                 .transpose()?,
         })
     }
-    fn recognize_string(
+    fn recognize_string<'a>(
         &mut self,
-        data: &[u8],
+        data: &'a [u8],
         delimiter: u8,
-    ) -> Option<(usize, Result<N3Token<'static>, TokenRecognizerError>)> {
+    ) -> Option<(usize, Result<N3Token<'a>, TokenRecognizerError>)> {
         // [22]  STRING_LITERAL_QUOTE         ::=  '"' ([^#x22#x5C#xA#xD] | ECHAR | UCHAR)* '"' /* #x22=" #x5C=\ #xA=new line #xD=carriage return */
         // [23]  STRING_LITERAL_SINGLE_QUOTE  ::=  "'" ([^#x27#x5C#xA#xD] | ECHAR | UCHAR)* "'" /* #x27=' #x5C=\ #xA=new line #xD=carriage return */
         self.raw_buffer.clear();
@@ -714,16 +718,13 @@ impl N3Lexer {
                 c if c == delimiter => {
                     return Some((
                         i + 1,
-                        str_from_utf8(
-                            if self.raw_buffer.is_empty() {
-                                &data[1..i]
-                            } else {
-                                self.raw_buffer.extend_from_slice(extra_data);
-                                &self.raw_buffer
-                            },
-                            1..i,
-                        )
-                        .map(|s| N3Token::String(OxString::new_owned(s))),
+                        if self.raw_buffer.is_empty() {
+                            str_from_utf8(&data[1..i], 1..i).map(OxStr::new)
+                        } else {
+                            self.raw_buffer.extend_from_slice(extra_data);
+                            str_from_utf8(&self.raw_buffer, 1..i).map(OxStr::new_owned)
+                        }
+                        .map(N3Token::String),
                     ));
                 }
                 b'\\' => {
@@ -759,11 +760,11 @@ impl N3Lexer {
         }
     }
 
-    fn recognize_long_string(
+    fn recognize_long_string<'a>(
         &mut self,
-        data: &[u8],
+        data: &'a [u8],
         delimiter: u8,
-    ) -> Option<(usize, Result<N3Token<'static>, TokenRecognizerError>)> {
+    ) -> Option<(usize, Result<N3Token<'a>, TokenRecognizerError>)> {
         // [24]  STRING_LITERAL_LONG_SINGLE_QUOTE  ::=  "'''" (("'" | "''")? ([^'\] | ECHAR | UCHAR))* "'''"
         // [25]  STRING_LITERAL_LONG_QUOTE         ::=  '"""' (('"' | '""')? ([^"\] | ECHAR | UCHAR))* '"""'
         self.raw_buffer.clear();
@@ -777,16 +778,13 @@ impl N3Lexer {
                     if *data.get(i + 1)? == delimiter && *data.get(i + 2)? == delimiter {
                         return Some((
                             i + 3,
-                            str_from_utf8(
-                                if self.raw_buffer.is_empty() {
-                                    &data[3..i]
-                                } else {
-                                    self.raw_buffer.extend_from_slice(extra_data);
-                                    &self.raw_buffer
-                                },
-                                1..i,
-                            )
-                            .map(|s| N3Token::LongString(OxString::new_owned(s))),
+                            if self.raw_buffer.is_empty() {
+                                str_from_utf8(&data[3..i], 1..i).map(OxStr::new)
+                            } else {
+                                self.raw_buffer.extend_from_slice(extra_data);
+                                str_from_utf8(&self.raw_buffer, 1..i).map(OxStr::new_owned)
+                            }
+                            .map(N3Token::LongString),
                         ));
                     }
                     i += 1;
