@@ -13,6 +13,8 @@
 - `sparopt`: connected groups of at least three operands with usable dataset estimates compare complete join orders: dynamic programming up to 10 operands, greedy searches from each operand up to 20, and a single greedy search for larger groups.
 - `sparopt`: estimate filtered row counts from default selectivities for comparisons, string functions and boolean conditions, with or without dataset statistics. Filtering retains the estimated cost of evaluating its input.
 - `sparopt`: inner hash joins now build the hash table from the input estimated to have fewer rows.
+- `spargeo`: `GEOSPARQL_EXTENSION_FUNCTIONS` is now a slice, so adding a function no longer changes the registry's type. Use `.iter().cloned()` to iterate over owned pairs.
+- `spargeo`: import GeoSPARQL ontology IRI constants from `spargeo::vocab::geosparql`.
 - SPARQL: when input sizes and bound lookups have usable estimates, the optimizer compares the estimated work of a hash join with repeated index lookups when planning joins and `OPTIONAL` patterns. It keeps the existing join heuristics when statistics or operator selectivity estimates are missing.
 - Rust: `TextPosition::column` in `oxttl`, `oxrdfio`, `spargebra`, and `sparesults` counts UTF-8 bytes from the start of the line. This replaces code-point columns in the previous parsers.
 - Rust: Serializer builders now validate prefix mappings in `with_prefix`. The format-specific methods return `TurtlePrefixError` for Turtle and TriG, `RdfXmlPrefixError` for RDF/XML, and `JsonLdPrefixError` for JSON-LD. `RdfSerializer::with_prefix` now applies JSON-LD prefix mappings and maps format-specific errors to `RdfPrefixError`.
@@ -20,6 +22,11 @@
 - `oxrdf`: Removed the model's `*Ref` types. Pass Rust references such as `&Quad` to dataset and graph lookups. `sparopt::Statistics` and `sparesults::QuerySolution` lookups also use ordinary references.
 
 ### Fixed
+- `spargeo`: `length` measures polygon boundaries, and `perimeter` returns the length of lines.
+- `spargeo`: WKT and GeoJSON literals with extra coordinate ordinates raise a SPARQL expression error.
+- `spargeo`: `spatialDimension` returns 2 for XY points and lines.
+- `spargeo`: `ehContains`, `ehInside`, `ehCovers`, and `ehCoveredBy` use the GeoSPARQL DE-9IM masks to distinguish strict containment, containment with shared boundaries, and equality.
+- `spargeo`: `union`, `intersection`, `difference`, and `symDifference` return the datatype of their first geometry argument when WKT and GeoJSON are mixed.
 - Rust: RDFC-1.0 counts repeated blank node relationships across distinct quads. Canonical labels and digests can change for affected datasets.
 - JSON-LD: preserve absolute IRIs when a configured prefix has the same name as their scheme.
 - RDF/XML: the serializer no longer writes a typed node when the type IRI can only be split inside its local name, like `http://example.org/1Class`, unless that namespace has a declared prefix. It writes `rdf:type` as a property instead of inventing the `http://example.org/1` namespace.
