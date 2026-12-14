@@ -431,7 +431,7 @@ pub struct VariableType {
 }
 
 impl VariableType {
-    const ANY: Self = Self {
+    pub const ANY: Self = Self {
         undef: true,
         named_node: true,
         blank_node: true,

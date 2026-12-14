@@ -11,6 +11,7 @@
 
 ### Changed
 - `sparopt`: connected groups of at least three operands with usable dataset estimates compare complete join orders: dynamic programming up to 10 operands, greedy searches from each operand up to 20, and a single greedy search for larger groups.
+- `sparopt`: consider more join orders across `FILTER` and `BIND` in nested groups when the join preserves the expression's inputs.
 - `sparopt`: estimate filtered row counts from default selectivities for comparisons, string functions and boolean conditions, with or without dataset statistics. Filtering retains the estimated cost of evaluating its input.
 - `sparopt`: inner hash joins now build the hash table from the input estimated to have fewer rows.
 - SPARQL: when input sizes and bound lookups have usable estimates, the optimizer compares the estimated work of a hash join with repeated index lookups when planning joins and `OPTIONAL` patterns. It keeps the existing join heuristics when statistics or operator selectivity estimates are missing.
