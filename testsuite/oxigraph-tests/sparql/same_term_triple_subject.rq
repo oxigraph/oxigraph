@@ -1,0 +1,5 @@
+ASK {
+    <urn:a> <urn:p> ?a .
+    ?s <urn:p> <<( ?b <urn:q> <urn:o> )>> .
+    FILTER(sameTerm(?a, ?b))
+}

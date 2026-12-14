@@ -1438,6 +1438,45 @@ mod tests {
     }
 
     #[test]
+    fn same_term_join_respects_substitutions_in_exists() {
+        let dataset = Dataset::from_iter(["urn:p", "urn:q"].map(|predicate| {
+            Quad::new(
+                NamedNode::new_unchecked("urn:s"),
+                NamedNode::new_unchecked(predicate),
+                Literal::from(1),
+                GraphName::DefaultGraph,
+            )
+        }));
+        let query = SparqlParser::new()
+            .parse_query(
+                "SELECT ?a ?b WHERE {
+                    FILTER EXISTS {
+                        ?a <urn:p> ?x .
+                        ?b <urn:q> ?y .
+                        FILTER(sameTerm(?a, ?b))
+                    }
+                }",
+            )
+            .unwrap();
+        for variable in ["a", "b"] {
+            for (value, expected) in [("urn:s", true), ("urn:other", false)] {
+                let results = QueryEvaluator::new()
+                    .prepare(&query)
+                    .substitute_variable(
+                        Variable::new_unchecked(variable),
+                        NamedNode::new_unchecked(value),
+                    )
+                    .execute(&dataset)
+                    .unwrap();
+                let QueryResults::Solutions(mut solutions) = results else {
+                    unreachable!()
+                };
+                assert_eq!(solutions.next().transpose().unwrap().is_some(), expected);
+            }
+        }
+    }
+
+    #[test]
     fn hash_join_builds_the_smaller_input() {
         let dataset = Dataset::from_iter(["urn:p", "urn:q"].map(|predicate| {
             Quad::new(

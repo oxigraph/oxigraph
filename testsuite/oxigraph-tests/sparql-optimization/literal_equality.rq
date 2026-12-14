@@ -1,0 +1,5 @@
+SELECT ?a ?b WHERE {
+    ?s <urn:p> ?a .
+    ?t <urn:q> ?b .
+    FILTER(?a = ?b)
+}
