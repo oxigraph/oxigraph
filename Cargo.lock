@@ -1728,7 +1728,6 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
- "codspeed-criterion-compat",
  "dissimilar",
  "json-event-parser",
  "oxigraph",

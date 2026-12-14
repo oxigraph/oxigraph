@@ -29,12 +29,5 @@ sparopt.workspace = true
 spareval = { workspace = true, features = ["geosparql"] }
 time = { workspace = true, features = ["formatting"] }
 
-[dev-dependencies]
-codspeed-criterion-compat.workspace = true
-
 [lints]
 workspace = true
-
-[[bench]]
-name = "parser"
-harness = false

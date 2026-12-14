@@ -518,25 +518,6 @@ jobs:
           run: cargo codspeed run
           mode: simulation
 
-  codspeed_testsuite:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          submodules: true
-          persist-credentials: false
-      - uses: $/.github/actions/setup-rust
-      - uses: taiki-e/install-action@v2.90.8
-        with: { tool: cargo-codspeed }
-      - run: cargo codspeed build -p oxigraph-testsuite
-      - uses: CodSpeedHQ/action@v5.8.0
-        with:
-          run: cargo codspeed run
-          mode: simulation
-
   codecov:
     runs-on: ubuntu-latest
     permissions:
