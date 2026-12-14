@@ -14,6 +14,7 @@
 		<#language_normalization_ttl>
 		<#language_normalization_xml>
 		<#xml_empty_lang>
+		<#xml_empty_dir>
 		<#xml_relative_base>
 		<#langtag_with_numbers_nt>
 		<#langtag_with_numbers_ttl>
@@ -80,6 +81,12 @@
 	mf:name "empty xml:lang removes the language" ;
 	mf:action <xml_empty_lang.rdf> ;
 	mf:result <xml_empty_lang.nt> .
+
+<#xml_empty_dir>
+	rdf:type rdft:TestXMLEval ;
+	mf:name "empty its:dir removes the base direction" ;
+	mf:action <xml_empty_dir.rdf> ;
+	mf:result <xml_empty_dir.nt> .
 
 <#xml_relative_base>
 	rdf:type rdft:TestXMLEval ;
