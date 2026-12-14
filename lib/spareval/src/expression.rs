@@ -332,7 +332,7 @@ where
                 let b = build_expression_evaluator(b, context)?;
                 return Ok(Rc::new(move |tuple| {
                     Ok(Some(
-                        match try_or_ok!(NumericBinaryOperands::new(
+                        match try_or_ok!(NumericBinaryOperands::new_addition(
                             try_or_ok!(a(tuple)?),
                             try_or_ok!(b(tuple)?),
                         )) {
@@ -2789,6 +2789,26 @@ impl NumericBinaryOperands {
             }
             _ => None,
         }
+    }
+
+    pub fn new_addition(a: ExpressionTerm, b: ExpressionTerm) -> Option<Self> {
+        #[cfg(feature = "sep-0002")]
+        let (a, b) = if matches!(
+            (&a, &b),
+            (
+                ExpressionTerm::DurationLiteral(_)
+                    | ExpressionTerm::YearMonthDurationLiteral(_)
+                    | ExpressionTerm::DayTimeDurationLiteral(_),
+                ExpressionTerm::DateTimeLiteral(_)
+                    | ExpressionTerm::DateLiteral(_)
+                    | ExpressionTerm::TimeLiteral(_)
+            )
+        ) {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        Self::new(a, b)
     }
 }
 
