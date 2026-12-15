@@ -230,7 +230,7 @@ impl Optimizer {
             }
             operand
         };
-        // Peel off the outermost OPTIONALs first so we can restore them in order.
+        // Lift the outermost OPTIONAL clauses first so we can restore them in order.
         let right = lift(right, &left);
         let left = lift(left, &right);
         let mut result = QueryExpression::join(left, right, algorithm);
