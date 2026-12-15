@@ -65,6 +65,9 @@
     :ask_join_error_right
     :join_bind_scope
     :join_filter_scope
+    :join_optional_duplicates
+    :join_optional_undef
+    :join_optional_condition
     :duplicated_values_var
     :order_by_rand
     :port_local_name
@@ -380,6 +383,21 @@
 :join_filter_scope a mf:QueryEvaluationTest ;
     mf:name "A proposed loop binding is out of scope for FILTER inside a join operand" ;
     mf:action [ qt:query <join_filter_scope.rq> ; qt:data <join_expression_scope.ttl> ] ;
+    mf:result <true.srx> .
+
+:join_optional_duplicates a mf:QueryEvaluationTest ;
+    mf:name "Joining before OPTIONAL preserves duplicates, multiple matches and unmatched rows" ;
+    mf:action [ qt:query <join_optional_duplicates.rq> ] ;
+    mf:result <join_optional_duplicates.srj> .
+
+:join_optional_undef a mf:QueryEvaluationTest ;
+    mf:name "An OPTIONAL can bind a variable left unbound by VALUES before a conflicting join" ;
+    mf:action [ qt:query <join_optional_undef.rq> ] ;
+    mf:result <false.srx> .
+
+:join_optional_condition a mf:QueryEvaluationTest ;
+    mf:name "The other join operand cannot supply a binding to an OPTIONAL condition" ;
+    mf:action [ qt:query <join_optional_condition.rq> ] ;
     mf:result <true.srx> .
 
 :ask_join_error_left rdf:type mf:QueryEvaluationTest ;

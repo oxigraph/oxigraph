@@ -10,6 +10,7 @@
 - RocksDB: `Store::update_statistics()` refreshes persisted statistics for SPARQL join ordering. `Store::optimize()` and `oxigraph optimize` also refresh them.
 
 ### Changed
+- `sparopt`: reorder mandatory joins across `OPTIONAL` when the join cannot change which optional matches are found.
 - `sparopt`: use a shared variable to plan joins in basic graph patterns filtered by `sameTerm(?a, ?b)` or an equivalent `?a = ?b`.
 - `sparopt`: connected groups of at least three operands with usable dataset estimates compare complete join orders: dynamic programming up to 10 operands, greedy searches from each operand up to 20, and a single greedy search for larger groups.
 - `sparopt`: consider more join orders across `FILTER` and `BIND` in nested groups when the join preserves the expression's inputs.

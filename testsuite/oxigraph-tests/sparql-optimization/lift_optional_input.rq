@@ -1,0 +1,6 @@
+SELECT * WHERE {
+    ?s <urn:p> <urn:A> .
+    ?t <urn:q> <urn:B> .
+    OPTIONAL { ?s <urn:label> ?label }
+    ?s <urn:link> ?t .
+}

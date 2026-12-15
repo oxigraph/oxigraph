@@ -1,0 +1,8 @@
+SELECT ?s ?label WHERE {
+    VALUES ?s { <urn:a> <urn:b> }
+    OPTIONAL {
+        VALUES (?s ?label) { (<urn:a> "one") (<urn:a> "two") (<urn:b> "skip") }
+        FILTER(?label != "skip")
+    }
+    VALUES ?s { <urn:a> <urn:a> <urn:b> }
+}

@@ -44,6 +44,10 @@
     :lift_bind_cartesian_product
     :lift_filter
     :lift_filter_bind
+    :lift_optional
+    :lift_optional_right
+    :optional_not_liftable
+    :optional_volatile
     :bind_not_liftable
     :filter_not_liftable
     :bind_join_key
@@ -285,6 +289,26 @@
     mf:name "Lifted filters and dependent BINDs retain their order" ;
     mf:action [ qt:query <lift_filter_bind_input.rq> ; qt:data <join_enumeration.ttl> ] ;
     mf:result <lift_filter_bind_output.rq> .
+
+:lift_optional a ox:QueryOptimizationTest ;
+    mf:name "A mandatory pattern after OPTIONAL connects two otherwise independent scans" ;
+    mf:action <lift_optional_input.rq> ;
+    mf:result <lift_optional_output.rq> .
+
+:lift_optional_right a ox:QueryOptimizationTest ;
+    mf:name "Statistics can reorder mandatory patterns inside the right operand of a join with OPTIONAL" ;
+    mf:action [ qt:query <lift_optional_right_input.rq> ; qt:data <join_enumeration.ttl> ] ;
+    mf:result <lift_optional_right_output.rq> .
+
+:optional_not_liftable a ox:QueryOptimizationTest ;
+    mf:name "An optional binding used as a join key must stay inside the operand" ;
+    mf:action <optional_not_liftable_input.rq> ;
+    mf:result <optional_not_liftable_output.rq> .
+
+:optional_volatile a ox:QueryOptimizationTest ;
+    mf:name "A join must not cause an OPTIONAL condition to call RAND once per copy" ;
+    mf:action <optional_volatile_input.rq> ;
+    mf:result <optional_volatile_output.rq> .
 
 :bind_not_liftable a ox:QueryOptimizationTest ;
     mf:name "Another operand must not supply an unbound input to BIND" ;
