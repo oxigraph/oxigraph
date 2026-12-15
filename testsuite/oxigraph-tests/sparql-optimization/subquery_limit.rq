@@ -1,0 +1,4 @@
+SELECT * WHERE {
+    VALUES ?s { <urn:a> }
+    { SELECT ?s WHERE { ?s <urn:p> ?x } LIMIT 2 }
+}

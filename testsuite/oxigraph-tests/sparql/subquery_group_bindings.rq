@@ -1,0 +1,4 @@
+SELECT ?s ?x ?count WHERE {
+    VALUES (?s ?x) { (<urn:c> "outer") (<urn:c> "outer") (<urn:missing> "outer") }
+    { SELECT ?s (COUNT(?x) AS ?count) WHERE { ?s <urn:q> ?x } GROUP BY ?s }
+}

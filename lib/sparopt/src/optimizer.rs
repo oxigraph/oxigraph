@@ -1,5 +1,6 @@
 use crate::algebra::{
-    Expression, JoinAlgorithm, LeftJoinAlgorithm, MinusAlgorithm, QueryExpression,
+    AggregateExpression, Expression, JoinAlgorithm, LeftJoinAlgorithm, MinusAlgorithm,
+    QueryExpression,
 };
 use crate::statistics::{NoStatistics, Statistics};
 use crate::type_inference::{
@@ -637,7 +638,11 @@ impl Optimizer {
                 }
                 QueryExpression::filter(
                     QueryExpression::project(
-                        Self::push_filters(*inner, inner_filters, input_types),
+                        Self::push_filters(
+                            *inner,
+                            inner_filters,
+                            &input_types.restricted_to(&variables),
+                        ),
                         variables,
                     ),
                     Expression::and_all(final_filters),
@@ -656,14 +661,27 @@ impl Optimizer {
                 inner,
                 variables,
                 aggregates,
-            } => QueryExpression::filter(
-                QueryExpression::group(
-                    Self::push_filters(*inner, Vec::new(), input_types),
-                    variables,
-                    aggregates,
-                ),
-                Expression::and_all(filters),
-            ),
+            } => {
+                // A deterministic filter on the keys keeps or drops a whole group.
+                // Without keys even an empty input produces one aggregate row.
+                let (inner_filters, final_filters): (Vec<_>, Vec<_>) =
+                    filters.into_iter().partition(|filter| {
+                        !variables.is_empty()
+                            && filter
+                                .used_variables()
+                                .iter()
+                                .all(|v| variables.contains(v))
+                            && can_lift_expression(filter, input_types, &VariableTypes::default())
+                    });
+                QueryExpression::filter(
+                    QueryExpression::group(
+                        Self::push_filters(*inner, inner_filters, input_types),
+                        variables,
+                        aggregates,
+                    ),
+                    Expression::and_all(final_filters),
+                )
+            }
         }
     }
 
@@ -1110,19 +1128,31 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                             .map(|(i, bound)| {
                                 let hash = estimates[i];
                                 if let Some((bound, bound_estimate)) = bound {
-                                    if !use_cost_model {
+                                    let lookup_cost = || {
+                                        hash.cheaper_for_loop(
+                                            left_rows,
+                                            matches!(output, QueryExpression::Values { .. }),
+                                            bound_estimate,
+                                        )
+                                    };
+                                    if use_cost_model {
+                                        if let Some(cost) = lookup_cost() {
+                                            return (i, cost, Some(bound));
+                                        }
+                                    } else if !left_estimate.is_data_based
+                                        || !matches!(
+                                            bound.as_ref(),
+                                            QueryExpression::Project { .. }
+                                        )
+                                        || lookup_cost().is_some()
+                                    {
+                                        // Even without a group count we can rule out costly
+                                        // repeated scans. Still rank all candidates by rows.
                                         return (
                                             i,
                                             left_rows.saturating_mul(bound_estimate.rows),
                                             Some(bound),
                                         );
-                                    }
-                                    if let Some(cost) = hash.cheaper_for_loop(
-                                        left_rows,
-                                        matches!(output, QueryExpression::Values { .. }),
-                                        bound_estimate,
-                                    ) {
-                                        return (i, cost, Some(bound));
                                     }
                                 }
                                 let cost = if use_cost_model {
@@ -1246,8 +1276,8 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                         };
                         let use_for_loop = if self.use_cost_model
                             && left_estimate.is_data_based
-                            && hash.is_data_based
-                            && bound.is_data_based
+                            && ((hash.is_data_based && bound.is_data_based)
+                                || matches!(right.as_ref(), QueryExpression::Project { .. }))
                         {
                             hash.cheaper_for_loop(
                                 left_estimate.rows,
@@ -1363,7 +1393,11 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                 replan_for_loop_join_right,
             )),
             QueryExpression::Project { inner, variables } => QueryExpression::project(
-                self.reorder_joins(*inner, input_types, replan_for_loop_join_right),
+                self.reorder_joins(
+                    *inner,
+                    &input_types.restricted_to(&variables),
+                    replan_for_loop_join_right,
+                ),
                 variables,
             ),
             QueryExpression::OrderBy { inner, expression } => QueryExpression::order_by(
@@ -1917,6 +1951,19 @@ fn is_fit_for_for_loop_join(
                     true
                 }
         }
+        QueryExpression::Project { inner, variables } => {
+            // The evaluator passes only projected bindings to the subquery and
+            // restores the other bindings after evaluating it.
+            let entry_types = entry_types.restricted_to(variables);
+            entry_types
+                .iter()
+                .any(|(v, t)| !t.undef && global_input_types.get(v).undef)
+                && is_subquery_fit_for_for_loop_join(
+                    inner,
+                    &global_input_types.restricted_to(variables),
+                    &entry_types,
+                )
+        }
         QueryExpression::Join { .. }
         | QueryExpression::Minus { .. }
         | QueryExpression::Service { .. }
@@ -1924,12 +1971,95 @@ fn is_fit_for_for_loop_join(
         | QueryExpression::Distinct { .. }
         | QueryExpression::Reduced { .. }
         | QueryExpression::Slice { .. }
-        | QueryExpression::Project { .. }
         | QueryExpression::Group { .. } => false,
     }
 }
 
+/// A subquery may run once for every occurrence of a key. Keep volatile
+/// expressions and operations that depend on the full result outside the loop.
+fn is_subquery_fit_for_for_loop_join(
+    pattern: &QueryExpression,
+    input_types: &VariableTypes,
+    entry_types: &VariableTypes,
+) -> bool {
+    let check = |inner| is_subquery_fit_for_for_loop_join(inner, input_types, entry_types);
+    match pattern {
+        QueryExpression::QuadPattern { .. } | QueryExpression::Path { .. } => {
+            is_fit_for_for_loop_join(pattern, input_types, entry_types)
+        }
+        #[cfg(feature = "sep-0006")]
+        QueryExpression::Lateral { left, right } => check(left) && check(right),
+        QueryExpression::Extend {
+            inner, expression, ..
+        }
+        | QueryExpression::Filter { inner, expression } => {
+            if let QueryExpression::Extend { variable, .. } = pattern
+                && entry_types.get(variable) != VariableType::UNDEF
+            {
+                return false;
+            }
+            check(inner)
+                && can_lift_expression(
+                    expression,
+                    &infer_query_expression_types(inner, input_types.clone()),
+                    entry_types,
+                )
+        }
+        QueryExpression::Group {
+            inner,
+            variables,
+            aggregates,
+        } => {
+            // We do not estimate the number of groups yet. Allow an indexed
+            // lookup, but avoid repeating an entire join for each outer row.
+            let scan = if let QueryExpression::Filter { inner: scan, .. } = inner.as_ref() {
+                scan
+            } else {
+                inner
+            };
+            if !matches!(scan.as_ref(), QueryExpression::QuadPattern { .. }) {
+                return false;
+            }
+            // Only keys already bound by the scan can select whole groups.
+            // Filling an unbound key could merge two groups.
+            let inner_types = infer_query_expression_types(inner, input_types.clone());
+            if entry_types
+                .iter()
+                .any(|(v, _)| !variables.contains(v) || inner_types.get(v).undef)
+            {
+                return false;
+            }
+            for (variable, aggregate) in aggregates {
+                if entry_types.get(variable) != VariableType::UNDEF {
+                    return false;
+                }
+                if let AggregateExpression::FunctionCall { name, expr, .. } = aggregate
+                    && (![
+                        sparql::AGG_COUNT,
+                        sparql::AGG_SUM,
+                        sparql::AGG_MIN,
+                        sparql::AGG_MAX,
+                        sparql::AGG_AVG,
+                        sparql::AGG_SAMPLE,
+                        sparql::AGG_GROUP_CONCAT,
+                    ]
+                    .contains(name)
+                        || !can_lift_expression(expr, &inner_types, entry_types))
+                {
+                    return false;
+                }
+            }
+            check(inner)
+        }
+        _ => false,
+    }
+}
+
 fn is_for_loop_join_candidate(query_expression: &QueryExpression) -> bool {
+    if let QueryExpression::Project { inner, .. } = query_expression {
+        // A single scan needs no new join order when a key becomes bound.
+        return matches!(inner.as_ref(), QueryExpression::Join { .. });
+    }
     !matches!(
         query_expression,
         QueryExpression::QuadPattern { .. }
@@ -1942,7 +2072,6 @@ fn is_for_loop_join_candidate(query_expression: &QueryExpression) -> bool {
             | QueryExpression::Distinct { .. }
             | QueryExpression::Reduced { .. }
             | QueryExpression::Slice { .. }
-            | QueryExpression::Project { .. }
             | QueryExpression::Group { .. }
     )
 }
@@ -2413,9 +2542,12 @@ fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
             is_data_based: false,
             ..child(inner, input_types)
         },
-        QueryExpression::Extend { inner, .. }
-        | QueryExpression::OrderBy { inner, .. }
-        | QueryExpression::Project { inner, .. } => child(inner, input_types),
+        QueryExpression::Project { inner, variables } => {
+            child(inner, &input_types.restricted_to(variables))
+        }
+        QueryExpression::Extend { inner, .. } | QueryExpression::OrderBy { inner, .. } => {
+            child(inner, input_types)
+        }
         QueryExpression::Service { inner, .. } => {
             estimate_plan::<HEURISTIC_ROWS_ONLY>(inner, input_types, &NoStatistics)
         }

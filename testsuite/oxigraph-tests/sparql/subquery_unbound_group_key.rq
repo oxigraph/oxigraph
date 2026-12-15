@@ -1,0 +1,5 @@
+ASK {
+    VALUES (?s ?key) { (<urn:c> 1) }
+    { SELECT ?s ?key (COUNT(?key) AS ?count) WHERE { ?s <urn:q> ?x } GROUP BY ?s ?key }
+    FILTER(?count = 0)
+}
