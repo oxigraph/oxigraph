@@ -1,0 +1,1 @@
+SELECT (COUNT(*) AS ?n) (COUNT(DISTINCT *) AS ?d) WHERE { { _:a <urn:p> ?o } UNION { _:b <urn:p> ?o } }

@@ -355,6 +355,38 @@ impl<'a> AlgebraBuilder<'a> {
                     variables.push(variable);
                 }
             }
+            if aggregates.iter().any(|(_, aggregate)| {
+                matches!(
+                    aggregate,
+                    AggregateExpression::CountSolutions { distinct: true }
+                )
+            }) {
+                // COUNT(DISTINCT *) must only consider the visible variables,
+                // not the ones generated for blank nodes and property paths
+                let mut projection_variables = variables.clone();
+                let mut has_hidden_variables = false;
+                p.on_in_scope_variable(|v| {
+                    if projection_variables.contains(v) {
+                        return;
+                    }
+                    if self
+                        .variable_allocator
+                        .allocated_variable_names
+                        .contains(v.as_str())
+                    {
+                        has_hidden_variables = true;
+                    } else {
+                        projection_variables.push(v.clone());
+                    }
+                });
+                if has_hidden_variables {
+                    projection_variables.sort();
+                    p = QueryExpression::Project {
+                        inner: Box::new(p),
+                        variables: projection_variables,
+                    };
+                }
+            }
             // After group by the grouping variables are in scope
             in_scope_variables = variables
                 .iter()

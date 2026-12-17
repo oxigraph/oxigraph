@@ -81,6 +81,8 @@
     :graph_minus_graph_variable
     :pname_local_escape
     :count_skips_errors
+    :count_distinct_star_blank_node
+    :count_distinct_star_property_path
     :boolean_comparison
     ) .
 
@@ -452,3 +454,13 @@
     mf:name "Ordered comparisons between xsd:boolean values (op:boolean-less-than and op:boolean-greater-than)" ;
     mf:action [ qt:query <boolean_comparison.rq> ] ;
     mf:result <true.srx> .
+
+:count_distinct_star_blank_node rdf:type mf:QueryEvaluationTest ;
+    mf:name "COUNT(DISTINCT *) ignores the variables generated for blank nodes of the query pattern" ;
+    mf:action [ qt:query <count_distinct_star_blank_node.rq> ; qt:data <count_distinct_star_blank_node.ttl> ] ;
+    mf:result <count_distinct_star_blank_node.srx> .
+
+:count_distinct_star_property_path rdf:type mf:QueryEvaluationTest ;
+    mf:name "COUNT(DISTINCT *) ignores the variables generated for property paths" ;
+    mf:action [ qt:query <count_distinct_star_property_path.rq> ; qt:data <count_distinct_star_property_path.ttl> ] ;
+    mf:result <count_distinct_star_property_path.srx> .
