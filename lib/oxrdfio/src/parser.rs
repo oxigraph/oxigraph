@@ -34,6 +34,7 @@ use std::fs::File;
 use std::io;
 use std::io::{Read, Take};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 #[cfg(feature = "async-tokio")]
 use tokio::io::AsyncRead;
 
@@ -278,7 +279,7 @@ impl RdfParser {
             mapper: QuadMapper {
                 default_graph: self.default_graph,
                 without_named_graphs: self.without_named_graphs,
-                blank_node_map: self.rename_blank_nodes.then(HashMap::new),
+                blank_node_map: self.rename_blank_nodes.then(BlankNodeMap::default),
             },
         }
     }
@@ -334,7 +335,7 @@ impl RdfParser {
             mapper: QuadMapper {
                 default_graph: self.default_graph,
                 without_named_graphs: self.without_named_graphs,
-                blank_node_map: self.rename_blank_nodes.then(HashMap::new),
+                blank_node_map: self.rename_blank_nodes.then(BlankNodeMap::default),
             },
         }
     }
@@ -368,7 +369,7 @@ impl RdfParser {
             mapper: QuadMapper {
                 default_graph: self.default_graph,
                 without_named_graphs: self.without_named_graphs,
-                blank_node_map: self.rename_blank_nodes.then(HashMap::new),
+                blank_node_map: self.rename_blank_nodes.then(BlankNodeMap::default),
             },
         }
     }
@@ -399,6 +400,9 @@ impl RdfParser {
         slice: &(impl AsRef<[u8]> + ?Sized),
         target_parallelism: usize,
     ) -> Vec<SliceQuadParser<'_>> {
+        // All the parsers share the same blank node map: a blank node label is scoped to the
+        // whole document, not to the chunk it appears in.
+        let blank_node_map = self.rename_blank_nodes.then(BlankNodeMap::shared);
         match self.inner {
             RdfParserKind::NTriples(p) => p
                 .split_slice_for_parallel_parsing(slice, target_parallelism)
@@ -408,7 +412,7 @@ impl RdfParser {
                     mapper: QuadMapper {
                         default_graph: self.default_graph.clone(),
                         without_named_graphs: self.without_named_graphs,
-                        blank_node_map: self.rename_blank_nodes.then(HashMap::new),
+                        blank_node_map: blank_node_map.clone(),
                     },
                 })
                 .collect(),
@@ -420,7 +424,7 @@ impl RdfParser {
                     mapper: QuadMapper {
                         default_graph: self.default_graph.clone(),
                         without_named_graphs: self.without_named_graphs,
-                        blank_node_map: self.rename_blank_nodes.then(HashMap::new),
+                        blank_node_map: blank_node_map.clone(),
                     },
                 })
                 .collect(),
@@ -453,6 +457,9 @@ impl RdfParser {
         path: impl AsRef<Path>,
         target_parallelism: usize,
     ) -> io::Result<Vec<ReaderQuadParser<Take<File>>>> {
+        // All the parsers share the same blank node map: a blank node label is scoped to the
+        // whole document, not to the chunk it appears in.
+        let blank_node_map = self.rename_blank_nodes.then(BlankNodeMap::shared);
         Ok(match self.inner {
             RdfParserKind::NTriples(p) => p
                 .split_file_for_parallel_parsing(path, target_parallelism)?
@@ -462,7 +469,7 @@ impl RdfParser {
                     mapper: QuadMapper {
                         default_graph: self.default_graph.clone(),
                         without_named_graphs: self.without_named_graphs,
-                        blank_node_map: self.rename_blank_nodes.then(HashMap::new),
+                        blank_node_map: blank_node_map.clone(),
                     },
                 })
                 .collect(),
@@ -474,7 +481,7 @@ impl RdfParser {
                     mapper: QuadMapper {
                         default_graph: self.default_graph.clone(),
                         without_named_graphs: self.without_named_graphs,
-                        blank_node_map: self.rename_blank_nodes.then(HashMap::new),
+                        blank_node_map: blank_node_map.clone(),
                     },
                 })
                 .collect(),
@@ -1107,19 +1114,48 @@ impl<'a> Iterator for PrefixesIter<'a> {
     }
 }
 
+/// Mapping from the blank nodes of a document to fresh blank nodes.
+#[derive(Clone)]
+enum BlankNodeMap {
+    Local(HashMap<BlankNode, BlankNode>),
+    /// Shared between the parsers of the chunks of the same document.
+    Shared(Arc<Mutex<HashMap<BlankNode, BlankNode>>>),
+}
+
+impl Default for BlankNodeMap {
+    fn default() -> Self {
+        Self::Local(HashMap::new())
+    }
+}
+
+impl BlankNodeMap {
+    fn shared() -> Self {
+        Self::Shared(Arc::default())
+    }
+
+    fn map(&mut self, node: BlankNode) -> BlankNode {
+        match self {
+            Self::Local(map) => map.entry(node).or_insert_with(BlankNode::default).clone(),
+            Self::Shared(map) => map
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(node)
+                .or_insert_with(BlankNode::default)
+                .clone(),
+        }
+    }
+}
+
 struct QuadMapper {
     default_graph: GraphName,
     without_named_graphs: bool,
-    blank_node_map: Option<HashMap<BlankNode, BlankNode>>,
+    blank_node_map: Option<BlankNodeMap>,
 }
 
 impl QuadMapper {
     fn map_blank_node(&mut self, node: BlankNode) -> BlankNode {
         if let Some(blank_node_map) = &mut self.blank_node_map {
-            blank_node_map
-                .entry(node)
-                .or_insert_with(BlankNode::default)
-                .clone()
+            blank_node_map.map(node)
         } else {
             node
         }
@@ -1227,5 +1263,32 @@ impl QuadMapper {
             }?,
             graph_name: self.map_graph_name(quad.graph_name)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_split_parsing_renames_blank_nodes_consistently() {
+        for format in [RdfFormat::NTriples, RdfFormat::NQuads] {
+            // The padding puts the two occurrences of `_:x` in different chunks.
+            let mut file = "<http://example.com/s> <http://example.com/p> _:x .\n".to_owned();
+            file.push_str(&"# padding\n".repeat(10_000));
+            file.push_str("_:x <http://example.com/q> \"value\" .\n");
+            let parsers = RdfParser::from_format(format)
+                .rename_blank_nodes()
+                .split_slice_for_parallel_parsing(&file, 4);
+            assert!(parsers.len() > 1);
+            let quads = parsers
+                .into_iter()
+                .flatten()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(quads.len(), 2);
+            assert!(matches!(&quads[0].object, Term::BlankNode(b) if b.as_str() != "x"));
+            assert_eq!(Term::from(quads[1].subject.clone()), quads[0].object);
+        }
     }
 }
