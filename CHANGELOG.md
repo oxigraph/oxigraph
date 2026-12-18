@@ -22,6 +22,7 @@
 - `oxrdf`: Removed the model's `*Ref` types. Pass Rust references such as `&Quad` to dataset and graph lookups. `sparopt::Statistics` and `sparesults::QuerySolution` lookups also use ordinary references.
 
 ### Fixed
+- N-Triples and N-Quads: `RdfParser::split_slice_for_parallel_parsing` and `RdfParser::split_file_for_parallel_parsing` with `rename_blank_nodes` map a blank node to the same new blank node in all the chunks. `Store::bulk_loader` and Python `Store.bulk_load` gave each chunk its own mapping, so a blank node used in two chunks of a large file was loaded as two different blank nodes.
 - Rust: RDFC-1.0 counts repeated blank node relationships across distinct quads. Canonical labels and digests can change for affected datasets.
 - JSON-LD: preserve absolute IRIs when a configured prefix has the same name as their scheme.
 - RDF/XML: the serializer no longer writes a typed node when the type IRI can only be split inside its local name, like `http://example.org/1Class`, unless that namespace has a declared prefix. It writes `rdf:type` as a property instead of inventing the `http://example.org/1` namespace.
