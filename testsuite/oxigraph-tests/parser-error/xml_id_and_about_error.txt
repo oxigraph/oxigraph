@@ -1,0 +1,1 @@
+Not both rdf:ID and rdf:about could be set at the same time

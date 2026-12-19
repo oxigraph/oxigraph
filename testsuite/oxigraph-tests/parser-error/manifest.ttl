@@ -15,6 +15,8 @@
 	    <#unexpected_eof>
 	    <#unexpected_eof_crlf>
 	    <#invalid_predicate>
+	    <#xml_node_id_and_about>
+	    <#xml_id_and_about>
 	) .
 
 <#invalid_iri>
@@ -64,3 +66,15 @@
 	mf:name "invalid predicate" ;
 	mf:action <invalid_predicate.nt> ;
 	mf:result <invalid_predicate_error.txt> .
+
+<#xml_node_id_and_about>
+	rdf:type rdft:TestXMLNegativeSyntax ;
+	mf:name "rdf:nodeID and rdf:about on the same node element" ;
+	mf:action <xml_node_id_and_about.rdf> ;
+	mf:result <xml_node_id_and_about_error.txt> .
+
+<#xml_id_and_about>
+	rdf:type rdft:TestXMLNegativeSyntax ;
+	mf:name "rdf:ID and rdf:about on the same node element" ;
+	mf:action <xml_id_and_about.rdf> ;
+	mf:result <xml_id_and_about_error.txt> .

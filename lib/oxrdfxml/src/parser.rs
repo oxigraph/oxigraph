@@ -1580,12 +1580,12 @@ impl<R> InternalRdfXmlParser<R> {
             }
             (_, Some(_), Some(_)) => {
                 return Err(RdfXmlSyntaxError::msg(
-                    "Not both rdf:nodeID and rdf:resource could be set at the same time",
+                    "Not both rdf:nodeID and rdf:about could be set at the same time",
                 ));
             }
             (Some(_), _, Some(_)) => {
                 return Err(RdfXmlSyntaxError::msg(
-                    "Not both rdf:ID and rdf:resource could be set at the same time",
+                    "Not both rdf:ID and rdf:about could be set at the same time",
                 ));
             }
         };
