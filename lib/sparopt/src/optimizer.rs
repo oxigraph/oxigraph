@@ -484,8 +484,8 @@ impl Optimizer {
                 let mut right_filters = Vec::new();
                 let mut final_filters = Vec::new();
                 for filter in filters {
-                    let push_left = are_all_expression_variables_bound(&filter, &left_types);
-                    let push_right = are_all_expression_variables_bound(&filter, &right_types);
+                    let push_left = can_push_filter(&filter, &left, &left_types, &right);
+                    let push_right = can_push_filter(&filter, &right, &right_types, &left);
                     if push_left {
                         if push_right {
                             left_filters.push(filter.clone());
@@ -514,7 +514,7 @@ impl Optimizer {
                 let mut left_filters = Vec::new();
                 let mut right_filters = Vec::new();
                 for filter in filters {
-                    let push_left = are_all_expression_variables_bound(&filter, &left_types);
+                    let push_left = can_push_filter(&filter, &left, &left_types, &right);
                     if push_left {
                         left_filters.push(filter);
                     } else {
@@ -549,7 +549,7 @@ impl Optimizer {
                 let mut right_filters = Vec::new();
                 let mut final_filters = Vec::new();
                 for filter in filters {
-                    let push_left = are_all_expression_variables_bound(&filter, &left_types);
+                    let push_left = can_push_filter(&filter, &left, &left_types, &right);
                     if push_left {
                         left_filters.push(filter);
                     } else {
@@ -612,21 +612,29 @@ impl Optimizer {
                 pattern
             }
             QueryExpression::Extend {
-                inner,
+                mut inner,
                 expression,
                 variable,
             } => {
-                // TODO: handle the case where the filter overrides an expression variable (should not happen in SPARQL but allowed in the algebra)
-                let mut inner_filters = Vec::new();
-                let mut final_filters = Vec::new();
-                for filter in filters {
-                    let extend_variable_used =
-                        filter.used_variables().into_iter().any(|v| *v == variable);
-                    if extend_variable_used {
-                        final_filters.push(filter);
-                    } else {
-                        inner_filters.push(filter);
-                    }
+                let (final_filters, inner_filters): (Vec<_>, Vec<_>) = filters
+                    .into_iter()
+                    .partition(|filter| filter.used_variables().contains(&variable));
+                if !final_filters.is_empty()
+                    && let Some(target) = filtered_bind_input(
+                        &mut inner,
+                        &variable,
+                        &expression,
+                        &final_filters,
+                        input_types,
+                    )
+                {
+                    // Keep the filter with the BIND, even if evaluating the BIND can fail.
+                    let pattern = std::mem::replace(target, QueryExpression::empty());
+                    *target = QueryExpression::filter(
+                        QueryExpression::extend(pattern, variable, expression),
+                        Expression::and_all(final_filters),
+                    );
+                    return Self::push_filters(*inner, inner_filters, input_types);
                 }
                 QueryExpression::filter(
                     QueryExpression::extend(
@@ -2217,6 +2225,79 @@ fn can_path_match_zero_length(path: &PropertyPathExpression) -> bool {
             true
         }
     }
+}
+
+/// Find a join input that provides all variables needed by both the BIND and its filters.
+fn filtered_bind_input<'a>(
+    inner: &'a mut QueryExpression,
+    variable: &Variable,
+    expression: &Expression,
+    filters: &[Expression],
+    input_types: &VariableTypes,
+) -> Option<&'a mut QueryExpression> {
+    let empty = VariableTypes::default();
+    if input_types.get(variable) != VariableType::UNDEF
+        || !can_lift_expression(expression, input_types, &empty)
+        || !filters
+            .iter()
+            .all(|f| can_lift_expression(f, input_types, &empty))
+        || uses_variable(inner, variable)
+    {
+        return None;
+    }
+    let mut inputs = expression.used_variables();
+    for filter in filters {
+        filter.lookup_used_variables(&mut |v| {
+            if v != variable {
+                inputs.insert(v);
+            }
+        });
+    }
+    let has_inputs = |pattern: &QueryExpression| {
+        let types = infer_query_expression_types(pattern, input_types.clone());
+        inputs.iter().all(|v| !types.get(v).undef)
+    };
+    // Only the left side of a for-loop join or OPTIONAL can supply the
+    // binding for every output row.
+    match inner {
+        QueryExpression::Join { left, .. } | QueryExpression::LeftJoin { left, .. }
+            if has_inputs(left) =>
+        {
+            Some(left)
+        }
+        #[cfg(feature = "sep-0006")]
+        QueryExpression::Lateral { left, .. } if has_inputs(left) => Some(left),
+        QueryExpression::Join { right, .. } if has_inputs(right) => Some(right),
+        _ => None,
+    }
+}
+
+fn uses_variable(pattern: &QueryExpression, variable: &Variable) -> bool {
+    let mut used = false;
+    pattern.lookup_used_variables(&mut |v| used |= v == variable);
+    used
+}
+
+fn can_push_filter(
+    filter: &Expression,
+    input: &QueryExpression,
+    types: &VariableTypes,
+    other: &QueryExpression,
+) -> bool {
+    let variables = filter.used_variables();
+    if variables.iter().all(|v| !types.get(v).undef) {
+        return true;
+    }
+    // A failed BIND leaves its target unbound. It stays unbound after the
+    // join if the other operand cannot supply a value for it.
+    let QueryExpression::Extend { variable, .. } = input else {
+        return false;
+    };
+    variables
+        .iter()
+        .all(|v| *v == variable || !types.get(v).undef)
+        && !uses_variable(other, variable)
+        && can_lift_expression(filter, types, &VariableTypes::default())
 }
 
 fn are_all_expression_variables_bound(

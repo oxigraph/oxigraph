@@ -1,0 +1,6 @@
+SELECT * WHERE {
+    ?a <urn:kind> ?k ; <urn:holder> ?h .
+    ?h <urn:name> ?n .
+    BIND(STR(?k) AS ?kind)
+    FILTER(?kind = "belief")
+}

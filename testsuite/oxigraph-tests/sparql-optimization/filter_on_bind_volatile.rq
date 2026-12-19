@@ -1,0 +1,6 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?s ex:left ?x ; ex:right ?y .
+    BIND(STR(UUID()) AS ?id)
+    FILTER(STRSTARTS(?id, "urn:"))
+}

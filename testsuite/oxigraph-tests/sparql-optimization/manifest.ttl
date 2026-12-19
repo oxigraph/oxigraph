@@ -44,6 +44,13 @@
     :lift_bind_cartesian_product
     :lift_filter
     :lift_filter_bind
+    :filter_on_bind
+    :filter_on_bind_hash
+    :filter_on_bind_optional
+    :filter_on_bind_both_sides
+    :filter_on_bind_volatile
+    :filter_on_bind_volatile_filter
+    :filter_on_bind_exists
     :lift_optional
     :lift_optional_right
     :optional_not_liftable
@@ -298,6 +305,41 @@
     mf:name "Lifted filters and dependent BINDs retain their order" ;
     mf:action [ qt:query <lift_filter_bind_input.rq> ; qt:data <join_enumeration.ttl> ] ;
     mf:result <lift_filter_bind_output.rq> .
+
+:filter_on_bind a ox:QueryOptimizationTest ;
+    mf:name "Compute a filtered BIND before later lookups" ;
+    mf:action <filter_on_bind_input.rq> ;
+    mf:result <filter_on_bind_output.rq> .
+
+:filter_on_bind_hash a ox:QueryOptimizationTest ;
+    mf:name "Compute a filtered BIND on the right input of a hash join" ;
+    mf:action [ qt:query <filter_on_bind_hash_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_on_bind_hash_output.rq> .
+
+:filter_on_bind_optional a ox:QueryOptimizationTest ;
+    mf:name "A filter on a BIND can run before an unrelated OPTIONAL" ;
+    mf:action <filter_on_bind_optional_input.rq> ;
+    mf:result <filter_on_bind_optional_output.rq> .
+
+:filter_on_bind_both_sides a ox:QueryOptimizationTest ;
+    mf:name "A filter comparing a BIND to a variable from the other operand needs both sides" ;
+    mf:action [ qt:query <filter_on_bind_both_sides.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_on_bind_both_sides.rq> .
+
+:filter_on_bind_volatile a ox:QueryOptimizationTest ;
+    mf:name "A filtered BIND with a volatile function still runs once per joined row" ;
+    mf:action [ qt:query <filter_on_bind_volatile.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_on_bind_volatile.rq> .
+
+:filter_on_bind_volatile_filter a ox:QueryOptimizationTest ;
+    mf:name "A volatile filter on a BIND still runs once per joined row" ;
+    mf:action [ qt:query <filter_on_bind_volatile_filter.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_on_bind_volatile_filter.rq> .
+
+:filter_on_bind_exists a ox:QueryOptimizationTest ;
+    mf:name "EXISTS in a filtered BIND keeps its correlation scope" ;
+    mf:action [ qt:query <filter_on_bind_exists.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_on_bind_exists.rq> .
 
 :lift_optional a ox:QueryOptimizationTest ;
     mf:name "A mandatory pattern after OPTIONAL connects two otherwise independent scans" ;
