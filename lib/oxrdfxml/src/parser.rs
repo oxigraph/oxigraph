@@ -1324,6 +1324,20 @@ impl<R> InternalRdfXmlParser<R> {
                 } else {
                     self.parse_iri(tag_name)?
                 };
+                if parse_type != RdfXmlParseType::Default
+                    && !self.lenient
+                    && (resource_attr.is_some()
+                        || node_id_attr.is_some()
+                        || about_attr.is_some()
+                        || datatype_attr.is_some()
+                        || type_attr.is_some()
+                        || !property_attrs.is_empty())
+                {
+                    return Err(RdfXmlSyntaxError::msg(format!(
+                        "rdf:resource, rdf:nodeID, rdf:about, rdf:datatype and property attributes are not allowed on the rdf:parseType property element {iri}"
+                    ))
+                    .into());
+                }
                 match parse_type {
                     RdfXmlParseType::Default => {
                         if resource_attr.is_some()
