@@ -1,0 +1,2 @@
+<https://example.org/s> <https://example.org/p> "kept" .
+<https://example.org/t> <https://example.org/p> "also kept" <https://example.org/s> .

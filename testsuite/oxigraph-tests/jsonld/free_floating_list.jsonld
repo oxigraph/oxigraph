@@ -1,0 +1,21 @@
+{
+  "@list": [{"https://example.org/p": "ignored"}],
+  "@id": "https://example.org/s",
+  "https://example.org/p": "kept",
+  "@graph": [
+    {
+      "@list": [],
+      "@type": "https://example.org/datatype",
+      "@value": "ignored"
+    },
+    {
+      "@set": {"@value": "ignored", "@list": []},
+      "@list": []
+    },
+    {
+      "@id": "https://example.org/t",
+      "https://example.org/p": "also kept",
+      "@list": ["ignored"]
+    }
+  ]
+}
