@@ -82,6 +82,7 @@
     :pname_local_escape
     :count_skips_errors
     :boolean_comparison
+    :duration_date_arithmetic
     ) .
 
 :same_term_join a mf:QueryEvaluationTest ;
@@ -451,4 +452,9 @@
 :boolean_comparison rdf:type mf:QueryEvaluationTest ;
     mf:name "Ordered comparisons between xsd:boolean values (op:boolean-less-than and op:boolean-greater-than)" ;
     mf:action [ qt:query <boolean_comparison.rq> ] ;
+    mf:result <true.srx> .
+
+:duration_date_arithmetic rdf:type mf:QueryEvaluationTest ;
+    mf:name "Duration and date/time addition works in both operand orders while subtraction does not" ;
+    mf:action [ qt:query <duration_date_arithmetic.rq> ] ;
     mf:result <true.srx> .
