@@ -1,0 +1,4 @@
+SELECT * WHERE {
+    VALUES (?s ?count) { (<urn:a> 2) }
+    { SELECT ?s (COUNT(?x) AS ?count) WHERE { ?s <urn:p> ?x } GROUP BY ?s }
+}

@@ -1,0 +1,4 @@
+SELECT * WHERE {
+    { SELECT ?s (COUNT(?x) AS ?count) WHERE { ?s <urn:p> ?x } GROUP BY ?s }
+    FILTER(isIRI(?s) && ?count > 1)
+}
