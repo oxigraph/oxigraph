@@ -1,0 +1,5 @@
+SELECT * WHERE {
+    ?s <urn:child> ?child .
+    ?child a ?class .
+    FILTER(sameTerm(?class, <urn:a>) || sameTerm(<urn:b>, ?class))
+}

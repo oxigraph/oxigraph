@@ -1,0 +1,4 @@
+SELECT * WHERE {
+    VALUES ?p { <urn:p> <urn:q> }
+    LATERAL { ?s ?p ?o }
+}

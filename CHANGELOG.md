@@ -10,6 +10,7 @@
 - RocksDB: `Store::update_statistics()` refreshes persisted statistics for SPARQL join ordering. `Store::optimize()` and `oxigraph optimize` also refresh them.
 
 ### Changed
+- `sparopt`: use `VALUES` joins for IRI lists in `FILTER(?v IN (<iri1>, <iri2>, ...))` when a mandatory pattern can look up `?v`.
 - `sparopt`: reorder mandatory joins across `OPTIONAL` when the join cannot change which optional matches are found.
 - `sparopt`: use a shared variable to plan joins in basic graph patterns filtered by `sameTerm(?a, ?b)` or an equivalent `?a = ?b`.
 - `sparopt`: use for-loop joins to look up projected subquery results by their keys, including whole `GROUP BY` groups. Filters on grouping keys can run before aggregation.
