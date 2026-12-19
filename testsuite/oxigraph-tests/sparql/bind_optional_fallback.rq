@@ -1,0 +1,6 @@
+ASK {
+    VALUES ?n { 0 }
+    BIND(1 / ?n AS ?v)
+    OPTIONAL { VALUES ?v { 2 } }
+    FILTER(?v = 2)
+}

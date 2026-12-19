@@ -66,6 +66,8 @@
     :ask_join_error_left
     :ask_join_error_right
     :join_bind_scope
+    :bind_optional_fallback
+    :bind_after_optional_condition
     :join_filter_scope
     :join_optional_duplicates
     :join_optional_undef
@@ -409,6 +411,16 @@
 :join_bind_scope a mf:QueryEvaluationTest ;
     mf:name "A proposed loop binding is out of scope for BIND inside a join operand" ;
     mf:action [ qt:query <join_bind_scope.rq> ; qt:data <join_expression_scope.ttl> ] ;
+    mf:result <true.srx> .
+
+:bind_optional_fallback a mf:QueryEvaluationTest ;
+    mf:name "OPTIONAL can bind the target of a failed BIND before filtering" ;
+    mf:action [ qt:query <bind_optional_fallback.rq> ] ;
+    mf:result <true.srx> .
+
+:bind_after_optional_condition a mf:QueryEvaluationTest ;
+    mf:name "A later BIND must not supply a value to an OPTIONAL condition" ;
+    mf:action [ qt:query <bind_after_optional_condition.rq> ; qt:data <join_expression_scope.ttl> ] ;
     mf:result <true.srx> .
 
 :join_filter_scope a mf:QueryEvaluationTest ;
