@@ -1,0 +1,9 @@
+SELECT ?a ?b WHERE {
+    {
+        VALUES ?a { <urn:a> <urn:b> }
+        LATERAL { ?a <urn:p> ?x }
+        LATERAL { ?a <urn:q> ?y }
+        FILTER(isLiteral(?y))
+    }
+    BIND(?a AS ?b)
+}

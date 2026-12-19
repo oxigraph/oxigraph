@@ -7,14 +7,14 @@ use crate::type_inference::{
     VariableType, VariableTypes, infer_expression_type, infer_query_expression_types,
 };
 use oxrdf::vocab::rdf;
-use oxrdf::{GraphName, Term, Variable};
+use oxrdf::{GraphName, NamedNode, Term, Variable};
 use spargebra::algebra::PropertyPathExpression;
 use spargebra::term::{NamedNodePattern, TermPattern};
 use spargebra::vocab::sparql;
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::min;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub struct Optimizer;
 
@@ -118,7 +118,7 @@ impl Optimizer {
                 if expression_type == VariableType::UNDEF {
                     QueryExpression::empty()
                 } else {
-                    Self::merge_same_term_variables(inner, expression, &inner_types, input_types)
+                    Self::rewrite_term_filters(inner, expression, &inner_types, input_types)
                 }
             }
             QueryExpression::Union { inner } => QueryExpression::union_all(
@@ -241,8 +241,8 @@ impl Optimizer {
         result
     }
 
-    /// Turn term identity into a shared variable before looking for connected joins.
-    fn merge_same_term_variables(
+    /// Turn term identity into join keys before looking for connected joins.
+    fn rewrite_term_filters(
         mut inner: QueryExpression,
         mut expression: Expression,
         inner_types: &VariableTypes,
@@ -263,15 +263,14 @@ impl Optimizer {
         } else {
             std::slice::from_ref(&expression)
         };
-        let mut variables = Vec::new();
-        if !filters.iter().any(|f| same_term_variables(f).is_some())
-            || !collect_bgp_variables(&mut inner, &mut variables)
-        {
+        let has_disjunction = filters.iter().any(|f| matches!(f, Expression::Or(_)));
+        let merge_variables = filters.iter().any(|f| same_term_variables(f).is_some());
+        if !merge_variables && !has_disjunction {
             return QueryExpression::filter(inner, expression);
         }
 
         let mut aliases = BTreeMap::new();
-        let mut merge = |filter: &Expression| {
+        let merge = |filter: &Expression| {
             let Some((a, b)) = same_term_variables(filter) else {
                 return false;
             };
@@ -300,18 +299,42 @@ impl Optimizer {
             }
             true
         };
-        // Only top-level conjuncts must hold for every solution.
-        if let Expression::And(filters) = &mut expression {
-            filters.retain(|filter| !merge(filter));
-            if filters.is_empty() {
-                expression = true.into();
+        let mut variables = Vec::new();
+        if merge_variables && collect_bgp_variables(&mut inner, &mut variables) {
+            remove_conjuncts(&mut expression, merge);
+            for variable in variables {
+                if let Some(target) = aliases.get(variable) {
+                    variable.clone_from(target);
+                }
             }
-        } else if merge(&expression) {
-            expression = true.into();
         }
-        for variable in variables {
-            if let Some(target) = aliases.get(variable) {
-                variable.clone_from(target);
+        if has_disjunction {
+            let mut values = Vec::new();
+            remove_conjuncts(&mut expression, |filter| {
+                let Some((variable, iris)) = iri_disjunction(filter) else {
+                    return false;
+                };
+                let variable = aliases.get(variable).unwrap_or(variable);
+                // A join would bind an unbound variable instead of rejecting the row.
+                if inner_types.get(variable).undef
+                    || input_types.get(variable) != VariableType::UNDEF
+                    || !has_iri_lookup(&inner, variable)
+                {
+                    return false;
+                }
+                values.push(QueryExpression::values(
+                    vec![variable.clone()],
+                    iris.into_iter().map(|iri| vec![Some(iri.into())]).collect(),
+                ));
+                true
+            });
+            for table in values {
+                inner = Self::join_with_lifted_optionals(
+                    inner,
+                    table,
+                    JoinAlgorithm::default(),
+                    input_types,
+                );
             }
         }
         // Restore both names for projections, other filters and enclosing patterns.
@@ -2377,6 +2400,95 @@ fn collect_bgp_variables<'a>(
         variables.push(v);
     }
     true
+}
+
+/// Only top-level conjuncts must hold for every solution.
+fn remove_conjuncts(expression: &mut Expression, mut remove: impl FnMut(&Expression) -> bool) {
+    if let Expression::And(filters) = expression {
+        filters.retain(|filter| !remove(filter));
+        if filters.is_empty() {
+            *expression = true.into();
+        }
+    } else if remove(expression) {
+        *expression = true.into();
+    }
+}
+
+/// Only add a VALUES table if a mandatory scan can use its bindings.
+fn has_iri_lookup(pattern: &QueryExpression, variable: &Variable) -> bool {
+    let mut pending = vec![pattern];
+    let mut class_lookup = false;
+    let mut star_subject = None;
+    let mut is_star = true;
+    while let Some(pattern) = pending.pop() {
+        match pattern {
+            QueryExpression::Join { left, right, .. } => {
+                pending.extend([left.as_ref(), right.as_ref()])
+            }
+            QueryExpression::LeftJoin { left, .. } => pending.push(left),
+            QueryExpression::Extend { inner, .. } => pending.push(inner),
+            QueryExpression::Graph { inner, graph_name } => {
+                if matches!(graph_name, NamedNodePattern::Variable(v) if v == variable) {
+                    return true;
+                }
+                pending.push(inner);
+            }
+            QueryExpression::QuadPattern {
+                subject,
+                predicate,
+                object,
+                ..
+            } => {
+                if matches!(subject, TermPattern::Variable(v) if v == variable)
+                    || matches!(predicate, NamedNodePattern::Variable(v) if v == variable)
+                {
+                    return true;
+                }
+                if matches!(object, TermPattern::Variable(v) if v == variable) {
+                    if !matches!(predicate, NamedNodePattern::NamedNode(p) if *p == rdf::TYPE) {
+                        return true;
+                    }
+                    class_lookup = true;
+                }
+                if !matches!(object, TermPattern::Variable(_))
+                    || *star_subject.get_or_insert(subject) != subject
+                {
+                    is_star = false;
+                }
+            }
+            _ => is_star = false,
+        }
+    }
+    // Class sizes vary widely. Avoid driving a chain of joins or repeating a
+    // more selective constant lookup for each class in the list.
+    class_lookup && is_star
+}
+
+/// An IN list of IRIs normalizes to a disjunction of sameTerm comparisons.
+/// Keep literals out: value equality need not imply term identity.
+fn iri_disjunction(expression: &Expression) -> Option<(&Variable, BTreeSet<NamedNode>)> {
+    let Expression::Or(disjuncts) = expression else {
+        return None;
+    };
+    let mut variable = None;
+    // Repeated IRIs must not multiply solutions in the VALUES join.
+    let mut iris = BTreeSet::new();
+    for disjunct in disjuncts {
+        let Expression::FunctionCall(name, args) = disjunct else {
+            return None;
+        };
+        let ([Expression::Variable(v), Expression::NamedNode(iri)]
+        | [Expression::NamedNode(iri), Expression::Variable(v)]) = args.as_slice()
+        else {
+            return None;
+        };
+        if *name != sparql::SAME_TERM || variable.is_some_and(|previous| previous != v) {
+            return None;
+        }
+        variable = Some(v);
+        iris.insert(iri.clone());
+    }
+    Some((variable?, iris))
 }
 
 fn has_common_variables(

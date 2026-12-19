@@ -1,0 +1,4 @@
+SELECT * WHERE {
+    ?s a ?class ; <urn:name> ?name .
+    FILTER(?class IN (<urn:a>, <urn:b>))
+}

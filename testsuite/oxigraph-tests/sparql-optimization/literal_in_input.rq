@@ -1,0 +1,4 @@
+SELECT * WHERE {
+    ?s <urn:p> ?x .
+    FILTER(?x IN (1, 2))
+}

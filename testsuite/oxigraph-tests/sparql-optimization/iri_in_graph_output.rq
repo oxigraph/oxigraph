@@ -1,0 +1,4 @@
+SELECT * WHERE {
+    VALUES ?g { <urn:a> <urn:b> }
+    LATERAL { GRAPH ?g { ?s <urn:p> ?o } }
+}
