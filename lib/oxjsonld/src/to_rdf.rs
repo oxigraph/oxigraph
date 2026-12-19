@@ -66,6 +66,7 @@ pub struct JsonLdParser {
     lenient: bool,
     profile: JsonLdProfileSet,
     base: Option<Iri<OxString>>,
+    max_buffer_size: Option<usize>,
 }
 
 impl JsonLdParser {
@@ -73,6 +74,16 @@ impl JsonLdParser {
     #[inline]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the input buffer limit in bytes for synchronous and asynchronous readers.
+    ///
+    /// The default is 16 MiB. The limit applies to JSON tokenization. Slice parsing
+    /// and the buffers used for JSON-LD expansion are independent of this setting.
+    #[inline]
+    pub fn with_max_buffer_size(mut self, max_buffer_size: usize) -> Self {
+        self.max_buffer_size = Some(max_buffer_size);
+        self
     }
 
     /// Assumes the file is valid to make parsing faster.
@@ -178,9 +189,13 @@ impl JsonLdParser {
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
     pub fn for_reader<R: Read>(self, reader: R) -> ReaderJsonLdParser<R> {
+        let mut json_parser = ReaderJsonParser::new(reader);
+        if let Some(max_buffer_size) = self.max_buffer_size {
+            json_parser = json_parser.with_max_buffer_size(max_buffer_size);
+        }
         ReaderJsonLdParser {
             inner: self.into_inner(),
-            json_parser: ReaderJsonParser::new(reader),
+            json_parser,
         }
     }
 
@@ -227,9 +242,13 @@ impl JsonLdParser {
         self,
         reader: R,
     ) -> TokioAsyncReaderJsonLdParser<R> {
+        let mut json_parser = TokioAsyncReaderJsonParser::new(reader);
+        if let Some(max_buffer_size) = self.max_buffer_size {
+            json_parser = json_parser.with_max_buffer_size(max_buffer_size);
+        }
         TokioAsyncReaderJsonLdParser {
             inner: self.into_inner(),
-            json_parser: TokioAsyncReaderJsonParser::new(reader),
+            json_parser,
         }
     }
 
