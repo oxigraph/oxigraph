@@ -78,10 +78,11 @@ impl Optimizer {
                 left,
                 right,
                 algorithm,
-            } => QueryExpression::join(
+            } => Self::join_with_lifted_optionals(
                 Self::normalize_pattern(*left, input_types),
                 Self::normalize_pattern(*right, input_types),
                 algorithm,
+                input_types,
             ),
             QueryExpression::LeftJoin {
                 left,
@@ -189,6 +190,54 @@ impl Optimizer {
                 query_expression
             }
         }
+    }
+
+    /// Join(LeftJoin(A, B, f), C) = LeftJoin(Join(A, C), B, f) if joining C
+    /// cannot change which solutions of B match A or satisfy f.
+    fn join_with_lifted_optionals(
+        left: QueryExpression,
+        right: QueryExpression,
+        algorithm: JoinAlgorithm,
+        input_types: &VariableTypes,
+    ) -> QueryExpression {
+        let mut lifted = Vec::new();
+        let mut lift = |mut operand: QueryExpression, other: &QueryExpression| {
+            if !matches!(operand, QueryExpression::LeftJoin { .. }) {
+                return operand;
+            }
+            let other_types = infer_query_expression_types(other, input_types.clone());
+            while let QueryExpression::LeftJoin {
+                left,
+                right,
+                expression,
+                algorithm,
+            } = operand
+            {
+                let left_types = infer_query_expression_types(&left, input_types.clone());
+                if !has_common_variables(&left_types, &other_types, input_types)
+                    || !can_lift_optional_pattern(&right, &left_types, &other_types)
+                    || !can_lift_expression(&expression, &left_types, &other_types)
+                {
+                    return QueryExpression::LeftJoin {
+                        left,
+                        right,
+                        expression,
+                        algorithm,
+                    };
+                }
+                lifted.push((right, expression, algorithm));
+                operand = *left;
+            }
+            operand
+        };
+        // Lift the outermost OPTIONAL clauses first so we can restore them in order.
+        let right = lift(right, &left);
+        let left = lift(left, &right);
+        let mut result = QueryExpression::join(left, right, algorithm);
+        for (right, expression, algorithm) in lifted.into_iter().rev() {
+            result = QueryExpression::left_join(result, *right, expression, algorithm);
+        }
+        result
     }
 
     /// Turn term identity into a shared variable before looking for connected joins.
@@ -1758,6 +1807,34 @@ impl<S: Statistics + ?Sized> JoinOrderSearch<'_, '_, S> {
                 .map(|bound| estimate(&bound, types, self.reorderer.statistics))
         })
     }
+}
+
+/// Only move simple patterns. In particular, duplicating the input rows could
+/// change the results of a BIND with a volatile function on the optional side.
+fn can_lift_optional_pattern(
+    pattern: &QueryExpression,
+    left_types: &VariableTypes,
+    other_types: &VariableTypes,
+) -> bool {
+    if let QueryExpression::Join { left, right, .. } = pattern {
+        return can_lift_optional_pattern(left, left_types, other_types)
+            && can_lift_optional_pattern(right, left_types, other_types);
+    }
+    if !matches!(
+        pattern,
+        QueryExpression::QuadPattern { .. }
+            | QueryExpression::Path { .. }
+            | QueryExpression::Values { .. }
+    ) {
+        return false;
+    }
+    // Every variable shared with the other operand must already be bound
+    // on every row of the mandatory side of the OPTIONAL.
+    let mut safe = true;
+    pattern.lookup_used_variables(&mut |v| {
+        safe &= !left_types.get(v).undef || other_types.get(v) == VariableType::UNDEF;
+    });
+    safe
 }
 
 /// Only lift expressions when doing so exposes more operands to join ordering.
