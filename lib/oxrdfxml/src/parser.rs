@@ -1219,6 +1219,13 @@ impl<R> InternalRdfXmlParser<R> {
         } else {
             None
         };
+        #[cfg(feature = "rdf-12")]
+        if annotation_attr.is_some() && annotation_node_id_attr.is_some() {
+            return Err(RdfXmlSyntaxError::msg(
+                "Not both rdf:annotation and rdf:annotationNodeID could be set at the same time",
+            )
+            .into());
+        }
 
         let expected_production = match self.state.last() {
             Some(RdfXmlState::Doc { .. }) => RdfXmlNextProduction::Rdf,
@@ -2271,6 +2278,38 @@ impl RdfVersion {
 #[cfg(feature = "rdf-12")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn annotation_and_annotation_node_id_are_exclusive() {
+        let parse = |property: &str| {
+            let data = format!(
+                r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://e/" rdf:version="1.2"><rdf:Description rdf:about="http://e/s">{property}</rdf:Description></rdf:RDF>"#
+            );
+            RdfXmlParser::new()
+                .for_slice(&data)
+                .map(|t| t.map(|t| t.to_string()))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let triple = "<http://e/s> <http://e/p> <http://e/o>";
+        let reifies = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> <<( <http://e/s> <http://e/p> <http://e/o> )>>";
+        assert_eq!(
+            parse(r#"<ex:p rdf:resource="http://e/o" rdf:annotation="http://e/r"/>"#).unwrap(),
+            [triple.to_owned(), format!("<http://e/r> {reifies}")]
+        );
+        assert_eq!(
+            parse(r#"<ex:p rdf:resource="http://e/o" rdf:annotationNodeID="r"/>"#).unwrap(),
+            [triple.to_owned(), format!("_:r {reifies}")]
+        );
+        for property in [
+            r#"<ex:p rdf:resource="http://e/o" rdf:annotation="http://e/r" rdf:annotationNodeID="r"/>"#,
+            r#"<ex:p rdf:annotation="http://e/r" rdf:annotationNodeID="r"><rdf:Description rdf:about="http://e/o"/></ex:p>"#,
+        ] {
+            assert_eq!(
+                parse(property).unwrap_err().to_string(),
+                "Not both rdf:annotation and rdf:annotationNodeID could be set at the same time"
+            );
+        }
+    }
 
     #[test]
     fn nested_triple_term_limit() {
