@@ -26,6 +26,8 @@
     :cmp_langString
     :same_term_join
     :same_term_triple_subject
+    :subquery_group_bindings
+    :subquery_unbound_group_key
     :is_numeric_derived_integer_range
     :eq_dirLangString
     :nested_path
@@ -97,6 +99,16 @@
     mf:name "A literal cannot match the subject of a triple term through sameTerm" ;
     mf:action [ qt:query <same_term_triple_subject.rq> ; qt:data <same_term_join.ttl> ] ;
     mf:result <false.srx> .
+
+:subquery_group_bindings a mf:QueryEvaluationTest ;
+    mf:name "A grouped lookup preserves duplicate outer rows and keeps unprojected variables local" ;
+    mf:action [ qt:query <subquery_group_bindings.rq> ; qt:data <same_term_join.ttl> ] ;
+    mf:result <subquery_group_bindings.srj> .
+
+:subquery_unbound_group_key a mf:QueryEvaluationTest ;
+    mf:name "An outer binding cannot fill an unbound key before aggregation" ;
+    mf:action [ qt:query <subquery_unbound_group_key.rq> ; qt:data <same_term_join.ttl> ] ;
+    mf:result <true.srx> .
 
 :eq_dirLangString rdf:type mf:QueryEvaluationTest ;
     mf:name "Directional language literal equality compares value, language and direction" ;

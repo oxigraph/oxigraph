@@ -1,0 +1,4 @@
+SELECT * WHERE {
+    VALUES ?s { <urn:a> }
+    { SELECT ?s ?name WHERE { ?x <urn:name> ?name . ?s <urn:link> ?x } }
+}

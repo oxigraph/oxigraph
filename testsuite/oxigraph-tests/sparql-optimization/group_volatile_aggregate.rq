@@ -1,0 +1,4 @@
+SELECT * WHERE {
+    VALUES ?s { <urn:a> <urn:a> }
+    { SELECT ?s (SAMPLE(UUID()) AS ?id) WHERE { ?s <urn:p> ?x } GROUP BY ?s }
+}
