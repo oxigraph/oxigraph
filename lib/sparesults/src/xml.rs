@@ -14,8 +14,6 @@ use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
 use std::mem::take;
 #[cfg(feature = "async-tokio")]
-use std::sync::Arc;
-#[cfg(feature = "async-tokio")]
 use tokio::io::{AsyncRead, AsyncWrite, BufReader as AsyncBufReader};
 
 pub fn write_boolean_xml_result<W: Write>(writer: W, value: bool) -> io::Result<W> {
@@ -33,10 +31,7 @@ pub async fn tokio_async_write_boolean_xml_result<W: AsyncWrite + Unpin>(
 ) -> io::Result<W> {
     let mut writer = Writer::new(writer);
     for event in inner_write_boolean_xml_result(value) {
-        writer
-            .write_event_async(event)
-            .await
-            .map_err(map_xml_error)?;
+        writer.write_event_async(event).await?;
     }
     Ok(writer.into_inner())
 }
@@ -129,10 +124,7 @@ impl<W: AsyncWrite + Unpin> TokioAsyncWriterXmlSolutionsSerializer<W> {
 
     async fn do_write(writer: &mut Writer<W>, output: Vec<Event<'_>>) -> io::Result<()> {
         for event in output {
-            writer
-                .write_event_async(event)
-                .await
-                .map_err(map_xml_error)?;
+            writer.write_event_async(event).await?;
         }
         Ok(())
     }
@@ -512,7 +504,7 @@ impl XmlInnerQueryResultsParser {
                     } else {
                         Err(QueryResultsSyntaxError::msg(format!(
                             "Expecting <sparql> tag, found <{}>",
-                            event.name().into_inner()
+                            event.name()
                         ))
                         .into())
                     }
@@ -524,7 +516,7 @@ impl XmlInnerQueryResultsParser {
                     } else {
                         Err(QueryResultsSyntaxError::msg(format!(
                             "Expecting <head> tag, found <{}>",
-                            event.name().into_inner()
+                            event.name()
                         ))
                         .into())
                     }
@@ -559,7 +551,7 @@ impl XmlInnerQueryResultsParser {
                     } else {
                         Err(QueryResultsSyntaxError::msg(format!(
                             "Expecting <variable> or <link> tag, found <{}>",
-                            event.name().into_inner()
+                            event.name()
                         ))
                         .into())
                     }
@@ -600,7 +592,7 @@ impl XmlInnerQueryResultsParser {
                     {
                         Err(QueryResultsSyntaxError::msg(format!(
                             "Expecting sparql tag, found <{}>",
-                            event.name().into_inner()
+                            event.name()
                         ))
                         .into())
                     } else {
@@ -609,12 +601,12 @@ impl XmlInnerQueryResultsParser {
                 }
                 ResultsState::Boolean => Err(QueryResultsSyntaxError::msg(format!(
                     "Unexpected tag inside of <boolean> tag: <{}>",
-                    event.name().into_inner()
+                    event.name()
                 ))
                 .into()),
                 ResultsState::AfterBoolean(_) => Err(QueryResultsSyntaxError::msg(format!(
                     "Expecting </sparql> tag, found <{}>",
-                    event.name().into_inner()
+                    event.name()
                 ))
                 .into()),
                 ResultsState::AfterSparql(_) => Err(QueryResultsSyntaxError::msg(
@@ -774,7 +766,7 @@ impl XmlInnerSolutionsParser {
                         } else {
                             Err(QueryResultsSyntaxError::msg(format!(
                                 "Expecting <result>, found <{}>",
-                                event.name().into_inner()
+                                event.name()
                             ))
                             .into())
                         }
@@ -799,7 +791,7 @@ impl XmlInnerSolutionsParser {
                         } else {
                             Err(QueryResultsSyntaxError::msg(format!(
                                 "Expecting <binding>, found <{}>",
-                                event.name().into_inner()
+                                event.name()
                             ))
                             .into())
                         }
@@ -869,7 +861,7 @@ impl XmlInnerSolutionsParser {
                         } else {
                             Err(QueryResultsSyntaxError::msg(format!(
                                 "Expecting <uri>, <bnode> or <literal> found <{}>",
-                                event.name().into_inner()
+                                event.name()
                             ))
                             .into())
                         }
@@ -887,24 +879,24 @@ impl XmlInnerSolutionsParser {
                         } else {
                             Err(QueryResultsSyntaxError::msg(format!(
                                 "Expecting <subject>, <predicate> or <object> found <{}>",
-                                event.name().into_inner()
+                                event.name()
                             ))
                             .into())
                         }
                     }
                     State::Uri => Err(QueryResultsSyntaxError::msg(format!(
                         "<uri> must only contain a string, found <{}>",
-                        event.name().into_inner()
+                        event.name()
                     ))
                     .into()),
                     State::BNode => Err(QueryResultsSyntaxError::msg(format!(
                         "<bnode> must only contain a string, found <{}>",
-                        event.name().into_inner()
+                        event.name()
                     ))
                     .into()),
                     State::Literal => Err(QueryResultsSyntaxError::msg(format!(
                         "<literal> must only contain a string, found <{}>",
-                        event.name().into_inner()
+                        event.name()
                     ))
                     .into()),
                 }
@@ -1216,16 +1208,6 @@ fn decode_xml_entity(
     };
     buffer.push_str(value);
     Ok(())
-}
-
-#[cfg(feature = "async-tokio")]
-fn map_xml_error(error: Error) -> io::Error {
-    match error {
-        Error::Io(error) => {
-            Arc::try_unwrap(error).unwrap_or_else(|error| io::Error::new(error.kind(), error))
-        }
-        _ => io::Error::new(io::ErrorKind::InvalidData, error),
-    }
 }
 
 #[cfg(test)]
