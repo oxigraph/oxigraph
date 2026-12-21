@@ -12,8 +12,6 @@ use std::collections::BTreeMap;
 use std::io;
 use std::io::Write;
 #[cfg(feature = "async-tokio")]
-use std::sync::Arc;
-#[cfg(feature = "async-tokio")]
 use tokio::io::AsyncWrite;
 
 /// A [RDF/XML](https://www.w3.org/TR/rdf-syntax-grammar/) serializer.
@@ -143,7 +141,7 @@ impl RdfXmlSerializer {
     /// ```
     pub fn for_writer<W: Write>(self, writer: W) -> WriterRdfXmlSerializer<W> {
         WriterRdfXmlSerializer {
-            writer: Writer::new_with_indent(writer, b'\t', 1),
+            writer: Writer::new_with_indent(writer, '\t', 1),
             inner: self.inner_writer(),
         }
     }
@@ -183,7 +181,7 @@ impl RdfXmlSerializer {
         writer: W,
     ) -> TokioAsyncWriterRdfXmlSerializer<W> {
         TokioAsyncWriterRdfXmlSerializer {
-            writer: Writer::new_with_indent(writer, b'\t', 1),
+            writer: Writer::new_with_indent(writer, '\t', 1),
             inner: self.inner_writer(),
         }
     }
@@ -325,10 +323,7 @@ impl<W: AsyncWrite + Unpin> TokioAsyncWriterRdfXmlSerializer<W> {
 
     async fn flush_buffer(&mut self, buffer: &mut Vec<Event<'_>>) -> io::Result<()> {
         for event in buffer.drain(0..) {
-            self.writer
-                .write_event_async(event)
-                .await
-                .map_err(map_err)?;
+            self.writer.write_event_async(event).await?;
         }
         Ok(())
     }
@@ -564,15 +559,6 @@ impl InnerRdfXmlWriter {
                 )
             },
         )
-    }
-}
-
-#[cfg(feature = "async-tokio")]
-fn map_err(error: quick_xml::Error) -> io::Error {
-    if let quick_xml::Error::Io(error) = error {
-        Arc::try_unwrap(error).unwrap_or_else(|error| io::Error::new(error.kind(), error))
-    } else {
-        io::Error::other(error)
     }
 }
 
