@@ -76,11 +76,11 @@ impl TurtleParser {
         }
     }
 
-    /// Define an upper bound for the internal buffer of the parser in bytes
+    /// Sets the maximum number of bytes available to parse a token from a reader.
     ///
-    /// This limits the memory consumption of the parser and the maximum size of parsed IRIs and literals.
-    ///
-    /// The default is set conservatively, use this function to change it (e.g. to [`usize::MAX`] to not set an upper bound).
+    /// The default is 16 MiB. Some tokens, such as blank node labels, need extra
+    /// buffer space to check for a delimiter or the end of input.
+    /// Use [`usize::MAX`] to disable the limit.
     #[inline]
     pub fn with_max_buffer_size(mut self, max_buffer_size: usize) -> Self {
         self.max_buffer_size = max_buffer_size;
