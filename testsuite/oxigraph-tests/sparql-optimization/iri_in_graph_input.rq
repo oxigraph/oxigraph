@@ -1,0 +1,4 @@
+SELECT * WHERE {
+    GRAPH ?g { ?s <urn:p> ?o }
+    FILTER(?g IN (<urn:a>, <urn:b>))
+}

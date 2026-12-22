@@ -1,11 +1,15 @@
 <?xml version="1.0"?>
 <sparql xmlns="http://www.w3.org/2005/sparql-results#">
     <head>
-        <variable name="result"/>
+        <variable name="polygonHasPerimeter"/>
+        <variable name="lineMatchesLength"/>
     </head>
     <results>
         <result>
-            <binding name="result">
+            <binding name="polygonHasPerimeter">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal>
+            </binding>
+            <binding name="lineMatchesLength">
                 <literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal>
             </binding>
         </result>

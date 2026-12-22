@@ -1,0 +1,5 @@
+SELECT ?a ?b WHERE {
+    ?a <urn:p> ?x .
+    ?b <urn:q> ?y .
+    FILTER(sameTerm(?a, ?b) && (sameTerm(?b, <urn:a>) || sameTerm(<urn:b>, ?b)) && isLiteral(?y))
+}

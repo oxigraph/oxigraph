@@ -24,6 +24,15 @@
     :same_term_chain
     :same_term_conjunction
     :same_term_optional
+    :iri_in_to_values
+    :iri_in_predicate
+    :iri_in_graph
+    :iri_in_class
+    :iri_in_class_chain
+    :iri_disjunction
+    :iri_in_optional
+    :iri_disjunction_variables
+    :literal_in
     :literal_equality
     :bind_always_true
     :bind_always_false
@@ -44,6 +53,13 @@
     :lift_bind_cartesian_product
     :lift_filter
     :lift_filter_bind
+    :filter_on_bind
+    :filter_on_bind_hash
+    :filter_on_bind_optional
+    :filter_on_bind_both_sides
+    :filter_on_bind_volatile
+    :filter_on_bind_volatile_filter
+    :filter_on_bind_exists
     :lift_optional
     :lift_optional_right
     :optional_not_liftable
@@ -199,6 +215,51 @@
     mf:action <same_term_optional.rq> ;
     mf:result <same_term_optional.rq> .
 
+:iri_in_to_values a ox:QueryOptimizationTest ;
+    mf:name "Look up each distinct IRI in an IN list once" ;
+    mf:action [ qt:query <iri_in_to_values_input.rq> ; qt:data <join_cost_loop.ttl> ] ;
+    mf:result <iri_in_to_values_output.rq> .
+
+:iri_in_predicate a ox:QueryOptimizationTest ;
+    mf:name "Use the predicates in an IN list to look up triples" ;
+    mf:action <iri_in_predicate_input.rq> ;
+    mf:result <iri_in_predicate_output.rq> .
+
+:iri_in_graph a ox:QueryOptimizationTest ;
+    mf:name "Use the graph names in an IN list to look up quads" ;
+    mf:action <iri_in_graph_input.rq> ;
+    mf:result <iri_in_graph_output.rq> .
+
+:iri_in_class a ox:QueryOptimizationTest ;
+    mf:name "Use the classes in an IN list to start a star join" ;
+    mf:action <iri_in_class_input.rq> ;
+    mf:result <iri_in_class_output.rq> .
+
+:iri_in_class_chain a ox:QueryOptimizationTest ;
+    mf:name "Keep the class filter at the end of a chain of joins" ;
+    mf:action <iri_in_class_chain_input.rq> ;
+    mf:result <iri_in_class_chain_output.rq> .
+
+:iri_disjunction a ox:QueryOptimizationTest ;
+    mf:name "Join a sameTerm disjunction on the shared variable and keep the other filter" ;
+    mf:action <iri_disjunction_input.rq> ;
+    mf:result <iri_disjunction_output.rq> .
+
+:iri_in_optional a ox:QueryOptimizationTest ;
+    mf:name "An IN list must not bind a missing optional variable" ;
+    mf:action <iri_in_optional_input.rq> ;
+    mf:result <iri_in_optional_output.rq> .
+
+:iri_disjunction_variables a ox:QueryOptimizationTest ;
+    mf:name "Comparisons on different variables stay a disjunction" ;
+    mf:action <iri_disjunction_variables.rq> ;
+    mf:result <iri_disjunction_variables.rq> .
+
+:literal_in a ox:QueryOptimizationTest ;
+    mf:name "IN uses value equality for numeric literals" ;
+    mf:action <literal_in_input.rq> ;
+    mf:result <literal_in_output.rq> .
+
 :literal_equality a ox:QueryOptimizationTest ;
     mf:name "Value equality between possible literals stays a filter" ;
     mf:action <literal_equality.rq> ;
@@ -298,6 +359,41 @@
     mf:name "Lifted filters and dependent BINDs retain their order" ;
     mf:action [ qt:query <lift_filter_bind_input.rq> ; qt:data <join_enumeration.ttl> ] ;
     mf:result <lift_filter_bind_output.rq> .
+
+:filter_on_bind a ox:QueryOptimizationTest ;
+    mf:name "Compute a filtered BIND before later lookups" ;
+    mf:action <filter_on_bind_input.rq> ;
+    mf:result <filter_on_bind_output.rq> .
+
+:filter_on_bind_hash a ox:QueryOptimizationTest ;
+    mf:name "Compute a filtered BIND on the right input of a hash join" ;
+    mf:action [ qt:query <filter_on_bind_hash_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_on_bind_hash_output.rq> .
+
+:filter_on_bind_optional a ox:QueryOptimizationTest ;
+    mf:name "A filter on a BIND can run before an unrelated OPTIONAL" ;
+    mf:action <filter_on_bind_optional_input.rq> ;
+    mf:result <filter_on_bind_optional_output.rq> .
+
+:filter_on_bind_both_sides a ox:QueryOptimizationTest ;
+    mf:name "A filter comparing a BIND to a variable from the other operand needs both sides" ;
+    mf:action [ qt:query <filter_on_bind_both_sides.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_on_bind_both_sides.rq> .
+
+:filter_on_bind_volatile a ox:QueryOptimizationTest ;
+    mf:name "A filtered BIND with a volatile function still runs once per joined row" ;
+    mf:action [ qt:query <filter_on_bind_volatile.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_on_bind_volatile.rq> .
+
+:filter_on_bind_volatile_filter a ox:QueryOptimizationTest ;
+    mf:name "A volatile filter on a BIND still runs once per joined row" ;
+    mf:action [ qt:query <filter_on_bind_volatile_filter.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_on_bind_volatile_filter.rq> .
+
+:filter_on_bind_exists a ox:QueryOptimizationTest ;
+    mf:name "EXISTS in a filtered BIND keeps its correlation scope" ;
+    mf:action [ qt:query <filter_on_bind_exists.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_on_bind_exists.rq> .
 
 :lift_optional a ox:QueryOptimizationTest ;
     mf:name "A mandatory pattern after OPTIONAL connects two otherwise independent scans" ;

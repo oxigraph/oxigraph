@@ -7,6 +7,22 @@
     <results>
         <result>
             <binding name="geom">
+                <literal datatype="http://www.opengis.net/ont/geosparql#wktLiteral">Point(1 2)</literal>
+            </binding>
+            <binding name="result">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">2</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="geom">
+                <literal datatype="http://www.opengis.net/ont/geosparql#wktLiteral">LineString(0 0, 1 1)</literal>
+            </binding>
+            <binding name="result">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">2</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="geom">
                 <literal datatype="http://www.opengis.net/ont/geosparql#wktLiteral">Polygon((0 0, 1 0, 1 1, 0 1, 0 0))</literal>
             </binding>
             <binding name="result">

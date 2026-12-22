@@ -53,7 +53,7 @@ use tokio::io::AsyncRead;
 /// - [`rename_blank_nodes`](Self::rename_blank_nodes) to rename the blank nodes to auto-generated numbers to avoid conflicts when merging RDF graphs together.
 /// - [`without_named_graphs`](Self::without_named_graphs) to parse a single graph.
 /// - [`lenient`](Self::lenient) to skip some validations if the file is already known to be valid.
-/// - [`with_max_buffer_size`](Self::with_max_buffer_size) to customize the maximum allowed size of parsed IRIs and literals.
+/// - [`with_max_buffer_size`](Self::with_max_buffer_size) to customize the input buffer limit when parsing from a reader.
 ///
 /// ```
 /// use oxrdfio::{RdfFormat, RdfParser};
@@ -136,10 +136,14 @@ impl RdfParser {
     ///
     /// This limits the memory consumption of the parser but also the maximum size of parsed IRIs and literals.
     ///
+    /// Note this limitation is not fully implemented yet and does not work for e.g. RDF/XML.
+    ///
     /// The default is set conservatively, use this function to change it (e.g. to [`usize::MAX`] to not set an upper bound).
     pub fn with_max_buffer_size(mut self, max_buffer_size: usize) -> Self {
         self.inner = match self.inner {
-            RdfParserKind::JsonLd(p, f) => RdfParserKind::JsonLd(p, f),
+            RdfParserKind::JsonLd(p, f) => {
+                RdfParserKind::JsonLd(p.with_max_buffer_size(max_buffer_size), f)
+            }
             RdfParserKind::N3(p) => RdfParserKind::N3(p.with_max_buffer_size(max_buffer_size)),
             RdfParserKind::NTriples(p) => {
                 RdfParserKind::NTriples(p.with_max_buffer_size(max_buffer_size))

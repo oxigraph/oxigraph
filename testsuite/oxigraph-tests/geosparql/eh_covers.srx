@@ -28,5 +28,27 @@
                 <literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal>
             </binding>
         </result>
+        <result>
+            <binding name="left">
+                <literal datatype="http://www.opengis.net/ont/geosparql#wktLiteral">Polygon((0 0, 10 0, 10 10, 0 10, 0 0))</literal>
+            </binding>
+            <binding name="right">
+                <literal datatype="http://www.opengis.net/ont/geosparql#wktLiteral">Polygon((3 3, 4 3, 4 4, 3 4, 3 3))</literal>
+            </binding>
+            <binding name="result">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="left">
+                <literal datatype="http://www.opengis.net/ont/geosparql#wktLiteral">Polygon((0 0, 10 0, 10 10, 0 10, 0 0))</literal>
+            </binding>
+            <binding name="right">
+                <literal datatype="http://www.opengis.net/ont/geosparql#wktLiteral">Polygon((10 10, 0 10, 0 0, 10 0, 10 10))</literal>
+            </binding>
+            <binding name="result">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal>
+            </binding>
+        </result>
     </results>
 </sparql>

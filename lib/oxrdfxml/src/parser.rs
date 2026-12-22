@@ -7,7 +7,9 @@ use oxrdf::BaseDirection;
 use oxrdf::vocab::rdf;
 use oxrdf::{BlankNode, Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 use oxstr::{OxStr, OxString, oxformat};
-use quick_xml::escape::{EscapeError, resolve_xml_entity, unescape_with};
+use quick_xml::escape::{
+    DEFAULT_MAX_ENTITY_EXPANSION, EscapeError, resolve_xml_entity, unescape_with,
+};
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::*;
 use quick_xml::name::{
@@ -22,7 +24,6 @@ use std::str;
 use tokio::io::{AsyncRead, BufReader as AsyncBufReader};
 
 const MAX_ENTITY_NESTING: usize = 1024;
-const MAX_ENTITY_SIZE: usize = 1024 * 1024;
 
 /// A [RDF/XML](https://www.w3.org/TR/rdf-syntax-grammar/) streaming parser.
 ///
@@ -1322,6 +1323,20 @@ impl<R> InternalRdfXmlParser<R> {
                 } else {
                     self.parse_iri(tag_name)?
                 };
+                if parse_type != RdfXmlParseType::Default
+                    && !self.lenient
+                    && (resource_attr.is_some()
+                        || node_id_attr.is_some()
+                        || about_attr.is_some()
+                        || datatype_attr.is_some()
+                        || type_attr.is_some()
+                        || !property_attrs.is_empty())
+                {
+                    return Err(RdfXmlSyntaxError::msg(format!(
+                        "rdf:resource, rdf:nodeID, rdf:about, rdf:datatype and property attributes are not allowed on the rdf:parseType property element {iri}"
+                    ))
+                    .into());
+                }
                 match parse_type {
                     RdfXmlParseType::Default => {
                         if resource_attr.is_some()
@@ -1560,12 +1575,12 @@ impl<R> InternalRdfXmlParser<R> {
             }
             (_, Some(_), Some(_)) => {
                 return Err(RdfXmlSyntaxError::msg(
-                    "Not both rdf:nodeID and rdf:resource could be set at the same time",
+                    "Not both rdf:nodeID and rdf:about could be set at the same time",
                 ));
             }
             (Some(_), _, Some(_)) => {
                 return Err(RdfXmlSyntaxError::msg(
-                    "Not both rdf:ID and rdf:resource could be set at the same time",
+                    "Not both rdf:ID and rdf:about could be set at the same time",
                 ));
             }
         };
@@ -2165,9 +2180,9 @@ impl EntityRegistry {
         }
         parents.pop();
         let value = unescape_with(value, |e| self.resolve(e)).map_err(Error::from)?;
-        if value.len() > MAX_ENTITY_SIZE {
+        if value.len() > DEFAULT_MAX_ENTITY_EXPANSION {
             return Err(RdfXmlSyntaxError::msg(format!(
-                "The unescaped entity declaration is too long, it is capped at {MAX_ENTITY_SIZE} bytes"
+                "The unescaped entity declaration is too long, it is capped at {DEFAULT_MAX_ENTITY_EXPANSION} bytes"
             )).into());
         }
         self.0.insert(name.to_owned(), value.into_owned());

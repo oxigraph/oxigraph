@@ -1,0 +1,6 @@
+SELECT * WHERE {
+    ?s <urn:kind> ?k .
+    BIND(STR(?k) AS ?kind)
+    OPTIONAL { ?s <urn:name> ?name }
+    FILTER(STRSTARTS(?kind, "a"))
+}

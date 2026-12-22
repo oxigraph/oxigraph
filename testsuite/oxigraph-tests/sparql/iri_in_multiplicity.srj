@@ -1,0 +1,9 @@
+{
+  "head": { "vars": ["s"] },
+  "results": {
+    "bindings": [
+      { "s": { "type": "uri", "value": "urn:a" } },
+      { "s": { "type": "uri", "value": "urn:a" } }
+    ]
+  }
+}

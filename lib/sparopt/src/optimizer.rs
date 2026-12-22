@@ -7,14 +7,14 @@ use crate::type_inference::{
     VariableType, VariableTypes, infer_expression_type, infer_query_expression_types,
 };
 use oxrdf::vocab::rdf;
-use oxrdf::{GraphName, Term, Variable};
+use oxrdf::{GraphName, NamedNode, Term, Variable};
 use spargebra::algebra::PropertyPathExpression;
 use spargebra::term::{NamedNodePattern, TermPattern};
 use spargebra::vocab::sparql;
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::min;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub struct Optimizer;
 
@@ -118,7 +118,7 @@ impl Optimizer {
                 if expression_type == VariableType::UNDEF {
                     QueryExpression::empty()
                 } else {
-                    Self::merge_same_term_variables(inner, expression, &inner_types, input_types)
+                    Self::rewrite_term_filters(inner, expression, &inner_types, input_types)
                 }
             }
             QueryExpression::Union { inner } => QueryExpression::union_all(
@@ -241,8 +241,8 @@ impl Optimizer {
         result
     }
 
-    /// Turn term identity into a shared variable before looking for connected joins.
-    fn merge_same_term_variables(
+    /// Turn term identity into join keys before looking for connected joins.
+    fn rewrite_term_filters(
         mut inner: QueryExpression,
         mut expression: Expression,
         inner_types: &VariableTypes,
@@ -263,15 +263,14 @@ impl Optimizer {
         } else {
             std::slice::from_ref(&expression)
         };
-        let mut variables = Vec::new();
-        if !filters.iter().any(|f| same_term_variables(f).is_some())
-            || !collect_bgp_variables(&mut inner, &mut variables)
-        {
+        let has_disjunction = filters.iter().any(|f| matches!(f, Expression::Or(_)));
+        let merge_variables = filters.iter().any(|f| same_term_variables(f).is_some());
+        if !merge_variables && !has_disjunction {
             return QueryExpression::filter(inner, expression);
         }
 
         let mut aliases = BTreeMap::new();
-        let mut merge = |filter: &Expression| {
+        let merge = |filter: &Expression| {
             let Some((a, b)) = same_term_variables(filter) else {
                 return false;
             };
@@ -300,18 +299,42 @@ impl Optimizer {
             }
             true
         };
-        // Only top-level conjuncts must hold for every solution.
-        if let Expression::And(filters) = &mut expression {
-            filters.retain(|filter| !merge(filter));
-            if filters.is_empty() {
-                expression = true.into();
+        let mut variables = Vec::new();
+        if merge_variables && collect_bgp_variables(&mut inner, &mut variables) {
+            remove_conjuncts(&mut expression, merge);
+            for variable in variables {
+                if let Some(target) = aliases.get(variable) {
+                    variable.clone_from(target);
+                }
             }
-        } else if merge(&expression) {
-            expression = true.into();
         }
-        for variable in variables {
-            if let Some(target) = aliases.get(variable) {
-                variable.clone_from(target);
+        if has_disjunction {
+            let mut values = Vec::new();
+            remove_conjuncts(&mut expression, |filter| {
+                let Some((variable, iris)) = iri_disjunction(filter) else {
+                    return false;
+                };
+                let variable = aliases.get(variable).unwrap_or(variable);
+                // A join would bind an unbound variable instead of rejecting the row.
+                if inner_types.get(variable).undef
+                    || input_types.get(variable) != VariableType::UNDEF
+                    || !has_iri_lookup(&inner, variable)
+                {
+                    return false;
+                }
+                values.push(QueryExpression::values(
+                    vec![variable.clone()],
+                    iris.into_iter().map(|iri| vec![Some(iri.into())]).collect(),
+                ));
+                true
+            });
+            for table in values {
+                inner = Self::join_with_lifted_optionals(
+                    inner,
+                    table,
+                    JoinAlgorithm::default(),
+                    input_types,
+                );
             }
         }
         // Restore both names for projections, other filters and enclosing patterns.
@@ -484,8 +507,8 @@ impl Optimizer {
                 let mut right_filters = Vec::new();
                 let mut final_filters = Vec::new();
                 for filter in filters {
-                    let push_left = are_all_expression_variables_bound(&filter, &left_types);
-                    let push_right = are_all_expression_variables_bound(&filter, &right_types);
+                    let push_left = can_push_filter(&filter, &left, &left_types, &right);
+                    let push_right = can_push_filter(&filter, &right, &right_types, &left);
                     if push_left {
                         if push_right {
                             left_filters.push(filter.clone());
@@ -514,7 +537,7 @@ impl Optimizer {
                 let mut left_filters = Vec::new();
                 let mut right_filters = Vec::new();
                 for filter in filters {
-                    let push_left = are_all_expression_variables_bound(&filter, &left_types);
+                    let push_left = can_push_filter(&filter, &left, &left_types, &right);
                     if push_left {
                         left_filters.push(filter);
                     } else {
@@ -549,7 +572,7 @@ impl Optimizer {
                 let mut right_filters = Vec::new();
                 let mut final_filters = Vec::new();
                 for filter in filters {
-                    let push_left = are_all_expression_variables_bound(&filter, &left_types);
+                    let push_left = can_push_filter(&filter, &left, &left_types, &right);
                     if push_left {
                         left_filters.push(filter);
                     } else {
@@ -612,21 +635,29 @@ impl Optimizer {
                 pattern
             }
             QueryExpression::Extend {
-                inner,
+                mut inner,
                 expression,
                 variable,
             } => {
-                // TODO: handle the case where the filter overrides an expression variable (should not happen in SPARQL but allowed in the algebra)
-                let mut inner_filters = Vec::new();
-                let mut final_filters = Vec::new();
-                for filter in filters {
-                    let extend_variable_used =
-                        filter.used_variables().into_iter().any(|v| *v == variable);
-                    if extend_variable_used {
-                        final_filters.push(filter);
-                    } else {
-                        inner_filters.push(filter);
-                    }
+                let (final_filters, inner_filters): (Vec<_>, Vec<_>) = filters
+                    .into_iter()
+                    .partition(|filter| filter.used_variables().contains(&variable));
+                if !final_filters.is_empty()
+                    && let Some(target) = filtered_bind_input(
+                        &mut inner,
+                        &variable,
+                        &expression,
+                        &final_filters,
+                        input_types,
+                    )
+                {
+                    // Keep the filter with the BIND, even if evaluating the BIND can fail.
+                    let pattern = std::mem::replace(target, QueryExpression::empty());
+                    *target = QueryExpression::filter(
+                        QueryExpression::extend(pattern, variable, expression),
+                        Expression::and_all(final_filters),
+                    );
+                    return Self::push_filters(*inner, inner_filters, input_types);
                 }
                 QueryExpression::filter(
                     QueryExpression::extend(
@@ -2219,6 +2250,79 @@ fn can_path_match_zero_length(path: &PropertyPathExpression) -> bool {
     }
 }
 
+/// Find a join input that provides all variables needed by both the BIND and its filters.
+fn filtered_bind_input<'a>(
+    inner: &'a mut QueryExpression,
+    variable: &Variable,
+    expression: &Expression,
+    filters: &[Expression],
+    input_types: &VariableTypes,
+) -> Option<&'a mut QueryExpression> {
+    let empty = VariableTypes::default();
+    if input_types.get(variable) != VariableType::UNDEF
+        || !can_lift_expression(expression, input_types, &empty)
+        || !filters
+            .iter()
+            .all(|f| can_lift_expression(f, input_types, &empty))
+        || uses_variable(inner, variable)
+    {
+        return None;
+    }
+    let mut inputs = expression.used_variables();
+    for filter in filters {
+        filter.lookup_used_variables(&mut |v| {
+            if v != variable {
+                inputs.insert(v);
+            }
+        });
+    }
+    let has_inputs = |pattern: &QueryExpression| {
+        let types = infer_query_expression_types(pattern, input_types.clone());
+        inputs.iter().all(|v| !types.get(v).undef)
+    };
+    // Only the left side of a for-loop join or OPTIONAL can supply the
+    // binding for every output row.
+    match inner {
+        QueryExpression::Join { left, .. } | QueryExpression::LeftJoin { left, .. }
+            if has_inputs(left) =>
+        {
+            Some(left)
+        }
+        #[cfg(feature = "sep-0006")]
+        QueryExpression::Lateral { left, .. } if has_inputs(left) => Some(left),
+        QueryExpression::Join { right, .. } if has_inputs(right) => Some(right),
+        _ => None,
+    }
+}
+
+fn uses_variable(pattern: &QueryExpression, variable: &Variable) -> bool {
+    let mut used = false;
+    pattern.lookup_used_variables(&mut |v| used |= v == variable);
+    used
+}
+
+fn can_push_filter(
+    filter: &Expression,
+    input: &QueryExpression,
+    types: &VariableTypes,
+    other: &QueryExpression,
+) -> bool {
+    let variables = filter.used_variables();
+    if variables.iter().all(|v| !types.get(v).undef) {
+        return true;
+    }
+    // A failed BIND leaves its target unbound. It stays unbound after the
+    // join if the other operand cannot supply a value for it.
+    let QueryExpression::Extend { variable, .. } = input else {
+        return false;
+    };
+    variables
+        .iter()
+        .all(|v| *v == variable || !types.get(v).undef)
+        && !uses_variable(other, variable)
+        && can_lift_expression(filter, types, &VariableTypes::default())
+}
+
 fn are_all_expression_variables_bound(
     expression: &Expression,
     variable_types: &VariableTypes,
@@ -2296,6 +2400,95 @@ fn collect_bgp_variables<'a>(
         variables.push(v);
     }
     true
+}
+
+/// Only top-level conjuncts must hold for every solution.
+fn remove_conjuncts(expression: &mut Expression, mut remove: impl FnMut(&Expression) -> bool) {
+    if let Expression::And(filters) = expression {
+        filters.retain(|filter| !remove(filter));
+        if filters.is_empty() {
+            *expression = true.into();
+        }
+    } else if remove(expression) {
+        *expression = true.into();
+    }
+}
+
+/// Only add a VALUES table if a mandatory scan can use its bindings.
+fn has_iri_lookup(pattern: &QueryExpression, variable: &Variable) -> bool {
+    let mut pending = vec![pattern];
+    let mut class_lookup = false;
+    let mut star_subject = None;
+    let mut is_star = true;
+    while let Some(pattern) = pending.pop() {
+        match pattern {
+            QueryExpression::Join { left, right, .. } => {
+                pending.extend([left.as_ref(), right.as_ref()])
+            }
+            QueryExpression::LeftJoin { left, .. } => pending.push(left),
+            QueryExpression::Extend { inner, .. } => pending.push(inner),
+            QueryExpression::Graph { inner, graph_name } => {
+                if matches!(graph_name, NamedNodePattern::Variable(v) if v == variable) {
+                    return true;
+                }
+                pending.push(inner);
+            }
+            QueryExpression::QuadPattern {
+                subject,
+                predicate,
+                object,
+                ..
+            } => {
+                if matches!(subject, TermPattern::Variable(v) if v == variable)
+                    || matches!(predicate, NamedNodePattern::Variable(v) if v == variable)
+                {
+                    return true;
+                }
+                if matches!(object, TermPattern::Variable(v) if v == variable) {
+                    if !matches!(predicate, NamedNodePattern::NamedNode(p) if *p == rdf::TYPE) {
+                        return true;
+                    }
+                    class_lookup = true;
+                }
+                if !matches!(object, TermPattern::Variable(_))
+                    || *star_subject.get_or_insert(subject) != subject
+                {
+                    is_star = false;
+                }
+            }
+            _ => is_star = false,
+        }
+    }
+    // Class sizes vary widely. Avoid driving a chain of joins or repeating a
+    // more selective constant lookup for each class in the list.
+    class_lookup && is_star
+}
+
+/// An IN list of IRIs normalizes to a disjunction of sameTerm comparisons.
+/// Keep literals out: value equality need not imply term identity.
+fn iri_disjunction(expression: &Expression) -> Option<(&Variable, BTreeSet<NamedNode>)> {
+    let Expression::Or(disjuncts) = expression else {
+        return None;
+    };
+    let mut variable = None;
+    // Repeated IRIs must not multiply solutions in the VALUES join.
+    let mut iris = BTreeSet::new();
+    for disjunct in disjuncts {
+        let Expression::FunctionCall(name, args) = disjunct else {
+            return None;
+        };
+        let ([Expression::Variable(v), Expression::NamedNode(iri)]
+        | [Expression::NamedNode(iri), Expression::Variable(v)]) = args.as_slice()
+        else {
+            return None;
+        };
+        if *name != sparql::SAME_TERM || variable.is_some_and(|previous| previous != v) {
+            return None;
+        }
+        variable = Some(v);
+        iris.insert(iri.clone());
+    }
+    Some((variable?, iris))
 }
 
 fn has_common_variables(

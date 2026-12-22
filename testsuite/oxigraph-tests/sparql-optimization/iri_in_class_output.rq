@@ -1,0 +1,5 @@
+SELECT * WHERE {
+    VALUES ?class { <urn:a> <urn:b> }
+    LATERAL { ?s a ?class }
+    LATERAL { ?s <urn:name> ?name }
+}

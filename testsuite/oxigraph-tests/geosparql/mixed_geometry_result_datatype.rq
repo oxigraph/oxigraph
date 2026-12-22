@@ -1,0 +1,17 @@
+PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+
+SELECT (DATATYPE(?left) AS ?inputDatatype)
+       (DATATYPE(geof:union(?left, ?right)) AS ?unionDatatype)
+       (DATATYPE(geof:intersection(?left, ?right)) AS ?intersectionDatatype)
+       (DATATYPE(geof:difference(?left, ?right)) AS ?differenceDatatype)
+       (DATATYPE(geof:symDifference(?left, ?right)) AS ?symDifferenceDatatype)
+WHERE {
+    VALUES (?wkt ?geojson) {
+        ("Polygon((0 0, 2 0, 2 2, 0 2, 0 0))"^^geo:wktLiteral
+         '{"type":"Polygon","coordinates":[[[1,1],[3,1],[3,3],[1,3],[1,1]]]}'^^geo:geoJSONLiteral)
+    }
+    VALUES ?geojsonFirst { true false }
+    BIND(IF(?geojsonFirst, ?geojson, ?wkt) AS ?left)
+    BIND(IF(?geojsonFirst, ?wkt, ?geojson) AS ?right)
+}
