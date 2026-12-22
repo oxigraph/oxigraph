@@ -88,6 +88,8 @@
     :count_skips_errors
     :boolean_comparison
     :duration_date_arithmetic
+    :duplicate_from_named
+    :duplicate_from_named_empty
     ) .
 
 :same_term_join a mf:QueryEvaluationTest ;
@@ -130,6 +132,22 @@
         qt:graphData <merged_graph_1.ttl>, <merged_graph_2.ttl>
     ] ;
     mf:result <merged_default_graph_join.srj> .
+
+:duplicate_from_named rdf:type mf:QueryEvaluationTest ;
+    mf:name "Repeated FROM NAMED IRIs do not duplicate GRAPH ?g solutions" ;
+    mf:action [
+        qt:query <duplicate_from_named.rq> ;
+        qt:graphData <duplicate_from_named.ttl>
+    ] ;
+    mf:result <duplicate_from_named.srj> .
+
+:duplicate_from_named_empty rdf:type mf:QueryEvaluationTest ;
+    mf:name "Repeated FROM NAMED IRIs do not duplicate GRAPH ?g {} graph names" ;
+    mf:action [
+        qt:query <duplicate_from_named_empty.rq> ;
+        qt:graphData <duplicate_from_named.ttl>
+    ] ;
+    mf:result <duplicate_from_named_empty.srj> .
 
 :merged_default_graph_update rdf:type mf:UpdateEvaluationTest ;
     mf:name "USING merges shared triples before computing an inserted aggregate" ;
