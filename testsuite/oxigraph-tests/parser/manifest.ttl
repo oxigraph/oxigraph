@@ -33,6 +33,7 @@
         <#escaped_trailing_dot_trig>
         <#string_line_jump_ttl>
         <#xml_multiple_objects>
+		<#xml_parse_type_other>
 		<#xml_unclosed_description>
 		<#xml_unclosed_rdf>
         <#slightly_invalid_escape_sequence_nt>
@@ -195,6 +196,12 @@
 	rdf:type rdft:TestXMLNegativeSyntax ;
 	mf:name "both a string and a node as values of the same predicate" ;
 	mf:action <xml_multiple_objects.rdf> .
+
+<#xml_parse_type_other>
+	rdf:type rdft:TestXMLEval ;
+	mf:name "unknown rdf:parseType values are treated as Literal" ;
+	mf:action <xml_parse_type_other.rdf> ;
+	mf:result <xml_parse_type_other.nt> .
 
 <#xml_unclosed_description>
 	rdf:type rdft:TestXMLNegativeSyntax ;
