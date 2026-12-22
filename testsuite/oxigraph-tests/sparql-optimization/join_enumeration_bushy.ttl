@@ -1,0 +1,9 @@
+@prefix ex: <http://example.com/> .
+
+# Each anchor has one outgoing link. Each key has two subjects.
+ex:a ex:left "a" ; ex:link ex:key .
+ex:b ex:right "b" ; ex:link ex:key .
+ex:c ex:left "c" ; ex:link ex:key2 .
+ex:d ex:right "d" ; ex:link ex:key2 .
+ex:e ex:link ex:key3 .
+ex:f ex:link ex:key3 .

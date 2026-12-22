@@ -121,6 +121,8 @@
     :distinct_join_cost
     :values_predicate_join_cost
     :join_enumeration
+    :join_enumeration_bushy
+    :join_enumeration_bushy_lookup
     :join_enumeration_bound_keys
     :join_enumeration_partial_statistics
     :join_enumeration_components
@@ -654,6 +656,16 @@
     mf:name "Join enumeration compares the total cost beyond the smallest starting operand" ;
     mf:action [ qt:query <join_enumeration_input.rq> ; qt:data <join_enumeration.ttl> ] ;
     mf:result <join_enumeration_output.rq> .
+
+:join_enumeration_bushy rdf:type ox:QueryOptimizationTest ;
+    mf:name "Join two selective lookups on their common key instead of scanning all its subjects" ;
+    mf:action [ qt:query <join_enumeration_bushy_input.rq> ; qt:data <join_enumeration_bushy.ttl> ] ;
+    mf:result <join_enumeration_bushy_output.rq> .
+
+:join_enumeration_bushy_lookup rdf:type ox:QueryOptimizationTest ;
+    mf:name "An outer binding can turn a bushy UNION branch into an indexed lookup" ;
+    mf:action [ qt:query <join_enumeration_bushy_lookup_input.rq> ; qt:data <join_enumeration_bushy.ttl> ] ;
+    mf:result <join_enumeration_bushy_lookup_output.rq> .
 
 :join_enumeration_bound_keys rdf:type ox:QueryOptimizationTest ;
     mf:name "Join enumeration distinguishes subject and object lookups for the same pattern" ;
