@@ -162,7 +162,7 @@ fn write_csv_term(output: &mut String, term: &Term) {
 }
 
 fn write_csv_named_node(output: &mut String, uri: &NamedNode) {
-    output.push_str(uri.as_str())
+    write_escaped_csv_string(output, uri.as_str())
 }
 
 fn write_csv_blank_node(output: &mut String, bnode: &BlankNode) {
@@ -905,6 +905,21 @@ mod tests {
             expected.push_str(",String-with-dir\r\n")
         }
         assert_eq!(buffer, expected);
+    }
+
+    #[test]
+    fn test_csv_serialization_quotes_iris() {
+        let variables = vec![Variable::new_unchecked("x")];
+        let mut buffer = String::new();
+        let serializer = InnerCsvSolutionsSerializer::start(&mut buffer, variables.clone());
+        for iri in ["http://example.com/a,b", "http://example.com/a"] {
+            let term = NamedNode::new_unchecked(iri).into();
+            serializer.write(&mut buffer, [(&variables[0], &term)]);
+        }
+        assert_eq!(
+            buffer,
+            "x\r\n\"http://example.com/a,b\"\r\nhttp://example.com/a\r\n"
+        );
     }
 
     #[test]
