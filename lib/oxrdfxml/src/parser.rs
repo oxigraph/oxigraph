@@ -2245,10 +2245,28 @@ impl RdfVersion {
 }
 
 #[cfg(test)]
-#[cfg(feature = "rdf-12")]
 mod tests {
     use super::*;
 
+    #[cfg(not(feature = "rdf-12"))]
+    #[test]
+    fn parse_type_triple_is_a_literal_without_rdf_12() -> Result<(), RdfXmlSyntaxError> {
+        let data = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://e/"><rdf:Description rdf:about="http://e/s"><ex:p rdf:parseType="Triple"><ex:a>b</ex:a></ex:p></rdf:Description></rdf:RDF>"#;
+        let triples = RdfXmlParser::new()
+            .for_slice(data)
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(
+            triples,
+            [Triple::new(
+                NamedNode::new_unchecked("http://e/s"),
+                NamedNode::new_unchecked("http://e/p"),
+                Literal::new_typed_literal("<ex:a>b</ex:a>", rdf::XML_LITERAL),
+            )]
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "rdf-12")]
     #[test]
     fn nested_triple_term_limit() {
         let parse = |depth: usize, annotated: bool| {
