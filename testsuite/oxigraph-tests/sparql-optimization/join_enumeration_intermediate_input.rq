@@ -1,0 +1,8 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?a ex:left ?x .
+    ?a ex:link ?key .
+    ?b ex:related ?key .
+    ?b ex:right ?y .
+    { ?b ex:selected ?flag . FILTER(isLiteral(?flag)) }
+}

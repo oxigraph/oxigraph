@@ -14,7 +14,7 @@
 - `sparopt`: reorder mandatory joins across `OPTIONAL` when the join cannot change which optional matches are found.
 - `sparopt`: use a shared variable to plan joins in basic graph patterns filtered by `sameTerm(?a, ?b)` or an equivalent `?a = ?b`.
 - `sparopt`: use for-loop joins to look up projected subquery results by their keys, including whole `GROUP BY` groups. Filters on grouping keys can run before aggregation.
-- `sparopt`: connected groups of at least three operands with usable dataset estimates compare complete join orders: dynamic programming up to 10 operands, greedy searches from each operand up to 20, and a single greedy search for larger groups.
+- `sparopt`: connected groups of at least three operands with usable dataset estimates compare complete join orders: DPccp with bushy hash joins up to 10 operands, greedy searches from each operand up to 20, and a single greedy search for larger groups.
 - `sparopt`: consider more join orders across `FILTER` and `BIND` in nested groups when the join preserves the expression's inputs.
 - `sparopt`: evaluate a `BIND` and its filter before later joins when their inputs are already bound.
 - `sparopt`: estimate filtered row counts from default selectivities for comparisons, string functions and boolean conditions, with or without dataset statistics. Filtering retains the estimated cost of evaluating its input.
