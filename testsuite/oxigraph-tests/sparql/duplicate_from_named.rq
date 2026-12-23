@@ -1,0 +1,6 @@
+SELECT ?g ?s ?o
+FROM NAMED <duplicate_from_named.ttl>
+FROM NAMED <duplicate_from_named.ttl>
+WHERE {
+    GRAPH ?g { ?s <urn:p> ?o }
+}

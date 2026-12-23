@@ -1,0 +1,8 @@
+{
+  "head": { "vars": ["g"] },
+  "results": {
+    "bindings": [{
+      "g": { "type": "uri", "value": "https://github.com/oxigraph/oxigraph/tests/sparql/duplicate_from_named.ttl" }
+    }]
+  }
+}

@@ -1,0 +1,5 @@
+SELECT * WHERE {
+    ?s <urn:p> ?x .
+    OPTIONAL { ?t <urn:q> ?y }
+    FILTER(?y IN (<urn:a>, <urn:b>))
+}

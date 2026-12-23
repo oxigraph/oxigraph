@@ -1,0 +1,5 @@
+SELECT * WHERE {
+    ?s <urn:p> <urn:A> .
+    OPTIONAL { ?s <urn:label> ?label }
+    ?s <urn:other> ?label .
+}

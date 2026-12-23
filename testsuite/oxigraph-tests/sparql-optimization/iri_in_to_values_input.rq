@@ -1,0 +1,5 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?s ex:right ?x .
+    FILTER(?s IN (ex:b, ex:a, ex:b))
+}

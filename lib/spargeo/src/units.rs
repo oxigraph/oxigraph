@@ -1,9 +1,8 @@
 //! Unit of measure helpers for GeoSPARQL extension functions.
 //!
-//! Several GeoSPARQL functions accept a units of measure IRI alongside their
-//! geometry argument. This module centralises the OGC uom IRIs we support and
-//! converts them into numeric factors so call sites can normalise their
-//! results out of the natural SI base unit.
+//! Several GeoSPARQL functions accept a unit of measure IRI alongside their
+//! geometry argument. This module provides conversion factors from the base
+//! units to the requested OGC units.
 //!
 //! The convention used here: every kind-specific conversion function returns
 //! the number of base units contained in one target unit. For a measurement

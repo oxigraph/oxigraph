@@ -706,9 +706,17 @@ impl JsonLdExpansionConverter {
                                     });
                                     results.push(JsonLdEvent::StartList);
                                 } else {
-                                    // We don't have an active property, we skip the list
-                                    self.state
-                                        .push(JsonLdExpansionState::Skip { is_array: false });
+                                    // 13.4.11.1) Skip the free-floating list and resume the object.
+                                    self.state.push(
+                                        JsonLdExpansionState::ObjectOrContainerStartStreaming {
+                                            active_property,
+                                            active_context,
+                                            container,
+                                            reverse,
+                                            in_included,
+                                            extra_node,
+                                        },
+                                    );
                                     self.state
                                         .push(JsonLdExpansionState::Skip { is_array: false });
                                 }
@@ -950,9 +958,7 @@ impl JsonLdExpansionConverter {
                 mut extra_node,
             } => match event {
                 JsonEvent::ObjectKey(key) => {
-                    if let Some(iri) =
-                        self.expand_iri(&active_context, OxString::new_owned(&key), false, true)
-                    {
+                    if let Some(iri) = self.expand_object_key(&active_context, &key) {
                         match iri.as_ref() {
                             "@index" => {
                                 self.state.push(JsonLdExpansionState::ObjectStart {
@@ -1401,9 +1407,7 @@ impl JsonLdExpansionConverter {
                         }
                     }
                     JsonEvent::ObjectKey(key) => {
-                        if let Some(iri) =
-                            self.expand_iri(&active_context, OxString::new_owned(&key), false, true)
-                        {
+                        if let Some(iri) = self.expand_object_key(&active_context, &key) {
                             match iri.as_ref() {
                                 "@id" => {
                                     if has_emitted_id {
@@ -1733,9 +1737,7 @@ impl JsonLdExpansionConverter {
             } => {
                 match event {
                     JsonEvent::ObjectKey(key) => {
-                        if let Some(iri) =
-                            self.expand_iri(&active_context, OxString::new_owned(&key), false, true)
-                        {
+                        if let Some(iri) = self.expand_object_key(&active_context, &key) {
                             match iri.as_ref() {
                                 "@value" => {
                                     if value.is_empty() {
@@ -2181,17 +2183,13 @@ impl JsonLdExpansionConverter {
                             results.extend(end_event);
                         }
                         JsonEvent::ObjectKey(key) => {
+                            let iri = self.expand_object_key(&active_context, &key);
                             self.state.push(JsonLdExpansionState::ListOrSetContainer {
                                 needs_end_object,
                                 end_event,
-                                active_context: Arc::clone(&active_context),
+                                active_context,
                             });
-                            if let Some(iri) = self.expand_iri(
-                                &active_context,
-                                OxString::new_owned(&key),
-                                false,
-                                true,
-                            ) {
+                            if let Some(iri) = iri {
                                 if iri == "@index" {
                                     self.state.push(JsonLdExpansionState::Index);
                                 } else {
@@ -2660,6 +2658,33 @@ impl JsonLdExpansionConverter {
                 }
             },
         }
+    }
+
+    fn expand_object_key(&self, active_context: &JsonLdContext, key: &str) -> Option<OxString> {
+        let iri = self.expand_iri(active_context, OxString::new_owned(key), false, true)?;
+        // 13.4.11.1) A free-floating @list can also follow @id, @type or other keys.
+        // At this point only the enclosing state tells us if there is an active property.
+        if iri == "@list"
+            && matches!(
+                self.state.last(),
+                None | Some(
+                    JsonLdExpansionState::RootGraph
+                        | JsonLdExpansionState::Graph
+                        | JsonLdExpansionState::Element {
+                            active_property: None,
+                            in_included: false,
+                            ..
+                        }
+                        | JsonLdExpansionState::ListOrSetContainer {
+                            end_event: None,
+                            ..
+                        }
+                )
+            )
+        {
+            return None;
+        }
+        Some(iri)
     }
 
     /// [IRI Expansion](https://www.w3.org/TR/json-ld-api/#iri-expansion)

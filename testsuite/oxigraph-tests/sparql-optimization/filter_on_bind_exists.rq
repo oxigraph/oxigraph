@@ -1,0 +1,6 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?s ex:left ?x ; ex:right ?y .
+    BIND(EXISTS { ?s ex:test ?z } AS ?found)
+    FILTER(?found)
+}

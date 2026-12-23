@@ -138,7 +138,8 @@ impl DateTime {
 
     /// [op:subtract-dateTimes](https://www.w3.org/TR/xpath-functions-31/#func-subtract-dateTimes)
     ///
-    /// Returns `None` in case of overflow ([`FODT0001`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0001)).
+    /// Returns `None` in case of overflow ([`FODT0001`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0001))
+    /// or if one operand has a timezone but not the other one.
     #[inline]
     #[must_use]
     pub fn checked_sub(self, rhs: impl Into<Self>) -> Option<DayTimeDuration> {

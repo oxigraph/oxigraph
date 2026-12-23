@@ -1,0 +1,4 @@
+SELECT * WHERE {
+    ?s <urn:p> ?x .
+    FILTER(sameTerm(<urn:a>, ?s) || sameTerm(<urn:b>, ?x))
+}

@@ -1,0 +1,6 @@
+SELECT ?g
+FROM NAMED <duplicate_from_named.ttl>
+FROM NAMED <duplicate_from_named.ttl>
+WHERE {
+    GRAPH ?g { }
+}

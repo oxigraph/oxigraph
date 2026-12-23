@@ -1,0 +1,5 @@
+SELECT * WHERE {
+    ?s <urn:p> <urn:A> .
+    OPTIONAL { ?s <urn:label> ?label FILTER(RAND() < 0.5) }
+    ?s <urn:link> ?t .
+}

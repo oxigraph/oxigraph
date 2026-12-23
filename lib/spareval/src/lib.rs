@@ -32,6 +32,7 @@ use oxiri::Iri;
 use oxrdf::{GraphName, Literal, NamedNode, NamedOrBlankNode, Term, Variable};
 use oxsdatatypes::{DateTime, DayTimeDuration, Float};
 use oxstr::OxString;
+use rustc_hash::FxHashSet;
 use spargebra::Query;
 use spargebra::algebra::QueryDatasetSpecification as AlQueryDatasetSpecification;
 use spargebra::update::DeleteInsertOperation;
@@ -93,7 +94,7 @@ impl QueryEvaluator {
         #[cfg_attr(not(feature = "geosparql"), expect(unused_mut))]
         let mut custom_functions = CustomFunctionRegistry::default();
         #[cfg(feature = "geosparql")]
-        for (name, implementation) in GEOSPARQL_EXTENSION_FUNCTIONS {
+        for (name, implementation) in GEOSPARQL_EXTENSION_FUNCTIONS.iter().cloned() {
             custom_functions.insert(name, Arc::new(implementation));
         }
         Self {
@@ -1006,7 +1007,9 @@ impl QueryDatasetSpecification {
     ///
     /// # Ok::<_, Box<dyn std::error::Error>>(())
     /// ```
-    pub fn set_available_named_graphs(&mut self, named_graphs: Vec<NamedOrBlankNode>) {
+    pub fn set_available_named_graphs(&mut self, mut named_graphs: Vec<NamedOrBlankNode>) {
+        let mut seen = FxHashSet::default();
+        named_graphs.retain(|graph| seen.insert(graph.clone()));
         self.named = Some(named_graphs);
     }
 }
@@ -1019,12 +1022,14 @@ impl Default for QueryDatasetSpecification {
 
 impl From<AlQueryDatasetSpecification> for QueryDatasetSpecification {
     fn from(dataset: AlQueryDatasetSpecification) -> Self {
-        Self {
+        let mut specification = Self {
             default: Some(dataset.default.into_iter().map(Into::into).collect()),
-            named: dataset
-                .named
-                .map(|named| named.into_iter().map(Into::into).collect()),
+            named: None,
+        };
+        if let Some(named) = dataset.named {
+            specification.set_available_named_graphs(named.into_iter().map(Into::into).collect());
         }
+        specification
     }
 }
 

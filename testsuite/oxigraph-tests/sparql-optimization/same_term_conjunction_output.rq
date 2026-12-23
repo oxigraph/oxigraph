@@ -1,6 +1,8 @@
 SELECT ?a ?b WHERE {
-    ?s <urn:p> ?a .
-    ?t <urn:q> ?a .
-    BIND(?a AS ?b)
-    FILTER(isLiteral(?b))
+    {
+        ?s <urn:p> ?a .
+        BIND(?a AS ?b)
+        FILTER(isLiteral(?b))
+    }
+    LATERAL { ?t <urn:q> ?a }
 }

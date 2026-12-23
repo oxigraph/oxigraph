@@ -1,0 +1,3 @@
+SELECT ?s (COUNT(?x) AS ?count) WHERE {
+    ?s <urn:p> ?x
+} GROUP BY ?s HAVING (RAND() < 0.5)

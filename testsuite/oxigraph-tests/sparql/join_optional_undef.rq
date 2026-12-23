@@ -1,0 +1,5 @@
+ASK {
+    VALUES (?s ?v) { (1 UNDEF) (2 2) }
+    OPTIONAL { VALUES (?s ?v) { (1 1) } }
+    VALUES (?s ?v) { (1 2) }
+}

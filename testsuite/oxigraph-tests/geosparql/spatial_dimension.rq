@@ -3,6 +3,8 @@ PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
 
 SELECT ?geom (geof:spatialDimension(?geom) AS ?result) WHERE {
     VALUES ?geom {
+        "Point(1 2)"^^geo:wktLiteral
+        "LineString(0 0, 1 1)"^^geo:wktLiteral
         "Polygon((0 0, 1 0, 1 1, 0 1, 0 0))"^^geo:wktLiteral
     }
 }

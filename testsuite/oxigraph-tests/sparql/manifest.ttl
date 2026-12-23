@@ -26,6 +26,8 @@
     :cmp_langString
     :same_term_join
     :same_term_triple_subject
+    :subquery_group_bindings
+    :subquery_unbound_group_key
     :is_numeric_derived_integer_range
     :eq_dirLangString
     :nested_path
@@ -41,6 +43,7 @@
     :one_or_more_star
     :in_empty_error
     :in_empty_non_boolean
+    :iri_in_multiplicity
     :small_iri_str
     :double_special_lexical
     :construct_semicolon_dot
@@ -64,7 +67,12 @@
     :ask_join_error_left
     :ask_join_error_right
     :join_bind_scope
+    :bind_optional_fallback
+    :bind_after_optional_condition
     :join_filter_scope
+    :join_optional_duplicates
+    :join_optional_undef
+    :join_optional_condition
     :duplicated_values_var
     :order_by_rand
     :port_local_name
@@ -82,7 +90,15 @@
     :pname_local_escape
     :count_skips_errors
     :boolean_comparison
+    :duration_date_arithmetic
+    :duplicate_from_named
+    :duplicate_from_named_empty
     ) .
+
+:iri_in_multiplicity a mf:QueryEvaluationTest ;
+    mf:name "IN preserves duplicate solutions, ignores repeated IRIs and rejects unbound inputs" ;
+    mf:action [ qt:query <iri_in_multiplicity.rq> ; qt:data <same_term_join.ttl> ] ;
+    mf:result <iri_in_multiplicity.srj> .
 
 :same_term_join a mf:QueryEvaluationTest ;
     mf:name "sameTerm preserves both bindings and duplicates while distinguishing 10 from 10.0" ;
@@ -93,6 +109,16 @@
     mf:name "A literal cannot match the subject of a triple term through sameTerm" ;
     mf:action [ qt:query <same_term_triple_subject.rq> ; qt:data <same_term_join.ttl> ] ;
     mf:result <false.srx> .
+
+:subquery_group_bindings a mf:QueryEvaluationTest ;
+    mf:name "A grouped lookup preserves duplicate outer rows and keeps unprojected variables local" ;
+    mf:action [ qt:query <subquery_group_bindings.rq> ; qt:data <same_term_join.ttl> ] ;
+    mf:result <subquery_group_bindings.srj> .
+
+:subquery_unbound_group_key a mf:QueryEvaluationTest ;
+    mf:name "An outer binding cannot fill an unbound key before aggregation" ;
+    mf:action [ qt:query <subquery_unbound_group_key.rq> ; qt:data <same_term_join.ttl> ] ;
+    mf:result <true.srx> .
 
 :eq_dirLangString rdf:type mf:QueryEvaluationTest ;
     mf:name "Directional language literal equality compares value, language and direction" ;
@@ -114,6 +140,22 @@
         qt:graphData <merged_graph_1.ttl>, <merged_graph_2.ttl>
     ] ;
     mf:result <merged_default_graph_join.srj> .
+
+:duplicate_from_named rdf:type mf:QueryEvaluationTest ;
+    mf:name "Repeated FROM NAMED IRIs do not duplicate GRAPH ?g solutions" ;
+    mf:action [
+        qt:query <duplicate_from_named.rq> ;
+        qt:graphData <duplicate_from_named.ttl>
+    ] ;
+    mf:result <duplicate_from_named.srj> .
+
+:duplicate_from_named_empty rdf:type mf:QueryEvaluationTest ;
+    mf:name "Repeated FROM NAMED IRIs do not duplicate GRAPH ?g {} graph names" ;
+    mf:action [
+        qt:query <duplicate_from_named_empty.rq> ;
+        qt:graphData <duplicate_from_named.ttl>
+    ] ;
+    mf:result <duplicate_from_named_empty.srj> .
 
 :merged_default_graph_update rdf:type mf:UpdateEvaluationTest ;
     mf:name "USING merges shared triples before computing an inserted aggregate" ;
@@ -377,9 +419,34 @@
     mf:action [ qt:query <join_bind_scope.rq> ; qt:data <join_expression_scope.ttl> ] ;
     mf:result <true.srx> .
 
+:bind_optional_fallback a mf:QueryEvaluationTest ;
+    mf:name "OPTIONAL can bind the target of a failed BIND before filtering" ;
+    mf:action [ qt:query <bind_optional_fallback.rq> ] ;
+    mf:result <true.srx> .
+
+:bind_after_optional_condition a mf:QueryEvaluationTest ;
+    mf:name "A later BIND must not supply a value to an OPTIONAL condition" ;
+    mf:action [ qt:query <bind_after_optional_condition.rq> ; qt:data <join_expression_scope.ttl> ] ;
+    mf:result <true.srx> .
+
 :join_filter_scope a mf:QueryEvaluationTest ;
     mf:name "A proposed loop binding is out of scope for FILTER inside a join operand" ;
     mf:action [ qt:query <join_filter_scope.rq> ; qt:data <join_expression_scope.ttl> ] ;
+    mf:result <true.srx> .
+
+:join_optional_duplicates a mf:QueryEvaluationTest ;
+    mf:name "Joining before OPTIONAL preserves duplicates, multiple matches and unmatched rows" ;
+    mf:action [ qt:query <join_optional_duplicates.rq> ] ;
+    mf:result <join_optional_duplicates.srj> .
+
+:join_optional_undef a mf:QueryEvaluationTest ;
+    mf:name "An OPTIONAL can bind a variable left unbound by VALUES before a conflicting join" ;
+    mf:action [ qt:query <join_optional_undef.rq> ] ;
+    mf:result <false.srx> .
+
+:join_optional_condition a mf:QueryEvaluationTest ;
+    mf:name "The other join operand cannot supply a binding to an OPTIONAL condition" ;
+    mf:action [ qt:query <join_optional_condition.rq> ] ;
     mf:result <true.srx> .
 
 :ask_join_error_left rdf:type mf:QueryEvaluationTest ;
@@ -451,4 +518,9 @@
 :boolean_comparison rdf:type mf:QueryEvaluationTest ;
     mf:name "Ordered comparisons between xsd:boolean values (op:boolean-less-than and op:boolean-greater-than)" ;
     mf:action [ qt:query <boolean_comparison.rq> ] ;
+    mf:result <true.srx> .
+
+:duration_date_arithmetic rdf:type mf:QueryEvaluationTest ;
+    mf:name "Duration and date/time addition works in both operand orders while subtraction does not" ;
+    mf:action [ qt:query <duration_date_arithmetic.rq> ] ;
     mf:result <true.srx> .
