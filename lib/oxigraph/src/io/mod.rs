@@ -31,6 +31,6 @@ mod loader;
 pub use loader::DocumentLoader;
 pub use oxrdfio::{
     JsonLdProfile, JsonLdProfileSet, LoadedDocument, RdfFormat, RdfParseError, RdfParser,
-    RdfSerializer, RdfSyntaxError, ReaderQuadParser, SliceQuadParser, TextPosition,
+    RdfPrefixError, RdfSerializer, RdfSyntaxError, ReaderQuadParser, SliceQuadParser, TextPosition,
     WriterQuadSerializer,
 };

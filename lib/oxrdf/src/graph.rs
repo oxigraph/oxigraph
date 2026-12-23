@@ -12,7 +12,7 @@
 //! graph.insert(triple.clone());
 //!
 //! // simple filter
-//! let results: Vec<_> = graph.triples_for_subject(&ex).collect();
+//! let results: Vec<_> = graph.triples_for_subject(&ex.clone().into()).collect();
 //! assert_eq!(vec![triple], results);
 //!
 //! // Print
@@ -25,17 +25,13 @@
 //!
 //! See also [`Dataset`] if you want to get support of multiple RDF graphs at the same time.
 
-use crate::dataset::*;
-pub use crate::dataset::{CanonicalizationAlgorithm, CanonicalizationHashAlgorithm};
+use crate::dataset::{GraphView, GraphViewIter, GraphViewMut};
 use crate::*;
 use std::fmt;
 
 /// An in-memory [RDF graph](https://www.w3.org/TR/rdf11-concepts/#dfn-rdf-graph).
 ///
 /// It can accommodate a fairly large number of triples (in the few millions).
-///
-/// <div class="warning">It interns the string and does not do any garbage collection yet:
-/// if you insert and remove a lot of different terms, memory will grow without any reduction.</div>
 ///
 /// Usage example:
 /// ```
@@ -49,7 +45,7 @@ use std::fmt;
 /// graph.insert(triple.clone());
 ///
 /// // simple filter
-/// let results: Vec<_> = graph.triples_for_subject(&ex).collect();
+/// let results: Vec<_> = graph.triples_for_subject(&ex.clone().into()).collect();
 /// assert_eq!(vec![triple], results);
 /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
 /// ```
@@ -64,107 +60,101 @@ impl Graph {
         Self::default()
     }
 
+    #[inline]
     fn graph(&self) -> GraphView<'_> {
-        self.dataset.graph(GraphNameRef::DefaultGraph)
+        self.dataset.graph(&GraphName::DefaultGraph)
     }
 
+    #[inline]
     fn graph_mut(&mut self) -> GraphViewMut<'_> {
-        self.dataset.graph_mut(GraphNameRef::DefaultGraph)
+        self.dataset.graph_mut(GraphName::DefaultGraph)
     }
 
     /// Returns all the triples contained by the graph.
+    #[inline]
     pub fn iter(&self) -> Iter<'_> {
         Iter {
             inner: self.graph().iter(),
         }
     }
 
-    pub fn triples_for_subject<'a, 'b>(
+    pub fn triples_for_subject<'a>(
         &'a self,
-        subject: impl Into<NamedOrBlankNodeRef<'b>>,
-    ) -> impl Iterator<Item = Triple> + 'a {
-        self.graph()
-            .triples_for_interned_subject(self.dataset.encoded_named_or_blank_node(subject))
+        subject: &NamedOrBlankNode,
+    ) -> impl Iterator<Item = Triple> + use<'a> {
+        self.graph().triples_for_subject(subject)
     }
 
-    pub fn objects_for_subject_predicate<'a, 'b>(
+    pub fn objects_for_subject_predicate<'a>(
         &'a self,
-        subject: impl Into<NamedOrBlankNodeRef<'b>>,
-        predicate: impl Into<NamedNodeRef<'b>>,
-    ) -> impl Iterator<Item = Term> + 'a {
-        self.graph().objects_for_interned_subject_predicate(
-            self.dataset.encoded_named_or_blank_node(subject),
-            self.dataset.encoded_named_node(predicate),
-        )
-    }
-
-    pub fn object_for_subject_predicate<'a, 'b>(
-        &'a self,
-        subject: impl Into<NamedOrBlankNodeRef<'b>>,
-        predicate: impl Into<NamedNodeRef<'b>>,
-    ) -> Option<Term> {
+        subject: &NamedOrBlankNode,
+        predicate: &NamedNode,
+    ) -> impl Iterator<Item = Term> + use<'a> {
         self.graph()
             .objects_for_subject_predicate(subject, predicate)
-            .next()
     }
 
-    pub fn predicates_for_subject_object<'a, 'b>(
-        &'a self,
-        subject: impl Into<NamedOrBlankNodeRef<'b>>,
-        object: impl Into<TermRef<'b>>,
-    ) -> impl Iterator<Item = NamedNode> + 'a {
-        self.graph().predicates_for_interned_subject_object(
-            self.dataset.encoded_named_or_blank_node(subject),
-            self.dataset.encoded_term(object),
-        )
-    }
-
-    pub fn triples_for_predicate<'a, 'b>(
-        &'a self,
-        predicate: impl Into<NamedNodeRef<'b>>,
-    ) -> impl Iterator<Item = Triple> + 'a {
+    pub fn object_for_subject_predicate(
+        &self,
+        subject: &NamedOrBlankNode,
+        predicate: &NamedNode,
+    ) -> Option<Term> {
         self.graph()
-            .triples_for_interned_predicate(self.dataset.encoded_named_node(predicate))
+            .object_for_subject_predicate(subject, predicate)
     }
 
-    pub fn subjects_for_predicate_object<'a, 'b>(
+    pub fn predicates_for_subject_object<'a>(
         &'a self,
-        predicate: impl Into<NamedNodeRef<'b>>,
-        object: impl Into<TermRef<'b>>,
-    ) -> impl Iterator<Item = NamedOrBlankNode> + 'a {
-        self.graph().subjects_for_interned_predicate_object(
-            self.dataset.encoded_named_node(predicate),
-            self.dataset.encoded_term(object),
-        )
+        subject: &NamedOrBlankNode,
+        object: &Term,
+    ) -> impl Iterator<Item = NamedNode> + use<'a> {
+        self.graph().predicates_for_subject_object(subject, object)
     }
 
-    pub fn subject_for_predicate_object<'a, 'b>(
+    pub fn triples_for_predicate<'a>(
         &'a self,
-        predicate: impl Into<NamedNodeRef<'b>>,
-        object: impl Into<TermRef<'b>>,
+        predicate: &NamedNode,
+    ) -> impl Iterator<Item = Triple> + use<'a> {
+        self.graph().triples_for_predicate(predicate)
+    }
+
+    pub fn subjects_for_predicate_object<'a>(
+        &'a self,
+        predicate: &NamedNode,
+        object: &Term,
+    ) -> impl Iterator<Item = NamedOrBlankNode> + use<'a> {
+        self.graph()
+            .subjects_for_predicate_object(predicate, object)
+    }
+
+    pub fn subject_for_predicate_object(
+        &self,
+        predicate: &NamedNode,
+        object: &Term,
     ) -> Option<NamedOrBlankNode> {
         self.graph().subject_for_predicate_object(predicate, object)
     }
 
-    pub fn triples_for_object<'a, 'b>(
+    pub fn triples_for_object<'a>(
         &'a self,
-        object: impl Into<TermRef<'b>>,
-    ) -> impl Iterator<Item = Triple> + 'a {
-        self.graph()
-            .triples_for_interned_object(self.dataset.encoded_term(object))
+        object: &Term,
+    ) -> impl Iterator<Item = Triple> + use<'a> {
+        self.graph().triples_for_object(object)
     }
 
     /// Checks if the graph contains the given triple.
-    pub fn contains<'a>(&self, triple: impl Into<TripleRef<'a>>) -> bool {
+    pub fn contains(&self, triple: &Triple) -> bool {
         self.graph().contains(triple)
     }
 
     /// Returns the number of triples in this graph.
+    #[inline]
     pub fn len(&self) -> usize {
         self.dataset.len()
     }
 
     /// Checks if this graph contains a triple.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.dataset.is_empty()
     }
@@ -175,47 +165,13 @@ impl Graph {
     }
 
     /// Removes a concrete triple from the graph.
-    pub fn remove<'a>(&mut self, triple: impl Into<TripleRef<'a>>) -> bool {
+    pub fn remove(&mut self, triple: &Triple) -> bool {
         self.graph_mut().remove(triple)
     }
 
     /// Clears the graph.
     pub fn clear(&mut self) {
         self.dataset.clear()
-    }
-
-    /// Canonicalizes the dataset by renaming blank nodes.
-    ///
-    /// Usage example ([Graph isomorphism](https://www.w3.org/TR/rdf11-concepts/#dfn-graph-isomorphism)):
-    /// ```
-    /// use oxrdf::graph::CanonicalizationAlgorithm;
-    /// use oxrdf::*;
-    ///
-    /// let iri = NamedNode::new("http://example.com")?;
-    ///
-    /// let mut graph1 = Graph::new();
-    /// let bnode1 = BlankNode::default();
-    /// graph1.insert(Triple::new(iri.clone(), iri.clone(), bnode1.clone()));
-    /// graph1.insert(Triple::new(bnode1, iri.clone(), iri.clone()));
-    ///
-    /// let mut graph2 = Graph::new();
-    /// let bnode2 = BlankNode::default();
-    /// graph2.insert(Triple::new(iri.clone(), iri.clone(), bnode2.clone()));
-    /// graph2.insert(Triple::new(bnode2, iri.clone(), iri));
-    ///
-    /// assert_ne!(graph1, graph2);
-    /// graph1.canonicalize(CanonicalizationAlgorithm::Unstable);
-    /// graph2.canonicalize(CanonicalizationAlgorithm::Unstable);
-    /// assert_eq!(graph1, graph2);
-    /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
-    /// ```
-    ///
-    /// <div class="warning">Blank node ids depends on the current shape of the graph. Adding a new quad might change the ids of a lot of blank nodes.
-    /// Hence, this canonization might not be suitable for diffs.</div>
-    ///
-    /// <div class="warning">This implementation worst-case complexity is in *O(b!)* with *b* the number of blank nodes in the input dataset.</div>
-    pub fn canonicalize(&mut self, algorithm: CanonicalizationAlgorithm) {
-        self.dataset.canonicalize(algorithm)
     }
 }
 
@@ -227,10 +183,23 @@ impl PartialEq for Graph {
 
 impl Eq for Graph {}
 
+impl IntoIterator for Graph {
+    type Item = Triple;
+    type IntoIter = IntoIter;
+
+    #[inline]
+    fn into_iter(self) -> IntoIter {
+        IntoIter {
+            inner: self.dataset.into_iter(),
+        }
+    }
+}
+
 impl<'a> IntoIterator for &'a Graph {
     type Item = Triple;
     type IntoIter = Iter<'a>;
 
+    #[inline]
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
@@ -264,7 +233,44 @@ pub struct Iter<'a> {
 impl Iterator for Iter<'_> {
     type Item = Triple;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         self.inner.next()
     }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+
+    #[inline]
+    fn count(self) -> usize {
+        self.inner.count()
+    }
 }
+
+/// Iterator returned when a [`Graph`] is consumed.
+pub struct IntoIter {
+    inner: dataset::IntoIter,
+}
+
+impl Iterator for IntoIter {
+    type Item = Triple;
+
+    #[inline]
+    fn next(&mut self) -> Option<Triple> {
+        self.inner.next().map(Triple::from)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+
+    #[inline]
+    fn count(self) -> usize {
+        self.inner.count()
+    }
+}
+
+impl ExactSizeIterator for IntoIter {}

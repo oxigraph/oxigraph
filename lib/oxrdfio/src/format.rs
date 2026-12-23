@@ -1,4 +1,5 @@
 use oxjsonld::{JsonLdProfile, JsonLdProfileSet};
+use std::borrow::Cow;
 use std::fmt;
 
 /// RDF serialization formats.
@@ -55,22 +56,28 @@ impl RdfFormat {
     /// assert_eq!(RdfFormat::NTriples.media_type(), "application/n-triples")
     /// ```
     #[inline]
-    pub const fn media_type(self) -> &'static str {
+    pub fn media_type(self) -> Cow<'static, str> {
         match self {
             Self::JsonLd { profile } => {
-                // TODO: more combinations
-                if profile.contains(JsonLdProfile::Streaming) {
-                    "application/ld+json;profile=http://www.w3.org/ns/json-ld#streaming"
+                let profiles = profile
+                    .into_iter()
+                    .map(JsonLdProfile::iri)
+                    .collect::<Vec<_>>();
+                if profiles.is_empty() {
+                    Cow::Borrowed("application/ld+json")
                 } else {
-                    "application/ld+json"
+                    Cow::Owned(format!(
+                        "application/ld+json;profile=\"{}\"",
+                        profiles.join(" ")
+                    ))
                 }
             }
-            Self::N3 => "text/n3",
-            Self::NQuads => "application/n-quads",
-            Self::NTriples => "application/n-triples",
-            Self::RdfXml => "application/rdf+xml",
-            Self::TriG => "application/trig",
-            Self::Turtle => "text/turtle",
+            Self::N3 => Cow::Borrowed("text/n3"),
+            Self::NQuads => Cow::Borrowed("application/n-quads"),
+            Self::NTriples => Cow::Borrowed("application/n-triples"),
+            Self::RdfXml => Cow::Borrowed("application/rdf+xml"),
+            Self::TriG => Cow::Borrowed("application/trig"),
+            Self::Turtle => Cow::Borrowed("text/turtle"),
         }
     }
 

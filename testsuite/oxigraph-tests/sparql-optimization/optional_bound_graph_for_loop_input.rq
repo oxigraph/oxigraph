@@ -1,0 +1,4 @@
+SELECT * WHERE {
+    BIND(<urn:g:0> AS ?g)
+    OPTIONAL { GRAPH ?g { ?s ?p ?o } }
+}

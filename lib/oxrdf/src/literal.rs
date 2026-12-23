@@ -1,9 +1,9 @@
-use crate::named_node::{NamedNode, NamedNodeRef};
+use crate::named_node::NamedNode;
 use crate::vocab::{rdf, xsd};
 use oxilangtag::{LanguageTag, LanguageTagParseError};
 #[cfg(feature = "oxsdatatypes")]
 use oxsdatatypes::*;
-use oxstr::OxString;
+use oxstr::{OxString, oxformat};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::fmt;
@@ -18,25 +18,22 @@ static RDF_DIR_LANG_STRING: NamedNode = rdf::DIR_LANG_STRING;
 ///
 /// The default string formatter is returning an N-Triples, Turtle, and SPARQL compatible representation:
 /// ```
-/// # use oxilangtag::LanguageTagParseError;
+/// # use std::error::Error;
 /// use oxrdf::Literal;
 /// use oxrdf::vocab::xsd;
 ///
-/// assert_eq!(
-///     "\"foo\\nbar\"",
-///     Literal::new_simple_literal("foo\nbar").to_string()
-/// );
+/// assert_eq!("\"foo\\nbar\"", Literal::from("foo\nbar").to_string());
 ///
 /// assert_eq!(
 ///     r#""1999-01-01"^^<http://www.w3.org/2001/XMLSchema#date>"#,
-///     Literal::new_typed_literal("1999-01-01", xsd::DATE).to_string()
+///     Literal::new_typed("1999-01-01", xsd::DATE)?.to_string()
 /// );
 ///
 /// assert_eq!(
 ///     r#""foo"@en"#,
-///     Literal::new_language_tagged_literal("foo", "en")?.to_string()
+///     Literal::new_language_tagged("foo", "en")?.to_string()
 /// );
-/// # Result::<_, LanguageTagParseError>::Ok(())
+/// # Result::<_, Box<dyn Error>>::Ok(())
 /// ```
 #[derive(Eq, PartialEq, Debug, Clone, Hash)]
 pub struct Literal(LiteralContent);
@@ -61,15 +58,32 @@ enum LiteralContent {
 }
 
 impl Literal {
-    /// Builds an RDF [simple literal](https://www.w3.org/TR/rdf11-concepts/#dfn-simple-literal).
+    /// Builds an RDF [literal](https://www.w3.org/TR/rdf11-concepts/#dfn-literal) with a [datatype](https://www.w3.org/TR/rdf11-concepts/#dfn-datatype-iri).
+    ///
+    /// Returns an error for `rdf:langString` and, with the `rdf-12` feature, `rdf:dirLangString`.
     #[inline]
-    pub fn new_simple_literal(value: impl Into<OxString>) -> Self {
-        Self(LiteralContent::String(value.into()))
+    pub fn new_typed(
+        value: impl Into<OxString>,
+        datatype: impl Into<NamedNode>,
+    ) -> Result<Self, MalformedLanguageTaggedLiteral> {
+        let datatype = datatype.into();
+        if datatype == rdf::LANG_STRING {
+            return Err(MalformedLanguageTaggedLiteral);
+        }
+        #[cfg(feature = "rdf-12")]
+        if datatype == rdf::DIR_LANG_STRING {
+            return Err(MalformedLanguageTaggedLiteral);
+        }
+        Ok(Self::new_typed_unchecked(value, datatype))
     }
 
     /// Builds an RDF [literal](https://www.w3.org/TR/rdf11-concepts/#dfn-literal) with a [datatype](https://www.w3.org/TR/rdf11-concepts/#dfn-datatype-iri).
+    ///
+    /// It is the responsibility of the caller to check that `datatype` is not `rdf:langString` or `rdf:dirLangString`.
+    ///
+    /// [`Literal::new_typed`] is a safe version of this constructor and should be used for untrusted data.
     #[inline]
-    pub fn new_typed_literal(value: impl Into<OxString>, datatype: impl Into<NamedNode>) -> Self {
+    pub fn new_typed_unchecked(value: impl Into<OxString>, datatype: impl Into<NamedNode>) -> Self {
         let value = value.into();
         let datatype = datatype.into();
         Self(if datatype == xsd::STRING {
@@ -81,7 +95,7 @@ impl Literal {
 
     /// Builds an RDF [language-tagged string](https://www.w3.org/TR/rdf11-concepts/#dfn-language-tagged-string).
     #[inline]
-    pub fn new_language_tagged_literal(
+    pub fn new_language_tagged(
         value: impl Into<OxString>,
         language: impl Into<OxString>,
     ) -> Result<Self, LanguageTagParseError> {
@@ -89,7 +103,7 @@ impl Literal {
         if !language.bytes().all(|b| b.is_ascii_lowercase()) {
             language.make_mut().make_ascii_lowercase();
         }
-        Ok(Self::new_language_tagged_literal_unchecked(
+        Ok(Self::new_language_tagged_unchecked(
             value,
             LanguageTag::parse(language)?.into_inner(),
         ))
@@ -101,9 +115,9 @@ impl Literal {
     /// is valid [BCP47](https://tools.ietf.org/html/bcp47) language tag,
     /// and is lowercase.
     ///
-    /// [`Literal::new_language_tagged_literal`] is a safe version of this constructor and should be used for untrusted data.
+    /// [`Literal::new_language_tagged`] is a safe version of this constructor and should be used for untrusted data.
     #[inline]
-    pub fn new_language_tagged_literal_unchecked(
+    pub fn new_language_tagged_unchecked(
         value: impl Into<OxString>,
         language: impl Into<OxString>,
     ) -> Self {
@@ -116,7 +130,7 @@ impl Literal {
     /// Builds an RDF [directional language-tagged string](https://www.w3.org/TR/rdf12-concepts/#dfn-dir-lang-string).
     #[cfg(feature = "rdf-12")]
     #[inline]
-    pub fn new_directional_language_tagged_literal(
+    pub fn new_directional_language_tagged(
         value: impl Into<OxString>,
         language: impl Into<OxString>,
         direction: impl Into<BaseDirection>,
@@ -125,7 +139,7 @@ impl Literal {
         if !language.bytes().all(|b| b.is_ascii_lowercase()) {
             language.make_mut().make_ascii_lowercase();
         }
-        Ok(Self::new_directional_language_tagged_literal_unchecked(
+        Ok(Self::new_directional_language_tagged_unchecked(
             value,
             LanguageTag::parse(language)?.into_inner(),
             direction,
@@ -138,10 +152,10 @@ impl Literal {
     /// is valid [BCP47](https://tools.ietf.org/html/bcp47) language tag,
     /// and is lowercase.
     ///
-    /// [`Literal::new_language_tagged_literal`] is a safe version of this constructor and should be used for untrusted data.
+    /// [`Literal::new_directional_language_tagged`] is a safe version of this constructor and should be used for untrusted data.
     #[cfg(feature = "rdf-12")]
     #[inline]
-    pub fn new_directional_language_tagged_literal_unchecked(
+    pub fn new_directional_language_tagged_unchecked(
         value: impl Into<OxString>,
         language: impl Into<OxString>,
         direction: impl Into<BaseDirection>,
@@ -153,10 +167,68 @@ impl Literal {
         })
     }
 
+    #[deprecated(note = "Use Literal::from with a string instead")]
+    #[inline]
+    pub fn new_simple_literal(value: impl Into<OxString>) -> Self {
+        Self::from(value.into())
+    }
+
+    #[deprecated(note = "Use Literal::new_typed instead")]
+    #[inline]
+    pub fn new_typed_literal(value: impl Into<OxString>, datatype: impl Into<NamedNode>) -> Self {
+        Self::new_typed_unchecked(value, datatype)
+    }
+
+    #[deprecated(note = "Use Literal::new_language_tagged instead")]
+    #[inline]
+    pub fn new_language_tagged_literal(
+        value: impl Into<OxString>,
+        language: impl Into<OxString>,
+    ) -> Result<Self, LanguageTagParseError> {
+        Self::new_language_tagged(value, language)
+    }
+
+    #[deprecated(note = "Use Literal::new_language_tagged_unchecked instead")]
+    #[inline]
+    pub fn new_language_tagged_literal_unchecked(
+        value: impl Into<OxString>,
+        language: impl Into<OxString>,
+    ) -> Self {
+        Self::new_language_tagged_unchecked(value, language)
+    }
+
+    #[cfg(feature = "rdf-12")]
+    #[deprecated(note = "Use Literal::new_directional_language_tagged instead")]
+    #[inline]
+    pub fn new_directional_language_tagged_literal(
+        value: impl Into<OxString>,
+        language: impl Into<OxString>,
+        direction: impl Into<BaseDirection>,
+    ) -> Result<Self, LanguageTagParseError> {
+        Self::new_directional_language_tagged(value, language, direction)
+    }
+
+    #[cfg(feature = "rdf-12")]
+    #[deprecated(note = "Use Literal::new_directional_language_tagged_unchecked instead")]
+    #[inline]
+    pub fn new_directional_language_tagged_literal_unchecked(
+        value: impl Into<OxString>,
+        language: impl Into<OxString>,
+        direction: impl Into<BaseDirection>,
+    ) -> Self {
+        Self::new_directional_language_tagged_unchecked(value, language, direction)
+    }
+
     /// The literal [lexical form](https://www.w3.org/TR/rdf11-concepts/#dfn-lexical-form).
     #[inline]
     pub fn value(&self) -> &str {
-        self.as_ref().value()
+        match &self.0 {
+            LiteralContent::String(value)
+            | LiteralContent::TypedLiteral { value, .. }
+            | LiteralContent::LanguageTaggedString { value, .. } => value,
+            #[cfg(feature = "rdf-12")]
+            LiteralContent::DirectionalLanguageTaggedString { value, .. } => value,
+        }
     }
 
     /// The literal [lexical form](https://www.w3.org/TR/rdf11-concepts/#dfn-lexical-form).
@@ -177,7 +249,12 @@ impl Literal {
     /// They are normalized to lowercase by this implementation.
     #[inline]
     pub fn language(&self) -> Option<&str> {
-        self.as_ref().language()
+        match &self.0 {
+            LiteralContent::LanguageTaggedString { language, .. } => Some(language),
+            #[cfg(feature = "rdf-12")]
+            LiteralContent::DirectionalLanguageTaggedString { language, .. } => Some(language),
+            _ => None,
+        }
     }
 
     /// The literal [base direction](https://www.w3.org/TR/rdf12-concepts/#dfn-base-direction) if it is a [directional language-tagged string](https://www.w3.org/TR/rdf12-concepts/#dfn-base-direction).
@@ -186,7 +263,11 @@ impl Literal {
     #[cfg(feature = "rdf-12")]
     #[inline]
     pub fn direction(&self) -> Option<BaseDirection> {
-        self.as_ref().direction()
+        if let LiteralContent::DirectionalLanguageTaggedString { direction, .. } = &self.0 {
+            Some(*direction)
+        } else {
+            None
+        }
     }
 
     /// The literal [datatype](https://www.w3.org/TR/rdf11-concepts/#dfn-datatype-iri).
@@ -202,30 +283,6 @@ impl Literal {
             LiteralContent::DirectionalLanguageTaggedString { .. } => &RDF_DIR_LANG_STRING,
             LiteralContent::TypedLiteral { datatype, .. } => datatype,
         }
-    }
-
-    #[inline]
-    pub fn as_ref(&self) -> LiteralRef<'_> {
-        LiteralRef(match &self.0 {
-            LiteralContent::String(value) => LiteralRefContent::String(value),
-            LiteralContent::LanguageTaggedString { value, language } => {
-                LiteralRefContent::LanguageTaggedString { value, language }
-            }
-            #[cfg(feature = "rdf-12")]
-            LiteralContent::DirectionalLanguageTaggedString {
-                value,
-                language,
-                direction,
-            } => LiteralRefContent::DirectionalLanguageTaggedString {
-                value,
-                language,
-                direction: *direction,
-            },
-            LiteralContent::TypedLiteral { value, datatype } => LiteralRefContent::TypedLiteral {
-                value,
-                datatype: datatype.as_ref(),
-            },
-        })
     }
 
     /// Extract components from this literal (value, datatype, language tag and base direction).
@@ -270,21 +327,41 @@ impl Literal {
 impl fmt::Display for Literal {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.as_ref().fmt(f)
+        match &self.0 {
+            LiteralContent::String(value) => print_quoted_str(value, f),
+            LiteralContent::LanguageTaggedString { value, language } => {
+                print_quoted_str(value, f)?;
+                f.write_char('@')?;
+                f.write_str(language)
+            }
+            #[cfg(feature = "rdf-12")]
+            LiteralContent::DirectionalLanguageTaggedString {
+                value,
+                language,
+                direction,
+            } => {
+                print_quoted_str(value, f)?;
+                write!(f, "@{language}--{direction}")
+            }
+            LiteralContent::TypedLiteral { value, datatype } => {
+                print_quoted_str(value, f)?;
+                write!(f, "^^{datatype}")
+            }
+        }
     }
 }
 
-impl<'a> From<&'a str> for Literal {
+impl From<&'static str> for Literal {
     #[inline]
-    fn from(value: &'a str) -> Self {
-        Self(LiteralContent::String(OxString::new_owned(value)))
+    fn from(value: &'static str) -> Self {
+        OxString::from(value).into()
     }
 }
 
 impl From<String> for Literal {
     #[inline]
     fn from(value: String) -> Self {
-        Self::new_simple_literal(value)
+        OxString::from(value).into()
     }
 }
 
@@ -298,91 +375,67 @@ impl From<OxString> for Literal {
 impl From<bool> for Literal {
     #[inline]
     fn from(value: bool) -> Self {
-        Self(LiteralContent::TypedLiteral {
-            value: if value { "true" } else { "false" }.into(),
-            datatype: xsd::BOOLEAN,
-        })
+        Literal::new_typed_unchecked(if value { "true" } else { "false" }, xsd::BOOLEAN)
     }
 }
 
 impl From<i128> for Literal {
     #[inline]
     fn from(value: i128) -> Self {
-        Self(LiteralContent::TypedLiteral {
-            value: value.to_string().into(),
-            datatype: xsd::INTEGER,
-        })
+        Literal::new_typed_unchecked(oxformat!("{value}"), xsd::INTEGER)
     }
 }
 
 impl From<i64> for Literal {
     #[inline]
     fn from(value: i64) -> Self {
-        Self(LiteralContent::TypedLiteral {
-            value: value.to_string().into(),
-            datatype: xsd::INTEGER,
-        })
+        Literal::new_typed_unchecked(oxformat!("{value}"), xsd::INTEGER)
     }
 }
 
 impl From<i32> for Literal {
     #[inline]
     fn from(value: i32) -> Self {
-        Self(LiteralContent::TypedLiteral {
-            value: value.to_string().into(),
-            datatype: xsd::INTEGER,
-        })
+        Literal::new_typed_unchecked(oxformat!("{value}"), xsd::INTEGER)
     }
 }
 
 impl From<i16> for Literal {
     #[inline]
     fn from(value: i16) -> Self {
-        Self(LiteralContent::TypedLiteral {
-            value: value.to_string().into(),
-            datatype: xsd::INTEGER,
-        })
+        Literal::new_typed_unchecked(oxformat!("{value}"), xsd::INTEGER)
     }
 }
 
 impl From<u64> for Literal {
     #[inline]
     fn from(value: u64) -> Self {
-        Self(LiteralContent::TypedLiteral {
-            value: value.to_string().into(),
-            datatype: xsd::INTEGER,
-        })
+        Literal::new_typed_unchecked(oxformat!("{value}"), xsd::INTEGER)
     }
 }
 
 impl From<u32> for Literal {
     #[inline]
     fn from(value: u32) -> Self {
-        Self(LiteralContent::TypedLiteral {
-            value: value.to_string().into(),
-            datatype: xsd::INTEGER,
-        })
+        Literal::new_typed_unchecked(oxformat!("{value}"), xsd::INTEGER)
     }
 }
 
 impl From<u16> for Literal {
     #[inline]
     fn from(value: u16) -> Self {
-        Self(LiteralContent::TypedLiteral {
-            value: value.to_string().into(),
-            datatype: xsd::INTEGER,
-        })
+        Literal::new_typed_unchecked(oxformat!("{value}"), xsd::INTEGER)
     }
 }
 
 impl From<f32> for Literal {
     #[inline]
     fn from(value: f32) -> Self {
-        Self(LiteralContent::TypedLiteral {
-            value: {
+        Literal::new_typed_unchecked(
+            {
                 #[cfg(feature = "oxsdatatypes")]
                 {
-                    Float::from(value).to_string().into()
+                    oxformat!("{}", Float::from(value))
                 }
                 #[cfg(not(feature = "oxsdatatypes"))]
                 if value == f32::INFINITY {
@@ -390,22 +443,22 @@ impl From<f32> for Literal {
                 } else if value == f32::NEG_INFINITY {
                     OxString::new("-INF")
                 } else {
-                    value.to_string().into()
+                    oxformat!("{value}")
                 }
             },
-            datatype: xsd::FLOAT,
-        })
+            xsd::FLOAT,
+        )
     }
 }
 
 impl From<f64> for Literal {
     #[inline]
     fn from(value: f64) -> Self {
-        Self(LiteralContent::TypedLiteral {
-            value: {
+        Literal::new_typed_unchecked(
+            {
                 #[cfg(feature = "oxsdatatypes")]
                 {
-                    Double::from(value).to_string().into()
+                    oxformat!("{}", Double::from(value))
                 }
                 #[cfg(not(feature = "oxsdatatypes"))]
                 if value == f64::INFINITY {
@@ -413,11 +466,11 @@ impl From<f64> for Literal {
                 } else if value == f64::NEG_INFINITY {
                     OxString::new("-INF")
                 } else {
-                    value.to_string().into()
+                    oxformat!("{value}")
                 }
             },
-            datatype: xsd::DOUBLE,
-        })
+            xsd::DOUBLE,
+        )
     }
 }
 
@@ -433,7 +486,7 @@ impl From<Boolean> for Literal {
 impl From<Float> for Literal {
     #[inline]
     fn from(value: Float) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::FLOAT)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::FLOAT)
     }
 }
 
@@ -441,7 +494,7 @@ impl From<Float> for Literal {
 impl From<Double> for Literal {
     #[inline]
     fn from(value: Double) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::DOUBLE)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::DOUBLE)
     }
 }
 
@@ -449,7 +502,7 @@ impl From<Double> for Literal {
 impl From<Integer> for Literal {
     #[inline]
     fn from(value: Integer) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::INTEGER)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::INTEGER)
     }
 }
 
@@ -457,7 +510,7 @@ impl From<Integer> for Literal {
 impl From<Decimal> for Literal {
     #[inline]
     fn from(value: Decimal) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::DECIMAL)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::DECIMAL)
     }
 }
 
@@ -465,7 +518,7 @@ impl From<Decimal> for Literal {
 impl From<DateTime> for Literal {
     #[inline]
     fn from(value: DateTime) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::DATE_TIME)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::DATE_TIME)
     }
 }
 
@@ -473,7 +526,7 @@ impl From<DateTime> for Literal {
 impl From<Time> for Literal {
     #[inline]
     fn from(value: Time) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::TIME)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::TIME)
     }
 }
 
@@ -481,7 +534,7 @@ impl From<Time> for Literal {
 impl From<Date> for Literal {
     #[inline]
     fn from(value: Date) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::DATE)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::DATE)
     }
 }
 
@@ -489,7 +542,7 @@ impl From<Date> for Literal {
 impl From<GYearMonth> for Literal {
     #[inline]
     fn from(value: GYearMonth) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::G_YEAR_MONTH)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::G_YEAR_MONTH)
     }
 }
 
@@ -497,7 +550,7 @@ impl From<GYearMonth> for Literal {
 impl From<GYear> for Literal {
     #[inline]
     fn from(value: GYear) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::G_YEAR)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::G_YEAR)
     }
 }
 
@@ -505,7 +558,7 @@ impl From<GYear> for Literal {
 impl From<GMonthDay> for Literal {
     #[inline]
     fn from(value: GMonthDay) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::G_MONTH_DAY)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::G_MONTH_DAY)
     }
 }
 
@@ -513,7 +566,7 @@ impl From<GMonthDay> for Literal {
 impl From<GMonth> for Literal {
     #[inline]
     fn from(value: GMonth) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::G_MONTH)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::G_MONTH)
     }
 }
 
@@ -521,7 +574,7 @@ impl From<GMonth> for Literal {
 impl From<GDay> for Literal {
     #[inline]
     fn from(value: GDay) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::G_DAY)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::G_DAY)
     }
 }
 
@@ -529,7 +582,7 @@ impl From<GDay> for Literal {
 impl From<Duration> for Literal {
     #[inline]
     fn from(value: Duration) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::DURATION)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::DURATION)
     }
 }
 
@@ -537,7 +590,7 @@ impl From<Duration> for Literal {
 impl From<YearMonthDuration> for Literal {
     #[inline]
     fn from(value: YearMonthDuration) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::YEAR_MONTH_DURATION)
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::YEAR_MONTH_DURATION)
     }
 }
 
@@ -545,241 +598,7 @@ impl From<YearMonthDuration> for Literal {
 impl From<DayTimeDuration> for Literal {
     #[inline]
     fn from(value: DayTimeDuration) -> Self {
-        Self::new_typed_literal(value.to_string(), xsd::DAY_TIME_DURATION)
-    }
-}
-
-/// A borrowed RDF [literal](https://www.w3.org/TR/rdf11-concepts/#dfn-literal).
-///
-/// The default string formatter is returning an N-Triples, Turtle, and SPARQL compatible representation:
-/// ```
-/// use oxrdf::LiteralRef;
-/// use oxrdf::vocab::xsd;
-///
-/// assert_eq!(
-///     "\"foo\\nbar\"",
-///     LiteralRef::new_simple_literal("foo\nbar").to_string()
-/// );
-///
-/// assert_eq!(
-///     r#""1999-01-01"^^<http://www.w3.org/2001/XMLSchema#date>"#,
-///     LiteralRef::new_typed_literal("1999-01-01", xsd::DATE.as_ref()).to_string()
-/// );
-/// ```
-#[derive(Eq, PartialEq, Debug, Clone, Copy, Hash)]
-pub struct LiteralRef<'a>(LiteralRefContent<'a>);
-
-#[derive(PartialEq, Eq, Debug, Clone, Copy, Hash)]
-enum LiteralRefContent<'a> {
-    String(&'a str),
-    LanguageTaggedString {
-        value: &'a str,
-        language: &'a str,
-    },
-    #[cfg(feature = "rdf-12")]
-    DirectionalLanguageTaggedString {
-        value: &'a str,
-        language: &'a str,
-        direction: BaseDirection,
-    },
-    TypedLiteral {
-        value: &'a str,
-        datatype: NamedNodeRef<'a>,
-    },
-}
-
-impl<'a> LiteralRef<'a> {
-    /// Builds an RDF [simple literal](https://www.w3.org/TR/rdf11-concepts/#dfn-simple-literal).
-    #[inline]
-    pub const fn new_simple_literal(value: &'a str) -> Self {
-        LiteralRef(LiteralRefContent::String(value))
-    }
-
-    /// Builds an RDF [literal](https://www.w3.org/TR/rdf11-concepts/#dfn-literal) with a [datatype](https://www.w3.org/TR/rdf11-concepts/#dfn-datatype-iri).
-    #[inline]
-    pub fn new_typed_literal(value: &'a str, datatype: impl Into<NamedNodeRef<'a>>) -> Self {
-        let datatype = datatype.into();
-        LiteralRef(if datatype == xsd::STRING {
-            LiteralRefContent::String(value)
-        } else {
-            LiteralRefContent::TypedLiteral { value, datatype }
-        })
-    }
-
-    /// Builds an RDF [language-tagged string](https://www.w3.org/TR/rdf11-concepts/#dfn-language-tagged-string).
-    ///
-    /// It is the responsibility of the caller to check that `language`
-    /// is valid [BCP47](https://tools.ietf.org/html/bcp47) language tag,
-    /// and is lowercase.
-    ///
-    /// [`Literal::new_language_tagged_literal`] is a safe version of this constructor and should be used for untrusted data.
-    #[inline]
-    pub const fn new_language_tagged_literal_unchecked(value: &'a str, language: &'a str) -> Self {
-        LiteralRef(LiteralRefContent::LanguageTaggedString { value, language })
-    }
-
-    /// Builds an RDF [directional language-tagged string](https://www.w3.org/TR/rdf12-concepts/#dfn-dir-lang-string).
-    ///
-    /// It is the responsibility of the caller to check that `language`
-    /// is valid [BCP47](https://tools.ietf.org/html/bcp47) language tag,
-    /// and is lowercase.
-    ///
-    /// [`Literal::new_directional_language_tagged_literal`] is a safe version of this constructor and should be used for untrusted data.
-    #[cfg(feature = "rdf-12")]
-    #[inline]
-    pub const fn new_directional_language_tagged_literal_unchecked(
-        value: &'a str,
-        language: &'a str,
-        direction: BaseDirection,
-    ) -> Self {
-        LiteralRef(LiteralRefContent::DirectionalLanguageTaggedString {
-            value,
-            language,
-            direction,
-        })
-    }
-
-    /// The literal [lexical form](https://www.w3.org/TR/rdf11-concepts/#dfn-lexical-form)
-    #[inline]
-    pub const fn value(self) -> &'a str {
-        match self.0 {
-            LiteralRefContent::String(value)
-            | LiteralRefContent::LanguageTaggedString { value, .. }
-            | LiteralRefContent::TypedLiteral { value, .. } => value,
-            #[cfg(feature = "rdf-12")]
-            LiteralRefContent::DirectionalLanguageTaggedString { value, .. } => value,
-        }
-    }
-
-    /// The literal [language tag](https://www.w3.org/TR/rdf11-concepts/#dfn-language-tag) if it is a [language-tagged string](https://www.w3.org/TR/rdf11-concepts/#dfn-language-tagged-string).
-    ///
-    /// Language tags are defined by the [BCP47](https://tools.ietf.org/html/bcp47).
-    /// They are normalized to lowercase by this implementation.
-    #[inline]
-    pub const fn language(self) -> Option<&'a str> {
-        match self.0 {
-            LiteralRefContent::LanguageTaggedString { language, .. } => Some(language),
-            #[cfg(feature = "rdf-12")]
-            LiteralRefContent::DirectionalLanguageTaggedString { language, .. } => Some(language),
-            _ => None,
-        }
-    }
-
-    /// The literal [base direction](https://www.w3.org/TR/rdf12-concepts/#dfn-base-direction) if it is a [directional language-tagged string](https://www.w3.org/TR/rdf12-concepts/#dfn-base-direction).
-    ///
-    /// The two possible base directions are left-to-right (`ltr`) and right-to-left (`rtl`).
-    #[cfg(feature = "rdf-12")]
-    #[inline]
-    pub const fn direction(self) -> Option<BaseDirection> {
-        match self.0 {
-            LiteralRefContent::DirectionalLanguageTaggedString { direction, .. } => Some(direction),
-            _ => None,
-        }
-    }
-
-    /// The literal [datatype](https://www.w3.org/TR/rdf11-concepts/#dfn-datatype-iri).
-    ///
-    /// The datatype of [language-tagged string](https://www.w3.org/TR/rdf11-concepts/#dfn-language-tagged-string) is always [rdf:langString](https://www.w3.org/TR/rdf11-concepts/#dfn-language-tagged-string).
-    /// The datatype of [simple literals](https://www.w3.org/TR/rdf11-concepts/#dfn-simple-literal) is [xsd:string](https://www.w3.org/TR/xmlschema11-2/#string).
-    #[inline]
-    pub const fn datatype(self) -> NamedNodeRef<'a> {
-        match self.0 {
-            LiteralRefContent::String(_) => XSD_STRING.as_ref(),
-            LiteralRefContent::LanguageTaggedString { .. } => RDF_LANG_STRING.as_ref(),
-            #[cfg(feature = "rdf-12")]
-            LiteralRefContent::DirectionalLanguageTaggedString { .. } => {
-                RDF_DIR_LANG_STRING.as_ref()
-            }
-            LiteralRefContent::TypedLiteral { datatype, .. } => datatype,
-        }
-    }
-
-    #[inline]
-    pub fn into_owned(self) -> Literal {
-        Literal(match self.0 {
-            LiteralRefContent::String(value) => LiteralContent::String(OxString::new_owned(value)),
-            LiteralRefContent::LanguageTaggedString { value, language } => {
-                LiteralContent::LanguageTaggedString {
-                    value: OxString::new_owned(value),
-                    language: OxString::new_owned(language),
-                }
-            }
-            #[cfg(feature = "rdf-12")]
-            LiteralRefContent::DirectionalLanguageTaggedString {
-                value,
-                language,
-                direction,
-            } => LiteralContent::DirectionalLanguageTaggedString {
-                value: OxString::new_owned(value),
-                language: OxString::new_owned(language),
-                direction,
-            },
-            LiteralRefContent::TypedLiteral { value, datatype } => LiteralContent::TypedLiteral {
-                value: OxString::new_owned(value),
-                datatype: datatype.into_owned(),
-            },
-        })
-    }
-}
-
-impl fmt::Display for LiteralRef<'_> {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            LiteralRefContent::String(value) => print_quoted_str(value, f),
-            LiteralRefContent::LanguageTaggedString { value, language } => {
-                print_quoted_str(value, f)?;
-                write!(f, "@{language}")
-            }
-            #[cfg(feature = "rdf-12")]
-            LiteralRefContent::DirectionalLanguageTaggedString {
-                value,
-                language,
-                direction,
-            } => {
-                print_quoted_str(value, f)?;
-                write!(f, "@{language}--{direction}")
-            }
-            LiteralRefContent::TypedLiteral { value, datatype } => {
-                print_quoted_str(value, f)?;
-                write!(f, "^^{datatype}")
-            }
-        }
-    }
-}
-
-impl<'a> From<&'a Literal> for LiteralRef<'a> {
-    #[inline]
-    fn from(node: &'a Literal) -> Self {
-        node.as_ref()
-    }
-}
-
-impl<'a> From<LiteralRef<'a>> for Literal {
-    #[inline]
-    fn from(node: LiteralRef<'a>) -> Self {
-        node.into_owned()
-    }
-}
-
-impl<'a> From<&'a str> for LiteralRef<'a> {
-    #[inline]
-    fn from(value: &'a str) -> Self {
-        LiteralRef(LiteralRefContent::String(value))
-    }
-}
-
-impl PartialEq<Literal> for LiteralRef<'_> {
-    #[inline]
-    fn eq(&self, other: &Literal) -> bool {
-        *self == other.as_ref()
-    }
-}
-
-impl PartialEq<LiteralRef<'_>> for Literal {
-    #[inline]
-    fn eq(&self, other: &LiteralRef<'_>) -> bool {
-        self.as_ref() == *other
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::DAY_TIME_DURATION)
     }
 }
 
@@ -831,14 +650,6 @@ impl fmt::Display for BaseDirection {
 impl Serialize for Literal {
     #[inline]
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.as_ref().serialize(serializer)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl Serialize for LiteralRef<'_> {
-    #[inline]
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[expect(clippy::struct_field_names)]
         #[derive(Serialize)]
         #[serde(rename = "Literal")]
@@ -852,38 +663,15 @@ impl Serialize for LiteralRef<'_> {
             #[serde(skip_serializing_if = "Option::is_none")]
             datatype: Option<&'a str>,
         }
-        match self.0 {
-            LiteralRefContent::String(value) => Value {
-                value,
-                language: None,
-                #[cfg(feature = "rdf-12")]
-                direction: None,
-                datatype: None,
-            },
-            LiteralRefContent::LanguageTaggedString { value, language } => Value {
-                value,
-                language: Some(language),
-                #[cfg(feature = "rdf-12")]
-                direction: None,
-                datatype: None,
-            },
+        Value {
+            value: self.value(),
+            language: self.language(),
             #[cfg(feature = "rdf-12")]
-            LiteralRefContent::DirectionalLanguageTaggedString {
-                value,
-                language,
-                direction,
-            } => Value {
-                value,
-                language: Some(language),
-                direction: Some(direction),
-                datatype: None,
-            },
-            LiteralRefContent::TypedLiteral { value, datatype } => Value {
-                value,
-                language: None,
-                #[cfg(feature = "rdf-12")]
-                direction: None,
-                datatype: Some(datatype.as_str()),
+            direction: self.direction(),
+            datatype: if let LiteralContent::TypedLiteral { datatype, .. } = &self.0 {
+                Some(datatype.as_str())
+            } else {
+                None
             },
         }
         .serialize(serializer)
@@ -916,22 +704,23 @@ impl<'de> Deserialize<'de> for Literal {
         if let Some(language) = language {
             #[cfg(feature = "rdf-12")]
             if let Some(direction) = direction {
-                return Literal::new_directional_language_tagged_literal(
-                    value, language, direction,
-                )
-                .map_err(de::Error::custom);
+                return Literal::new_directional_language_tagged(value, language, direction)
+                    .map_err(de::Error::custom);
             }
-            Literal::new_language_tagged_literal(value, language).map_err(de::Error::custom)
+            Literal::new_language_tagged(value, language).map_err(de::Error::custom)
         } else if let Some(datatype) = datatype {
-            Ok(Literal::new_typed_literal(
-                value,
-                NamedNode::new(datatype).map_err(de::Error::custom)?,
-            ))
+            Literal::new_typed(value, NamedNode::new(datatype).map_err(de::Error::custom)?)
+                .map_err(de::Error::custom)
         } else {
-            Ok(Literal::new_simple_literal(value))
+            Ok(value.into())
         }
     }
 }
+
+/// Error returned by [`Literal::new_typed`] when used with `rdf:langString` or `rdf:dirLangString`.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("rdf:langString and rdf:dirLangString literals must have a language tag")]
+pub struct MalformedLanguageTaggedLiteral;
 
 #[cfg(test)]
 mod tests {
@@ -940,21 +729,16 @@ mod tests {
     #[test]
     fn test_simple_literal_equality() {
         assert_eq!(
-            Literal::new_simple_literal("foo"),
-            Literal::new_typed_literal("foo", xsd::STRING)
+            Literal::from("foo"),
+            Literal::new_typed_unchecked("foo", xsd::STRING)
         );
-        assert_eq!(
-            Literal::new_simple_literal("foo"),
-            LiteralRef::new_typed_literal("foo", xsd::STRING.as_ref())
-        );
-        assert_eq!(
-            LiteralRef::new_simple_literal("foo"),
-            Literal::new_typed_literal("foo", xsd::STRING)
-        );
-        assert_eq!(
-            LiteralRef::new_simple_literal("foo"),
-            LiteralRef::new_typed_literal("foo", xsd::STRING.as_ref())
-        );
+    }
+
+    #[test]
+    fn typed_literal_requires_language_tag() {
+        Literal::new_typed("foo", rdf::LANG_STRING).unwrap_err();
+        #[cfg(feature = "rdf-12")]
+        Literal::new_typed("foo", rdf::DIR_LANG_STRING).unwrap_err();
     }
 
     #[test]
@@ -971,14 +755,14 @@ mod tests {
     #[cfg(feature = "serde")]
     fn test_serde() {
         // Simple literal
-        let simple = Literal::new_simple_literal("foo");
+        let simple = Literal::from("foo");
         let j = serde_json::to_string(&simple).unwrap();
         assert_eq!("{\"value\":\"foo\"}", j);
         let simple2: Literal = serde_json::from_str(&j).unwrap();
         assert_eq!(simple, simple2);
 
         // Typed literal
-        let typed = Literal::new_typed_literal("foo", xsd::BOOLEAN);
+        let typed = Literal::new_typed_unchecked("foo", xsd::BOOLEAN);
         let j = serde_json::to_string(&typed).unwrap();
         assert_eq!(
             "{\"value\":\"foo\",\"datatype\":\"http://www.w3.org/2001/XMLSchema#boolean\"}",
@@ -988,7 +772,7 @@ mod tests {
         assert_eq!(typed, typed2);
 
         // Language-tagged string
-        let lt = Literal::new_language_tagged_literal("foo", "en").unwrap();
+        let lt = Literal::new_language_tagged("foo", "en").unwrap();
         let j = serde_json::to_string(&lt).unwrap();
         assert_eq!("{\"value\":\"foo\",\"language\":\"en\"}", j);
         let lt2: Literal = serde_json::from_str(&j).unwrap();

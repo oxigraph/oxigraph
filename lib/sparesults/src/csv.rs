@@ -162,7 +162,7 @@ fn write_csv_term(output: &mut String, term: &Term) {
 }
 
 fn write_csv_named_node(output: &mut String, uri: &NamedNode) {
-    output.push_str(uri.as_str())
+    write_escaped_csv_string(output, uri.as_str())
 }
 
 fn write_csv_blank_node(output: &mut String, bnode: &BlankNode) {
@@ -644,7 +644,6 @@ struct TsvInnerSolutionsParser {
 }
 
 impl TsvInnerSolutionsParser {
-    #[expect(clippy::unwrap_in_result)]
     pub fn parse_next(
         &self,
         line: &str,
@@ -661,28 +660,22 @@ impl TsvInnerSolutionsParser {
                     Ok(None)
                 } else {
                     Ok(Some(Term::from_str(v).map_err(|e| {
-                        let start_position_char = line
-                            .split('\t')
-                            .take(i)
-                            .map(|c| c.chars().count() + 1)
-                            .sum::<usize>();
-                        let start_position_bytes =
-                            line.split('\t').take(i).map(|c| c.len() + 1).sum::<usize>();
+                        let start_column = u64::try_from(
+                            line.split('\t').take(i).map(|c| c.len() + 1).sum::<usize>(),
+                        )
+                        .unwrap();
+                        let end_column = start_column + u64::try_from(v.len()).unwrap();
                         QueryResultsSyntaxError::term(
                             e,
                             v.into(),
                             TextPosition {
                                 line: self.line_reader.line_count - 1,
-                                column: start_position_char.try_into().unwrap(),
-                                offset: self.line_reader.last_line_start
-                                    + u64::try_from(start_position_bytes).unwrap(),
+                                column: start_column,
+                                offset: self.line_reader.last_line_start + start_column,
                             }..TextPosition {
                                 line: self.line_reader.line_count - 1,
-                                column: (start_position_char + v.chars().count())
-                                    .try_into()
-                                    .unwrap(),
-                                offset: self.line_reader.last_line_start
-                                    + u64::try_from(start_position_bytes + v.len()).unwrap(),
+                                column: end_column,
+                                offset: self.line_reader.last_line_start + end_column,
                             },
                         )
                     })?))
@@ -708,7 +701,7 @@ impl TsvInnerSolutionsParser {
                     offset: self.line_reader.last_line_start,
                 }..TextPosition {
                     line: self.line_reader.line_count - 1,
-                    column: line.chars().count().try_into().unwrap(),
+                    column: self.line_reader.last_line_end - self.line_reader.last_line_start,
                     offset: self.line_reader.last_line_end,
                 },
             ))
@@ -823,7 +816,7 @@ impl LineReader {
         slice: &'a [u8],
     ) -> Result<&'a str, QueryResultsSyntaxError> {
         let line_end = memchr(b'\n', &slice[self.buffer_start..])
-            .map_or_else(|| slice.len(), |eol| self.buffer_start + eol + 1);
+            .map_or(slice.len(), |eol| self.buffer_start + eol + 1);
         let result = str::from_utf8(&slice[self.buffer_start..line_end]).map_err(|e| {
             QueryResultsSyntaxError::msg(format!("Invalid UTF-8 in the TSV file: {e}"))
         });
@@ -850,20 +843,17 @@ mod tests {
             vec![
                 vec![
                     Some(NamedNode::new_unchecked("http://example/x").into()),
-                    Some(Literal::new_simple_literal("String").into()),
+                    Some(Literal::from("String").into()),
                 ],
                 vec![
                     Some(NamedNode::new_unchecked("http://example/x").into()),
-                    Some(Literal::new_simple_literal("String-with-dquote\"").into()),
+                    Some(Literal::from("String-with-dquote\"").into()),
                 ],
                 vec![
                     Some(BlankNode::new_unchecked("b0").into()),
-                    Some(Literal::new_simple_literal("Blank node").into()),
+                    Some(Literal::from("Blank node").into()),
                 ],
-                vec![
-                    None,
-                    Some(Literal::new_simple_literal("Missing 'x'").into()),
-                ],
+                vec![None, Some(Literal::from("Missing 'x'").into())],
                 vec![None, None],
                 vec![
                     Some(NamedNode::new_unchecked("http://example/x").into()),
@@ -871,24 +861,18 @@ mod tests {
                 ],
                 vec![
                     Some(BlankNode::new_unchecked("b1").into()),
-                    Some(
-                        Literal::new_language_tagged_literal_unchecked("String-with-lang", "en")
-                            .into(),
-                    ),
+                    Some(Literal::new_language_tagged_unchecked("String-with-lang", "en").into()),
                 ],
                 vec![
                     Some(BlankNode::new_unchecked("b1").into()),
-                    Some(Literal::new_typed_literal("123", xsd::INTEGER).into()),
+                    Some(Literal::new_typed_unchecked("123", xsd::INTEGER).into()),
                 ],
-                vec![
-                    None,
-                    Some(Literal::new_simple_literal("escape,\t\r\n").into()),
-                ],
+                vec![None, Some(Literal::from("escape,\t\r\n").into())],
                 #[cfg(feature = "sparql-12")]
                 vec![
                     None,
                     Some(
-                        Literal::new_directional_language_tagged_literal_unchecked(
+                        Literal::new_directional_language_tagged_unchecked(
                             "String-with-dir",
                             "en",
                             BaseDirection::Ltr,
@@ -921,6 +905,21 @@ mod tests {
             expected.push_str(",String-with-dir\r\n")
         }
         assert_eq!(buffer, expected);
+    }
+
+    #[test]
+    fn test_csv_serialization_quotes_iris() {
+        let variables = vec![Variable::new_unchecked("x")];
+        let mut buffer = String::new();
+        let serializer = InnerCsvSolutionsSerializer::start(&mut buffer, variables.clone());
+        for iri in ["http://example.com/a,b", "http://example.com/a"] {
+            let term = NamedNode::new_unchecked(iri).into();
+            serializer.write(&mut buffer, [(&variables[0], &term)]);
+        }
+        assert_eq!(
+            buffer,
+            "x\r\n\"http://example.com/a,b\"\r\nhttp://example.com/a\r\n"
+        );
     }
 
     #[test]

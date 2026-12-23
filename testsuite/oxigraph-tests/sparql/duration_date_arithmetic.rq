@@ -1,0 +1,60 @@
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+ASK {
+    # Both operand orders for addition
+    FILTER("PT36H"^^xsd:dayTimeDuration + "2012-01-01T00:00:00Z"^^xsd:dateTime = "2012-01-02T12:00:00Z"^^xsd:dateTime)
+    FILTER("2012-01-01T00:00:00Z"^^xsd:dateTime + "PT36H"^^xsd:dayTimeDuration = "2012-01-02T12:00:00Z"^^xsd:dateTime)
+
+    FILTER("P1M"^^xsd:yearMonthDuration + "2012-01-01T00:00:00Z"^^xsd:dateTime = "2012-02-01T00:00:00Z"^^xsd:dateTime)
+    FILTER("2012-01-01T00:00:00Z"^^xsd:dateTime + "P1M"^^xsd:yearMonthDuration = "2012-02-01T00:00:00Z"^^xsd:dateTime)
+
+    FILTER("P1D"^^xsd:duration + "2012-01-01T00:00:00Z"^^xsd:dateTime = "2012-01-02T00:00:00Z"^^xsd:dateTime)
+    FILTER("2012-01-01T00:00:00Z"^^xsd:dateTime + "P1D"^^xsd:duration = "2012-01-02T00:00:00Z"^^xsd:dateTime)
+
+    FILTER("P1D"^^xsd:dayTimeDuration + "2012-01-01"^^xsd:date = "2012-01-02"^^xsd:date)
+    FILTER("2012-01-01"^^xsd:date + "P1D"^^xsd:dayTimeDuration = "2012-01-02"^^xsd:date)
+
+    FILTER("P1M"^^xsd:yearMonthDuration + "2012-01-01"^^xsd:date = "2012-02-01"^^xsd:date)
+    FILTER("2012-01-01"^^xsd:date + "P1M"^^xsd:yearMonthDuration = "2012-02-01"^^xsd:date)
+
+    FILTER("P1D"^^xsd:duration + "2012-01-01"^^xsd:date = "2012-01-02"^^xsd:date)
+    FILTER("2012-01-01"^^xsd:date + "P1D"^^xsd:duration = "2012-01-02"^^xsd:date)
+
+    FILTER("PT1H"^^xsd:dayTimeDuration + "21:00:00"^^xsd:time = "22:00:00"^^xsd:time)
+    FILTER("21:00:00"^^xsd:time + "PT1H"^^xsd:dayTimeDuration = "22:00:00"^^xsd:time)
+
+    FILTER("PT1H"^^xsd:duration + "21:00:00"^^xsd:time = "22:00:00"^^xsd:time)
+    FILTER("21:00:00"^^xsd:time + "PT1H"^^xsd:duration = "22:00:00"^^xsd:time)
+
+    # Month-end clamping and overflow (overflow must stay unbound)
+    FILTER("P1M"^^xsd:yearMonthDuration + "2000-01-31"^^xsd:date = "2000-02-29"^^xsd:date)
+    FILTER("P1M"^^xsd:yearMonthDuration + "2001-01-31"^^xsd:date = "2001-02-28"^^xsd:date)
+    FILTER("P1M"^^xsd:yearMonthDuration + "2000-01-31T12:00:00Z"^^xsd:dateTime = "2000-02-29T12:00:00Z"^^xsd:dateTime)
+    BIND("P768614336404564650Y"^^xsd:yearMonthDuration + "2012-01-01T00:00:00Z"^^xsd:dateTime AS ?ovf_dt_ym)
+    BIND("P768614336404564650Y"^^xsd:yearMonthDuration + "2012-01-01"^^xsd:date AS ?ovf_d_ym)
+    BIND("P1969226660422097D"^^xsd:dayTimeDuration + "2012-01-01T00:00:00Z"^^xsd:dateTime AS ?ovf_dt_dt)
+    FILTER(!BOUND(?ovf_dt_ym) && !BOUND(?ovf_d_ym) && !BOUND(?ovf_dt_dt))
+
+    # yearMonthDuration + time is invalid in either order
+    BIND("P1M"^^xsd:yearMonthDuration + "21:00:00"^^xsd:time AS ?ym_time)
+    BIND("21:00:00"^^xsd:time + "P1M"^^xsd:yearMonthDuration AS ?time_ym)
+    FILTER(!BOUND(?ym_time) && !BOUND(?time_ym))
+
+    # Subtraction is NOT commutative: duration - dateTime/date/time must stay unbound
+    FILTER("2012-01-02T00:00:00Z"^^xsd:dateTime - "PT24H"^^xsd:dayTimeDuration = "2012-01-01T00:00:00Z"^^xsd:dateTime)
+    FILTER("2012-02-01"^^xsd:date - "P1M"^^xsd:yearMonthDuration = "2012-01-01"^^xsd:date)
+    FILTER("22:00:00"^^xsd:time - "PT1H"^^xsd:dayTimeDuration = "21:00:00"^^xsd:time)
+
+    BIND("PT24H"^^xsd:dayTimeDuration - "2012-01-02T00:00:00Z"^^xsd:dateTime AS ?sub_dt_dtd)
+    BIND("P1M"^^xsd:yearMonthDuration - "2012-01-02T00:00:00Z"^^xsd:dateTime AS ?sub_dt_ymd)
+    BIND("P1D"^^xsd:duration - "2012-01-02T00:00:00Z"^^xsd:dateTime AS ?sub_dt_dur)
+    BIND("P1D"^^xsd:dayTimeDuration - "2012-01-02"^^xsd:date AS ?sub_d_dtd)
+    BIND("P1M"^^xsd:yearMonthDuration - "2012-02-01"^^xsd:date AS ?sub_d_ymd)
+    BIND("P1D"^^xsd:duration - "2012-01-02"^^xsd:date AS ?sub_d_dur)
+    BIND("PT1H"^^xsd:dayTimeDuration - "22:00:00"^^xsd:time AS ?sub_t_dtd)
+    BIND("PT1H"^^xsd:duration - "22:00:00"^^xsd:time AS ?sub_t_dur)
+    FILTER(
+        !BOUND(?sub_dt_dtd) && !BOUND(?sub_dt_ymd) && !BOUND(?sub_dt_dur) &&
+        !BOUND(?sub_d_dtd) && !BOUND(?sub_d_ymd) && !BOUND(?sub_d_dur) &&
+        !BOUND(?sub_t_dtd) && !BOUND(?sub_t_dur)
+    )
+}

@@ -1,0 +1,13 @@
+@prefix : <manifest#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix mf: <http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#> .
+@prefix rdfc: <https://w3c.github.io/rdf-canon/tests/vocab#> .
+
+<manifest> a mf:Manifest ;
+    rdfs:label "Oxigraph RDF Dataset Canonicalization tests" ;
+    mf:entries ( :repeated-related-blank-nodes ) .
+
+:repeated-related-blank-nodes a rdfc:RDFC10EvalTest ;
+    mf:name "Repeated related blank nodes in blank-node-named graphs" ;
+    mf:action <repeated-related-blank-nodes-in.nq> ;
+    mf:result <repeated-related-blank-nodes-rdfc10.nq> .

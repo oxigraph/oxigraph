@@ -1,5 +1,6 @@
 //! Implementation of [SPARQL Query Results XML Format](https://www.w3.org/TR/rdf-sparql-XMLres/)
 
+use crate::MAX_NUMBER_OF_NESTED_TRIPLES;
 use crate::error::{QueryResultsParseError, QueryResultsSyntaxError};
 use oxrdf::vocab::{rdf, xsd};
 use oxrdf::*;
@@ -12,8 +13,6 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
 use std::mem::take;
-#[cfg(feature = "async-tokio")]
-use std::sync::Arc;
 #[cfg(feature = "async-tokio")]
 use tokio::io::{AsyncRead, AsyncWrite, BufReader as AsyncBufReader};
 
@@ -32,10 +31,7 @@ pub async fn tokio_async_write_boolean_xml_result<W: AsyncWrite + Unpin>(
 ) -> io::Result<W> {
     let mut writer = Writer::new(writer);
     for event in inner_write_boolean_xml_result(value) {
-        writer
-            .write_event_async(event)
-            .await
-            .map_err(map_xml_error)?;
+        writer.write_event_async(event).await?;
     }
     Ok(writer.into_inner())
 }
@@ -128,10 +124,7 @@ impl<W: AsyncWrite + Unpin> TokioAsyncWriterXmlSolutionsSerializer<W> {
 
     async fn do_write(writer: &mut Writer<W>, output: Vec<Event<'_>>) -> io::Result<()> {
         for event in output {
-            writer
-                .write_event_async(event)
-                .await
-                .map_err(map_xml_error)?;
+            writer.write_event_async(event).await?;
         }
         Ok(())
     }
@@ -298,6 +291,7 @@ impl<R: Read> ReaderXmlSolutionsParser<R> {
             self.reader_buffer.clear();
             let event = self.reader.read_event_into(&mut self.reader_buffer)?;
             if event == Event::Eof {
+                self.inner.end()?;
                 return Ok(None);
             }
             if let Some(solution) = self.inner.read_event(event)? {
@@ -371,6 +365,7 @@ impl<R: AsyncRead + Unpin> TokioAsyncReaderXmlSolutionsParser<R> {
                 .read_event_into_async(&mut self.reader_buffer)
                 .await?;
             if event == Event::Eof {
+                self.inner.end()?;
                 return Ok(None);
             }
             if let Some(solution) = self.inner.read_event(event)? {
@@ -453,6 +448,7 @@ impl SliceXmlSolutionsParser<'_> {
             self.reader_buffer.clear();
             let event = self.reader.read_event_into(&mut self.reader_buffer)?;
             if event == Event::Eof {
+                self.inner.end()?;
                 return Ok(None);
             }
             if let Some(solution) = self.inner.read_event(event)? {
@@ -508,7 +504,7 @@ impl XmlInnerQueryResultsParser {
                     } else {
                         Err(QueryResultsSyntaxError::msg(format!(
                             "Expecting <sparql> tag, found <{}>",
-                            event.name().into_inner()
+                            event.name()
                         ))
                         .into())
                     }
@@ -520,7 +516,7 @@ impl XmlInnerQueryResultsParser {
                     } else {
                         Err(QueryResultsSyntaxError::msg(format!(
                             "Expecting <head> tag, found <{}>",
-                            event.name().into_inner()
+                            event.name()
                         ))
                         .into())
                     }
@@ -555,7 +551,7 @@ impl XmlInnerQueryResultsParser {
                     } else {
                         Err(QueryResultsSyntaxError::msg(format!(
                             "Expecting <variable> or <link> tag, found <{}>",
-                            event.name().into_inner()
+                            event.name()
                         ))
                         .into())
                     }
@@ -596,7 +592,7 @@ impl XmlInnerQueryResultsParser {
                     {
                         Err(QueryResultsSyntaxError::msg(format!(
                             "Expecting sparql tag, found <{}>",
-                            event.name().into_inner()
+                            event.name()
                         ))
                         .into())
                     } else {
@@ -605,12 +601,12 @@ impl XmlInnerQueryResultsParser {
                 }
                 ResultsState::Boolean => Err(QueryResultsSyntaxError::msg(format!(
                     "Unexpected tag inside of <boolean> tag: <{}>",
-                    event.name().into_inner()
+                    event.name()
                 ))
                 .into()),
                 ResultsState::AfterBoolean(_) => Err(QueryResultsSyntaxError::msg(format!(
                     "Expecting </sparql> tag, found <{}>",
-                    event.name().into_inner()
+                    event.name()
                 ))
                 .into()),
                 ResultsState::AfterSparql(_) => Err(QueryResultsSyntaxError::msg(
@@ -713,7 +709,8 @@ enum State {
     Uri,
     BNode,
     Literal,
-    Triple,
+    /// The lengths of the subject, predicate and object stacks when the triple started
+    Triple([usize; 3]),
     Subject,
     Predicate,
     Object,
@@ -739,6 +736,14 @@ struct XmlInnerSolutionsParser {
 }
 
 impl XmlInnerSolutionsParser {
+    fn stack_lengths(&self) -> [usize; 3] {
+        [
+            self.subject_stack.len(),
+            self.predicate_stack.len(),
+            self.object_stack.len(),
+        ]
+    }
+
     pub fn read_event(
         &mut self,
         event: Event<'_>,
@@ -761,7 +766,7 @@ impl XmlInnerSolutionsParser {
                         } else {
                             Err(QueryResultsSyntaxError::msg(format!(
                                 "Expecting <result>, found <{}>",
-                                event.name().into_inner()
+                                event.name()
                             ))
                             .into())
                         }
@@ -786,7 +791,7 @@ impl XmlInnerSolutionsParser {
                         } else {
                             Err(QueryResultsSyntaxError::msg(format!(
                                 "Expecting <binding>, found <{}>",
-                                event.name().into_inner()
+                                event.name()
                             ))
                             .into())
                         }
@@ -839,17 +844,29 @@ impl XmlInnerSolutionsParser {
                             self.state_stack.push(State::Literal);
                             Ok(None)
                         } else if event.local_name().into_inner() == "triple" {
-                            self.state_stack.push(State::Triple);
+                            if self
+                                .state_stack
+                                .iter()
+                                .filter(|s| matches!(s, State::Triple(_)))
+                                .count()
+                                >= MAX_NUMBER_OF_NESTED_TRIPLES
+                            {
+                                return Err(QueryResultsSyntaxError::msg(
+                                    "Too many nested triple terms. The parser fails here to avoid a stack overflow.",
+                                )
+                                .into());
+                            }
+                            self.state_stack.push(State::Triple(self.stack_lengths()));
                             Ok(None)
                         } else {
                             Err(QueryResultsSyntaxError::msg(format!(
                                 "Expecting <uri>, <bnode> or <literal> found <{}>",
-                                event.name().into_inner()
+                                event.name()
                             ))
                             .into())
                         }
                     }
-                    State::Triple => {
+                    State::Triple(_) => {
                         if event.local_name().into_inner() == "subject" {
                             self.state_stack.push(State::Subject);
                             Ok(None)
@@ -862,24 +879,24 @@ impl XmlInnerSolutionsParser {
                         } else {
                             Err(QueryResultsSyntaxError::msg(format!(
                                 "Expecting <subject>, <predicate> or <object> found <{}>",
-                                event.name().into_inner()
+                                event.name()
                             ))
                             .into())
                         }
                     }
                     State::Uri => Err(QueryResultsSyntaxError::msg(format!(
                         "<uri> must only contain a string, found <{}>",
-                        event.name().into_inner()
+                        event.name()
                     ))
                     .into()),
                     State::BNode => Err(QueryResultsSyntaxError::msg(format!(
                         "<bnode> must only contain a string, found <{}>",
-                        event.name().into_inner()
+                        event.name()
                     ))
                     .into()),
                     State::Literal => Err(QueryResultsSyntaxError::msg(format!(
                         "<literal> must only contain a string, found <{}>",
-                        event.name().into_inner()
+                        event.name()
                     ))
                     .into()),
                 }
@@ -995,7 +1012,14 @@ impl XmlInnerSolutionsParser {
                         );
                         Ok(None)
                     }
-                    State::Triple => {
+                    State::Triple(lengths) => {
+                        // exactly one of each, so a repeated child cannot leave a term for an enclosing triple
+                        if self.stack_lengths() != lengths.map(|l| l + 1) {
+                            return Err(QueryResultsSyntaxError::msg(
+                                "A <triple> must contain exactly one <subject>, one <predicate> and one <object>",
+                            )
+                            .into());
+                        }
                         #[cfg(feature = "sparql-12")]
                         if let (Some(subject), Some(predicate), Some(object)) = (
                             self.subject_stack.pop(),
@@ -1066,6 +1090,25 @@ impl XmlInnerSolutionsParser {
             .into()),
         }
     }
+
+    /// Fails once if the document ends with the `<results>` or `<sparql>` tag still open, or with text after them.
+    fn end(&mut self) -> Result<(), QueryResultsSyntaxError> {
+        if !take(&mut self.state_stack).is_empty() {
+            self.text_buffer.clear();
+            Err(QueryResultsSyntaxError::msg(
+                "Unexpected early file end. The <results> and <sparql> tags must be closed",
+            ))
+        } else if take(&mut self.text_buffer)
+            .trim_matches(['\t', '\n', '\r', ' '])
+            .is_empty()
+        {
+            Ok(())
+        } else {
+            Err(QueryResultsSyntaxError::msg(
+                "Extra XML is not allowed at the end of the document",
+            ))
+        }
+    }
 }
 
 fn build_literal(
@@ -1077,30 +1120,26 @@ fn build_literal(
     if let Some(lang) = lang {
         #[cfg(feature = "sparql-12")]
         if let Some(direction) = direction {
-            if let Some(datatype) = datatype {
-                if datatype.as_ref() != rdf::DIR_LANG_STRING {
-                    return Err(QueryResultsSyntaxError::msg(format!(
-                        "its:dir value '{direction}' provided with the datatype {datatype}"
-                    )));
-                }
-            }
-            return Literal::new_directional_language_tagged_literal(
-                value,
-                lang.clone(),
-                direction,
-            )
-            .map_err(|e| {
-                QueryResultsSyntaxError::msg(format!("Invalid xml:lang value '{lang}': {e}"))
-            });
-        }
-        if let Some(datatype) = datatype {
-            if datatype.as_ref() != rdf::LANG_STRING {
+            if let Some(datatype) = datatype
+                && datatype != rdf::DIR_LANG_STRING
+            {
                 return Err(QueryResultsSyntaxError::msg(format!(
-                    "xml:lang value '{lang}' provided with the datatype {datatype}"
+                    "its:dir value '{direction}' provided with the datatype {datatype}"
                 )));
             }
+            return Literal::new_directional_language_tagged(value, lang.clone(), direction)
+                .map_err(|e| {
+                    QueryResultsSyntaxError::msg(format!("Invalid xml:lang value '{lang}': {e}"))
+                });
         }
-        Literal::new_language_tagged_literal(value, lang.clone()).map_err(|e| {
+        if let Some(datatype) = datatype
+            && datatype != rdf::LANG_STRING
+        {
+            return Err(QueryResultsSyntaxError::msg(format!(
+                "xml:lang value '{lang}' provided with the datatype {datatype}"
+            )));
+        }
+        Literal::new_language_tagged(value, lang.clone()).map_err(|e| {
             QueryResultsSyntaxError::msg(format!("Invalid xml:lang value '{lang}': {e}"))
         })
     } else {
@@ -1110,11 +1149,12 @@ fn build_literal(
                 "its:dir can only be present alongside xml:lang",
             ));
         }
-        Ok(if let Some(datatype) = datatype {
-            Literal::new_typed_literal(value, datatype)
+        if let Some(datatype) = datatype {
+            Literal::new_typed(value, datatype)
+                .map_err(|e| QueryResultsSyntaxError::msg(e.to_string()))
         } else {
-            Literal::new_simple_literal(value)
-        })
+            Ok(value.into())
+        }
     }
 }
 
@@ -1170,12 +1210,57 @@ fn decode_xml_entity(
     Ok(())
 }
 
-#[cfg(feature = "async-tokio")]
-fn map_xml_error(error: Error) -> io::Error {
-    match error {
-        Error::Io(error) => {
-            Arc::try_unwrap(error).unwrap_or_else(|error| io::Error::new(error.kind(), error))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UNCLOSED_RESULTS: &str = r#"<sparql xmlns="http://www.w3.org/2005/sparql-results#"><head><variable name="s"/></head><results><result><binding name="s"><literal>one</literal></binding></result>"#;
+    const INCOMPLETE_ENDS: [&str; 4] = [
+        "",
+        "</results>",
+        "</results></sparql>junk",
+        r#"<result><binding name="s"><literal>tw"#,
+    ];
+
+    #[test]
+    fn slice_solutions_require_complete_document() {
+        let data = format!("{UNCLOSED_RESULTS}</results></sparql>\n<!-- end --><?end?>\n");
+        let SliceXmlQueryResultsParserOutput::Solutions { mut solutions, .. } =
+            SliceXmlQueryResultsParserOutput::read(data.as_bytes()).unwrap()
+        else {
+            unreachable!()
+        };
+        assert!(solutions.parse_next().unwrap().is_some());
+        assert!(solutions.parse_next().unwrap().is_none());
+
+        for end in INCOMPLETE_ENDS {
+            let data = format!("{UNCLOSED_RESULTS}{end}");
+            let SliceXmlQueryResultsParserOutput::Solutions { mut solutions, .. } =
+                SliceXmlQueryResultsParserOutput::read(data.as_bytes()).unwrap()
+            else {
+                unreachable!()
+            };
+            assert!(solutions.parse_next().unwrap().is_some());
+            solutions.parse_next().unwrap_err();
+            assert!(solutions.parse_next().unwrap().is_none());
         }
-        _ => io::Error::new(io::ErrorKind::InvalidData, error),
+    }
+
+    #[cfg(feature = "async-tokio")]
+    #[tokio::test]
+    async fn tokio_solutions_require_complete_document() {
+        for end in INCOMPLETE_ENDS {
+            let data = format!("{UNCLOSED_RESULTS}{end}");
+            let TokioAsyncReaderXmlQueryResultsParserOutput::Solutions { mut solutions, .. } =
+                TokioAsyncReaderXmlQueryResultsParserOutput::read(data.as_bytes())
+                    .await
+                    .unwrap()
+            else {
+                unreachable!()
+            };
+            assert!(solutions.parse_next().await.unwrap().is_some());
+            solutions.parse_next().await.unwrap_err();
+            assert!(solutions.parse_next().await.unwrap().is_none());
+        }
     }
 }

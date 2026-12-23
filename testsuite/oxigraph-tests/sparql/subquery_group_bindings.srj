@@ -1,0 +1,17 @@
+{
+  "head": { "vars": ["s", "x", "count"] },
+  "results": {
+    "bindings": [
+      {
+        "s": { "type": "uri", "value": "urn:c" },
+        "x": { "type": "literal", "value": "outer" },
+        "count": { "type": "literal", "datatype": "http://www.w3.org/2001/XMLSchema#integer", "value": "2" }
+      },
+      {
+        "s": { "type": "uri", "value": "urn:c" },
+        "x": { "type": "literal", "value": "outer" },
+        "count": { "type": "literal", "datatype": "http://www.w3.org/2001/XMLSchema#integer", "value": "2" }
+      }
+    ]
+  }
+}

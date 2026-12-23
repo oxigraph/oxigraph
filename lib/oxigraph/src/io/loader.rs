@@ -78,10 +78,10 @@ impl oxrdfio::DocumentLoader for DocumentLoader {
                     .to_file_path()
                     .map_err(|()| invalid_input_error(format!("Invalid file URL {url}")))?;
                 let extension = path.extension().ok_or_else(|| invalid_input_error(format!("The file must have an extension for Oxigraph to guess its format, {} found", path.display())))?;
-                Ok(LoadedDocument {
-                    url: url.to_owned(),
-                    content: fs::read(&path)?,
-                    format: RdfFormat::from_extension(extension.to_str().ok_or_else(|| {
+                Ok(LoadedDocument::new(
+                    url,
+                    fs::read(&path)?,
+                    RdfFormat::from_extension(extension.to_str().ok_or_else(|| {
                         invalid_input_error(format!(
                             "Non UTF-8 extension '{}'",
                             extension.display()
@@ -93,7 +93,7 @@ impl oxrdfio::DocumentLoader for DocumentLoader {
                             extension.display()
                         ))
                     })?,
-                })
+                ))
             }
             #[cfg(feature = "http-client")]
             "http" | "https" => {
@@ -113,11 +113,7 @@ impl oxrdfio::DocumentLoader for DocumentLoader {
                 })?;
                 let mut content = Vec::new();
                 body.read_to_end(&mut content)?;
-                Ok(LoadedDocument {
-                    url: url.to_owned(),
-                    content,
-                    format,
-                })
+                Ok(LoadedDocument::new(url, content, format))
             }
             _ => Err(invalid_input_error(format!(
                 "Unsupported context URL: {url}"

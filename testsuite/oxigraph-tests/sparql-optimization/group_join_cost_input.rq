@@ -1,0 +1,6 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    { SELECT ?s (COUNT(?x) AS ?count) WHERE { ?s ex:left ?x } GROUP BY ?s }
+    ?s ex:right ?y .
+}

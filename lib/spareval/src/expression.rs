@@ -22,6 +22,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
+use std::str::FromStr;
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -185,6 +186,19 @@ where
             })
         }
         Expression::FunctionCall(function, parameters) => {
+            if let Some(function) = context.custom_functions().get(function).cloned() {
+                let args = parameters
+                    .iter()
+                    .map(|e| build_expression_evaluator(e, context))
+                    .collect::<Result<Vec<_>, _>>()?;
+                return Ok(Rc::new(move |tuple| {
+                    let mut values = Vec::with_capacity(args.len());
+                    for evaluator in &args {
+                        values.push(try_or_ok!(evaluator(tuple)?).into());
+                    }
+                    Ok(function(&values).map(Into::into))
+                }));
+            }
             if *function == sparql::LOGICAL_NOT {
                 let [e] = extract_parameters(function, parameters)?;
                 let e = build_expression_evaluator(e, context)?;
@@ -395,6 +409,50 @@ where
                                 ))
                             }
                             #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::DurationDateTime(v1, v2) => {
+                                ExpressionTerm::DateTimeLiteral(try_or_ok!(
+                                    v2.checked_add_duration(v1)
+                                ))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::YearMonthDurationDateTime(v1, v2) => {
+                                ExpressionTerm::DateTimeLiteral(try_or_ok!(
+                                    v2.checked_add_year_month_duration(v1)
+                                ))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::DayTimeDurationDateTime(v1, v2) => {
+                                ExpressionTerm::DateTimeLiteral(try_or_ok!(
+                                    v2.checked_add_day_time_duration(v1)
+                                ))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::DurationDate(v1, v2) => {
+                                ExpressionTerm::DateLiteral(try_or_ok!(v2.checked_add_duration(v1)))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::YearMonthDurationDate(v1, v2) => {
+                                ExpressionTerm::DateLiteral(try_or_ok!(
+                                    v2.checked_add_year_month_duration(v1)
+                                ))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::DayTimeDurationDate(v1, v2) => {
+                                ExpressionTerm::DateLiteral(try_or_ok!(
+                                    v2.checked_add_day_time_duration(v1)
+                                ))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::DurationTime(v1, v2) => {
+                                ExpressionTerm::TimeLiteral(try_or_ok!(v2.checked_add_duration(v1)))
+                            }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::DayTimeDurationTime(v1, v2) => {
+                                ExpressionTerm::TimeLiteral(try_or_ok!(
+                                    v2.checked_add_day_time_duration(v1)
+                                ))
+                            }
+                            #[cfg(feature = "sep-0002")]
                             NumericBinaryOperands::DateTime(_, _)
                             | NumericBinaryOperands::Time(_, _)
                             | NumericBinaryOperands::Date(_, _) => return Ok(None),
@@ -502,6 +560,15 @@ where
                                     v1.checked_sub_day_time_duration(v2)
                                 ))
                             }
+                            #[cfg(feature = "sep-0002")]
+                            NumericBinaryOperands::DurationDateTime(_, _)
+                            | NumericBinaryOperands::YearMonthDurationDateTime(_, _)
+                            | NumericBinaryOperands::DayTimeDurationDateTime(_, _)
+                            | NumericBinaryOperands::DurationDate(_, _)
+                            | NumericBinaryOperands::YearMonthDurationDate(_, _)
+                            | NumericBinaryOperands::DayTimeDurationDate(_, _)
+                            | NumericBinaryOperands::DurationTime(_, _)
+                            | NumericBinaryOperands::DayTimeDurationTime(_, _) => return Ok(None),
                         },
                     ))
                 }));
@@ -626,19 +693,6 @@ where
                         }
                         _ => return Ok(None),
                     }))
-                }));
-            }
-            if let Some(function) = context.custom_functions().get(function).cloned() {
-                let args = parameters
-                    .iter()
-                    .map(|e| build_expression_evaluator(e, context))
-                    .collect::<Result<Vec<_>, _>>()?;
-                return Ok(Rc::new(move |tuple| {
-                    let mut values = Vec::with_capacity(args.len());
-                    for evaluator in &args {
-                        values.push(try_or_ok!(evaluator(tuple)?).into());
-                    }
-                    Ok(function(&values).map(Into::into))
                 }));
             }
             if *function == sparql::STR {
@@ -1485,7 +1539,7 @@ where
                     };
                     Ok(Some(
                         Term::from(try_or_ok!(
-                            Literal::new_language_tagged_literal(value, language).ok()
+                            Literal::new_language_tagged(value, language).ok()
                         ))
                         .into(),
                     ))
@@ -1517,10 +1571,8 @@ where
                     };
                     Ok(Some(
                         Term::from(try_or_ok!(
-                            Literal::new_directional_language_tagged_literal(
-                                value, language, direction,
-                            )
-                            .ok()
+                            Literal::new_directional_language_tagged(value, language, direction,)
+                                .ok()
                         ))
                         .into(),
                     ))
@@ -1538,9 +1590,9 @@ where
                     let ExpressionTerm::NamedNode(datatype) = try_or_ok!(datatype(tuple)?) else {
                         return Ok(None);
                     };
-                    Ok(Some(
-                        Term::from(Literal::new_typed_literal(value, datatype)).into(),
-                    ))
+                    Ok(Literal::new_typed(value, datatype)
+                        .ok()
+                        .map(|literal| Term::from(literal).into()))
                 }));
             }
             if *function == sparql::IS_IRI || *function == sparql::IS_URI {
@@ -1823,7 +1875,7 @@ where
                             ExpressionTerm::DoubleLiteral(value) => value.into(),
                             ExpressionTerm::IntegerLiteral(value) => value.into(),
                             ExpressionTerm::DecimalLiteral(value) => value.into(),
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -1840,7 +1892,7 @@ where
                             ExpressionTerm::IntegerLiteral(value) => value.into(),
                             ExpressionTerm::DecimalLiteral(value) => value.into(),
                             ExpressionTerm::BooleanLiteral(value) => value.into(),
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -1857,7 +1909,7 @@ where
                             ExpressionTerm::IntegerLiteral(value) => value.into(),
                             ExpressionTerm::DecimalLiteral(value) => value.into(),
                             ExpressionTerm::BooleanLiteral(value) => value.into(),
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -1874,7 +1926,7 @@ where
                             ExpressionTerm::IntegerLiteral(value) => value,
                             ExpressionTerm::DecimalLiteral(value) => value.try_into().ok()?,
                             ExpressionTerm::BooleanLiteral(value) => value.into(),
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -1891,7 +1943,7 @@ where
                             ExpressionTerm::IntegerLiteral(value) => value.into(),
                             ExpressionTerm::DecimalLiteral(value) => value,
                             ExpressionTerm::BooleanLiteral(value) => value.into(),
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -1906,7 +1958,7 @@ where
                         Some(ExpressionTerm::DateLiteral(match t {
                             ExpressionTerm::DateLiteral(value) => value,
                             ExpressionTerm::DateTimeLiteral(value) => value.try_into().ok()?,
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -1921,7 +1973,7 @@ where
                         Some(ExpressionTerm::TimeLiteral(match t {
                             ExpressionTerm::TimeLiteral(value) => value,
                             ExpressionTerm::DateTimeLiteral(value) => value.into(),
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -1936,7 +1988,7 @@ where
                             ExpressionTerm::DateTimeLiteral(value) => value,
                             #[cfg(feature = "sep-0002")]
                             ExpressionTerm::DateLiteral(value) => value.try_into().ok()?,
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -1952,7 +2004,7 @@ where
                             ExpressionTerm::DurationLiteral(value) => value,
                             ExpressionTerm::YearMonthDurationLiteral(value) => value.into(),
                             ExpressionTerm::DayTimeDurationLiteral(value) => value.into(),
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -1967,7 +2019,7 @@ where
                         Some(ExpressionTerm::YearMonthDurationLiteral(match t {
                             ExpressionTerm::DurationLiteral(value) => value.try_into().ok()?,
                             ExpressionTerm::YearMonthDurationLiteral(value) => value,
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -1982,7 +2034,7 @@ where
                         Some(ExpressionTerm::DayTimeDurationLiteral(match t {
                             ExpressionTerm::DurationLiteral(value) => value.try_into().ok()?,
                             ExpressionTerm::DayTimeDurationLiteral(value) => value,
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -1999,7 +2051,7 @@ where
                             ExpressionTerm::GYearMonthLiteral(value) => value.try_into().ok()?,
                             ExpressionTerm::DateLiteral(value) => value.try_into().ok()?,
                             ExpressionTerm::DateTimeLiteral(value) => value.try_into().ok()?,
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -2015,7 +2067,7 @@ where
                             ExpressionTerm::GYearMonthLiteral(value) => value,
                             ExpressionTerm::DateLiteral(value) => value.into(),
                             ExpressionTerm::DateTimeLiteral(value) => value.try_into().ok()?,
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -2033,7 +2085,7 @@ where
                             ExpressionTerm::GMonthDayLiteral(value) => value.into(),
                             ExpressionTerm::DateLiteral(value) => value.into(),
                             ExpressionTerm::DateTimeLiteral(value) => value.into(),
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -2049,7 +2101,7 @@ where
                             ExpressionTerm::GMonthDayLiteral(value) => value,
                             ExpressionTerm::DateLiteral(value) => value.into(),
                             ExpressionTerm::DateTimeLiteral(value) => value.into(),
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -2066,7 +2118,7 @@ where
                             ExpressionTerm::GMonthDayLiteral(value) => value.into(),
                             ExpressionTerm::DateLiteral(value) => value.into(),
                             ExpressionTerm::DateTimeLiteral(value) => value.into(),
-                            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                            ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
                     })(try_or_ok!(e(tuple)?)))
@@ -2446,11 +2498,20 @@ fn triple_equals(a: &ExpressionTriple, b: &ExpressionTriple) -> Option<bool> {
 }
 
 /// Comparison for <, >, <= and >= operators
-pub(crate) fn partial_cmp(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Ordering> {
+///
+/// Must be a sub order of the one used for ORDER BY
+fn partial_cmp(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Ordering> {
     if a == b {
         return Some(Ordering::Equal);
     }
     match a {
+        ExpressionTerm::BooleanLiteral(a) => {
+            if let ExpressionTerm::BooleanLiteral(b) = b {
+                a.partial_cmp(b)
+            } else {
+                None
+            }
+        }
         ExpressionTerm::StringLiteral(a) => {
             if let ExpressionTerm::StringLiteral(b) = b {
                 a.partial_cmp(b)
@@ -2642,6 +2703,22 @@ pub enum NumericBinaryOperands {
     TimeDuration(Time, Duration),
     #[cfg(feature = "sep-0002")]
     TimeDayTimeDuration(Time, DayTimeDuration),
+    #[cfg(feature = "sep-0002")]
+    DurationDateTime(Duration, DateTime),
+    #[cfg(feature = "sep-0002")]
+    YearMonthDurationDateTime(YearMonthDuration, DateTime),
+    #[cfg(feature = "sep-0002")]
+    DayTimeDurationDateTime(DayTimeDuration, DateTime),
+    #[cfg(feature = "sep-0002")]
+    DurationDate(Duration, Date),
+    #[cfg(feature = "sep-0002")]
+    YearMonthDurationDate(YearMonthDuration, Date),
+    #[cfg(feature = "sep-0002")]
+    DayTimeDurationDate(DayTimeDuration, Date),
+    #[cfg(feature = "sep-0002")]
+    DurationTime(Duration, Time),
+    #[cfg(feature = "sep-0002")]
+    DayTimeDurationTime(DayTimeDuration, Time),
 }
 
 impl NumericBinaryOperands {
@@ -2779,6 +2856,38 @@ impl NumericBinaryOperands {
             (ExpressionTerm::TimeLiteral(v1), ExpressionTerm::DayTimeDurationLiteral(v2)) => {
                 Some(Self::TimeDayTimeDuration(v1, v2))
             }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::DurationLiteral(v1), ExpressionTerm::DateTimeLiteral(v2)) => {
+                Some(Self::DurationDateTime(v1, v2))
+            }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::YearMonthDurationLiteral(v1), ExpressionTerm::DateTimeLiteral(v2)) => {
+                Some(Self::YearMonthDurationDateTime(v1, v2))
+            }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::DayTimeDurationLiteral(v1), ExpressionTerm::DateTimeLiteral(v2)) => {
+                Some(Self::DayTimeDurationDateTime(v1, v2))
+            }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::DurationLiteral(v1), ExpressionTerm::DateLiteral(v2)) => {
+                Some(Self::DurationDate(v1, v2))
+            }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::YearMonthDurationLiteral(v1), ExpressionTerm::DateLiteral(v2)) => {
+                Some(Self::YearMonthDurationDate(v1, v2))
+            }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::DayTimeDurationLiteral(v1), ExpressionTerm::DateLiteral(v2)) => {
+                Some(Self::DayTimeDurationDate(v1, v2))
+            }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::DurationLiteral(v1), ExpressionTerm::TimeLiteral(v2)) => {
+                Some(Self::DurationTime(v1, v2))
+            }
+            #[cfg(feature = "sep-0002")]
+            (ExpressionTerm::DayTimeDurationLiteral(v1), ExpressionTerm::TimeLiteral(v2)) => {
+                Some(Self::DayTimeDurationTime(v1, v2))
+            }
             _ => None,
         }
     }
@@ -2860,6 +2969,12 @@ fn substring(source_string: &str, start: i64, length: Option<i64>) -> Option<&st
         }
     }
     Some(start_position.map_or("", |start_position| &source_string[start_position..]))
+}
+
+/// Casting from a string first collapses its whitespace (XPath functions 19.2),
+/// and none of the cast target types allows inner whitespace.
+fn from_string_cast<T: FromStr>(value: &str) -> Option<T> {
+    value.trim_matches([' ', '\t', '\r', '\n']).parse().ok()
 }
 
 fn extract_parameters<'a, E, const N: usize>(

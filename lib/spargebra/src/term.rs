@@ -756,20 +756,6 @@ pub struct QuadTemplate {
 }
 
 impl QuadTemplate {
-    pub(crate) fn new(
-        subject: impl Into<TermTemplate>,
-        predicate: impl Into<NamedNodePattern>,
-        object: impl Into<TermTemplate>,
-        graph_name: impl Into<GraphNamePattern>,
-    ) -> Self {
-        Self {
-            subject: subject.into(),
-            predicate: predicate.into(),
-            object: object.into(),
-            graph_name: graph_name.into(),
-        }
-    }
-
     /// Formats using the [SPARQL S-Expression syntax](https://jena.apache.org/documentation/notes/sse.html).
     pub(crate) fn fmt_sse(&self, f: &mut impl Write) -> fmt::Result {
         if self.graph_name != GraphNamePattern::DefaultGraph {

@@ -1,0 +1,5 @@
+SELECT ?s WHERE {
+    ?s ?p ?o .
+    VALUES (?s ?x) { (<urn:a> <urn:b>) (<urn:a> <urn:b>) (<urn:b> UNDEF) (<urn:c> <urn:a>) }
+    FILTER(?s IN (<urn:a>, <urn:b>, <urn:a>) && ?x IN (<urn:a>, <urn:b>))
+}

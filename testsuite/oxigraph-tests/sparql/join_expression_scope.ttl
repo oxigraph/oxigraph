@@ -1,0 +1,2 @@
+<urn:s> <urn:p> <urn:a> ;
+    <urn:link> <urn:t> .

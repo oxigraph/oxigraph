@@ -1,5 +1,6 @@
 //! Utilities to write RDF graphs and datasets.
 
+use crate::RdfPrefixError;
 use crate::format::RdfFormat;
 #[cfg(feature = "async-tokio")]
 use oxjsonld::TokioAsyncWriterJsonLdSerializer;
@@ -106,7 +107,9 @@ impl RdfSerializer {
         }
     }
 
-    /// If the format supports it, sets a prefix.
+    /// Sets a prefix if the serialization format supports it.
+    ///
+    /// Returns an error when the prefix mapping is invalid for the selected format.
     ///
     /// ```
     /// use oxrdf::vocab::rdf;
@@ -132,9 +135,11 @@ impl RdfSerializer {
         mut self,
         prefix_name: &str,
         prefix_iri: &str,
-    ) -> Result<Self, IriParseError> {
+    ) -> Result<Self, RdfPrefixError> {
         self.inner = match self.inner {
-            RdfSerializerKind::JsonLd(s) => RdfSerializerKind::JsonLd(s),
+            RdfSerializerKind::JsonLd(s) => {
+                RdfSerializerKind::JsonLd(s.with_prefix(prefix_name, prefix_iri)?)
+            }
             RdfSerializerKind::NQuads(s) => RdfSerializerKind::NQuads(s),
             RdfSerializerKind::NTriples(s) => RdfSerializerKind::NTriples(s),
             RdfSerializerKind::RdfXml(s) => {
@@ -189,11 +194,11 @@ impl RdfSerializer {
     ///
     /// <div class="warning">
     ///
-    /// Do not forget to run the [`finish`](WriterQuadSerializer::finish()) method to properly write the last bytes of the file.</div>
+    /// Call [`finish`](WriterQuadSerializer::finish) to write the final bytes.
     ///
-    /// <div class="warning">
+    /// </div>
     ///
-    /// This writer does unbuffered writes. You might want to use [`BufWriter`](io::BufWriter) to avoid that.</div>
+    /// Use a [`BufWriter`](io::BufWriter) to buffer writes and flush it after `finish`.
     ///
     /// ```
     /// use oxrdfio::{RdfFormat, RdfSerializer};
@@ -236,11 +241,12 @@ impl RdfSerializer {
     ///
     /// <div class="warning">
     ///
-    /// Do not forget to run the [`finish`](TokioAsyncWriterQuadSerializer::finish()) method to properly write the last bytes of the file.</div>
+    /// Call and await [`finish`](TokioAsyncWriterQuadSerializer::finish) to write the final bytes.
     ///
-    /// <div class="warning">
+    /// </div>
     ///
-    /// This writer does unbuffered writes. You might want to use [`BufWriter`](tokio::io::BufWriter) to avoid that.</div>
+    /// Use a [Tokio `BufWriter`](https://docs.rs/tokio/latest/tokio/io/struct.BufWriter.html)
+    /// to buffer writes and flush it after `finish`.
     ///
     /// ```
     /// # #[tokio::main(flavor = "current_thread")]
@@ -301,11 +307,11 @@ impl From<RdfFormat> for RdfSerializer {
 ///
 /// <div class="warning">
 ///
-/// Do not forget to run the [`finish`](WriterQuadSerializer::finish()) method to properly write the last bytes of the file.</div>
+/// Call [`finish`](Self::finish) to write the final bytes.
 ///
-/// <div class="warning">
+/// </div>
 ///
-/// This writer does unbuffered writes. You might want to use [`BufWriter`](io::BufWriter) to avoid that.</div>
+/// Use a [`BufWriter`](io::BufWriter) to buffer writes and flush it after `finish`.
 ///
 /// ```
 /// use oxrdfio::{RdfFormat, RdfSerializer};
@@ -387,11 +393,12 @@ impl<W: Write> WriterQuadSerializer<W> {
 ///
 /// <div class="warning">
 ///
-/// Do not forget to run the [`finish`](WriterQuadSerializer::finish()) method to properly write the last bytes of the file.</div>
+/// Call and await [`finish`](Self::finish) to write the final bytes.
 ///
-/// <div class="warning">
+/// </div>
 ///
-/// This writer does unbuffered writes. You might want to use [`BufWriter`](io::BufWriter) to avoid that.</div>
+/// Use a [Tokio `BufWriter`](https://docs.rs/tokio/latest/tokio/io/struct.BufWriter.html)
+/// to buffer writes and flush it after `finish`.
 ///
 /// ```
 /// # #[tokio::main(flavor = "current_thread")]
@@ -478,7 +485,8 @@ impl<W: AsyncWrite + Unpin> TokioAsyncWriterQuadSerializer<W> {
 
     /// Writes the last bytes of the file
     ///
-    /// Note that this function does not flush the writer. You need to do that if you are using a [`BufWriter`](io::BufWriter).
+    /// If you use a [Tokio `BufWriter`](https://docs.rs/tokio/latest/tokio/io/struct.BufWriter.html),
+    /// flush the returned writer.
     pub async fn finish(self) -> io::Result<W> {
         Ok(match self.inner {
             TokioAsyncWriterQuadSerializerKind::JsonLd(serializer) => serializer.finish().await?,

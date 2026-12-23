@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xml:base="dir/">
+	<rdf:Description rdf:about="a" xml:base="sub/">
+	    <rdf:value rdf:resource="b"/>
+	    <rdf:value xml:base="../other/" rdf:resource="c"/>
+	</rdf:Description>
+	<rdf:Description rdf:about="d">
+	    <rdf:value rdf:resource="e"/>
+	</rdf:Description>
+</rdf:RDF>

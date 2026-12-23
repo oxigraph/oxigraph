@@ -1,0 +1,7 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    ?g ex:source ?s .
+    ?s ex:r ?w .
+    GRAPH ?g { ?x ex:p ?o }
+}

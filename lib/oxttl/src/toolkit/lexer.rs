@@ -312,13 +312,7 @@ impl GrowableBuffer {
     }
 
     pub fn extend_from_reader(&mut self, read: &mut impl Read) -> io::Result<()> {
-        self.prepare_buffer_for_read()?;
-
-        // Read data from the reader into the buffer from the
-        // lower bound until the end
-        let bytes_read = read.read(&mut self.buffer[self.end_offset..])?;
-        // Shrink the data to the length of the data read
-        // minus any padding 0s present from the previous resize
+        let bytes_read = read.read(self.prepare_buffer_for_read()?)?;
         self.end_offset += bytes_read;
         self.is_ending = bytes_read == 0;
         Ok(())
@@ -329,22 +323,16 @@ impl GrowableBuffer {
         &mut self,
         read: &mut (impl AsyncRead + Unpin),
     ) -> io::Result<()> {
-        self.prepare_buffer_for_read()?;
-
-        // Read data from the reader into the buffer from the
-        // lower bound until the end
-        let bytes_read = read.read(&mut self.buffer[self.end_offset..]).await?;
-        // Shrink the data to the length of the data read
-        // minus any padding 0s present from the previous resize
+        let bytes_read = read.read(self.prepare_buffer_for_read()?).await?;
         self.end_offset += bytes_read;
         self.is_ending = bytes_read == 0;
         Ok(())
     }
 
-    fn prepare_buffer_for_read(&mut self) -> io::Result<()> {
+    fn prepare_buffer_for_read(&mut self) -> io::Result<&mut [u8]> {
         self.shift_buffer();
 
-        if self.buffer.len() >= self.max_buffer_size {
+        if self.end_offset >= self.max_buffer_size {
             return Err(io::Error::new(
                 io::ErrorKind::OutOfMemory,
                 format!(
@@ -354,35 +342,19 @@ impl GrowableBuffer {
             ));
         }
 
-        let upper_bound = self.resized_buffer_len();
-        // Fill the buffer until the upper bound with 0s
-        if self.buffer.len() < upper_bound {
-            self.buffer.resize(upper_bound, 0);
-
-            // We keep extending to have as much space as available without reallocation
-            if self.buffer.len() < self.buffer.capacity() {
-                self.buffer.resize(self.buffer.capacity(), 0);
-            }
+        if self.end_offset == self.buffer.len() {
+            let new_len = min(
+                self.max_buffer_size,
+                max(
+                    self.end_offset.saturating_add(self.min_buffer_size),
+                    self.end_offset.saturating_mul(2),
+                ),
+            );
+            self.buffer.reserve_exact(new_len - self.buffer.len());
+            self.buffer.resize(new_len, 0);
         }
 
-        Ok(())
-    }
-
-    // Return the new size for a buffer which exponentially grows in size
-    fn resized_buffer_len(&self) -> usize {
-        // Each one of these expressions will at least double the
-        // size of the buffer, but in such a way that will not
-        // exceed the maximum buffer size or allocate under the minimum buffer size.
-        min(
-            self.max_buffer_size,
-            // We take the max here to ensure that
-            // the buffer always has at least the size of the
-            // data plus the minimum buffer size
-            max(
-                self.end_offset + self.min_buffer_size,
-                self.end_offset.saturating_mul(2),
-            ),
-        )
+        Ok(&mut self.buffer[self.end_offset..])
     }
 
     fn shift_buffer(&mut self) {

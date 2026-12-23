@@ -266,7 +266,7 @@ impl SparqlEvaluator {
     ///     }
     ///
     ///     fn finish(&mut self) -> Option<Term> {
-    ///         Some(Literal::new_simple_literal(take(&mut self.value)).into())
+    ///         Some(Literal::from(take(&mut self.value)).into())
     ///     }
     /// }
     ///
@@ -284,7 +284,7 @@ impl SparqlEvaluator {
     /// {
     ///     assert_eq!(
     ///         solutions.next().unwrap()?.get("r"),
-    ///         Some(&Literal::new_simple_literal("1 2 3").into())
+    ///         Some(&Literal::from("1 2 3").into())
     ///     );
     /// }
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
@@ -433,7 +433,7 @@ impl SparqlEvaluator {
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
     pub fn for_query(self, query: Query) -> PreparedSparqlQuery {
-        let dataset = query.dataset().cloned().map(Into::into).unwrap_or_default();
+        let dataset = query.dataset().cloned().map_or_default(Into::into);
         PreparedSparqlQuery {
             dataset,
             query,
@@ -704,7 +704,7 @@ impl<'a, D: QueryableDataset<'a>> BoundPreparedSparqlQuery<'a, D> {
 
     /// Plans the query without evaluating it and returns the plan.
     ///
-    /// It is cheap: the store content is not read.
+    /// The optimizer may consult store statistics when choosing the plan.
     ///
     /// Usage example serializing the plan in JSON:
     /// ```

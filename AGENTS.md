@@ -4,7 +4,8 @@ Oxigraph is an RDF and SPARQL database implementation organized as a Rust worksp
 
 When behavior is unclear, consult the specification relevant to the crate being modified:
 
-- `oxrdf`: https://www.w3.org/TR/rdf12-concepts/ and https://www.w3.org/TR/rdf-canon/
+- `oxrdf`: https://www.w3.org/TR/rdf12-concepts/
+- `oxrdfcanon`: https://www.w3.org/TR/rdf-canon/
 - `oxttl`: https://www.w3.org/TR/rdf12-turtle/, https://www.w3.org/TR/rdf12-trig/, https://www.w3.org/TR/rdf12-n-triples/, and https://www.w3.org/TR/rdf12-n-quads/
 - `oxrdfxml`: https://www.w3.org/TR/rdf12-xml/
 - `oxjsonld`: https://www.w3.org/TR/json-ld11-api/
@@ -25,6 +26,7 @@ cargo test -p oxigraph-testsuite
 
 When feasible, prefer adding a test case under `testsuite/oxigraph-tests/` over adding a plain Rust unit test. Use these directories:
 
+- `oxrdfcanon`: `canon`
 - `oxttl` and `oxrdfxml`: `parser`, `parser-error`, `parser-lenient` or `parser-recovery`
 - `oxjsonld`: `jsonld`
 - `spargeo`: `geosparql`
@@ -47,3 +49,14 @@ The fuzz targets are:
 - `spargebra`: `sparql_query` and `sparql_update`
 - `spareval`: `sparql_query_eval` and `sparql_update_eval`
 - `sparesults`: `sparql_results_json`, `sparql_results_tsv`, and `sparql_results_xml`
+
+When fixing CI errors, ignore fuzzer errors unrelated to the current change.
+
+## Code style
+
+Use the `if let` syntax (including early returns) instead of `match` where possible.
+
+## Contribution
+
+A human-written commit message is expected.
+Also, do not include the set of tests you ran in the message, the CI should take care of running tests.

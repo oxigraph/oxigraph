@@ -242,6 +242,48 @@ impl Store {
             .quads_for_pattern(subject, predicate, object, graph_name)
     }
 
+    /// Returns the number of quads matching a filter on each quad component.
+    ///
+    /// This is faster than counting the results of [`quads_for_pattern`](Store::quads_for_pattern):
+    /// the matching quads are counted without looking up the values of their terms
+    /// or building [`Quad`]s.
+    ///
+    /// <div class="warning">This function executes a full scan of the matching quads.</div>
+    ///
+    /// Usage example:
+    /// ```
+    /// use oxigraph::model::*;
+    /// use oxigraph::store::Store;
+    ///
+    /// let store = Store::new()?;
+    /// let ex = NamedNode::new("http://example.com")?;
+    /// let g: GraphName = NamedNode::new("http://example.com/g")?.into();
+    /// store.insert(Quad::new(ex.clone(), ex.clone(), ex.clone(), g.clone()))?;
+    /// store.insert(Quad::new(
+    ///     ex.clone(),
+    ///     ex.clone(),
+    ///     ex.clone(),
+    ///     GraphName::DefaultGraph,
+    /// ))?;
+    ///
+    /// assert_eq!(2, store.count_quads_for_pattern(None, None, None, None)?);
+    /// assert_eq!(
+    ///     1,
+    ///     store.count_quads_for_pattern(None, None, None, Some(&g))?
+    /// );
+    /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
+    /// ```
+    pub fn count_quads_for_pattern(
+        &self,
+        subject: Option<&NamedOrBlankNode>,
+        predicate: Option<&NamedNode>,
+        object: Option<&Term>,
+        graph_name: Option<&GraphName>,
+    ) -> Result<usize, StorageError> {
+        self.snapshot()
+            .count_quads_for_pattern(subject, predicate, object, graph_name)
+    }
+
     /// Returns all the quads contained in the store.
     ///
     /// Usage example:
@@ -526,7 +568,10 @@ impl Store {
     ///
     /// <div class="warning">
     ///
-    /// This operation uses a memory heavy transaction internally, use the [`bulk_loader`](Store::bulk_loader) if you plan to add ten of millions of triples.</div>
+    /// This operation uses a memory-intensive transaction. Use [`Store::bulk_loader`]
+    /// when adding tens of millions of quads.
+    ///
+    /// </div>
     pub fn extend(&self, quads: impl IntoIterator<Item = Quad>) -> Result<(), StorageError> {
         let mut transaction = self.storage.start_transaction()?;
         for quad in quads {
@@ -792,14 +837,27 @@ impl Store {
         self.storage.flush()
     }
 
-    /// Optimizes the database for future workload.
+    /// Compacts the database and refreshes the statistics used by the SPARQL query optimizer.
     ///
     /// Useful to call after a batch upload or another similar operation.
     ///
     /// <div class="warning">Can take hours on huge databases.</div>
     #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
     pub fn optimize(&self) -> Result<(), StorageError> {
-        self.storage.compact()
+        self.storage.compact()?;
+        self.update_statistics()
+    }
+
+    /// Recomputes the statistics used to estimate SPARQL join sizes.
+    ///
+    /// Scans a snapshot of the on-disk indexes. Further writes can make the estimates stale.
+    /// The summary holds one entry per distinct predicate and per `rdf:type` class
+    /// for the default graph and for all named graphs combined.
+    /// A writable store saves the summary for subsequent opens. A read-only store keeps it in memory.
+    /// In-memory stores already estimate sizes from their indexes.
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+    pub fn update_statistics(&self) -> Result<(), StorageError> {
+        self.storage.update_statistics()
     }
 
     /// Creates database backup into the `target_directory`.
@@ -809,10 +867,10 @@ impl Store {
     ///
     /// <div class="warning">
     ///
-    /// Backups are only possible for on-disk databases created using [`Store::open`].</div>
-    /// Temporary in-memory databases created using [`Store::new`] are not compatible with RocksDB backup system.
+    /// Backups require an on-disk database. If the `target_directory` already exists,
+    /// this method returns an error.
     ///
-    /// <div class="warning">An error is raised if the `target_directory` already exists.</div>
+    /// </div>
     ///
     /// If the target directory is in the same file system as the current database,
     /// the database content will not be fully copied
@@ -919,6 +977,24 @@ impl Snapshot {
         }
     }
 
+    /// Returns the number of quads matching a filter on each quad component.
+    ///
+    /// See [`Store::count_quads_for_pattern`].
+    pub fn count_quads_for_pattern(
+        &self,
+        subject: Option<&NamedOrBlankNode>,
+        predicate: Option<&NamedNode>,
+        object: Option<&Term>,
+        graph_name: Option<&GraphName>,
+    ) -> Result<usize, StorageError> {
+        self.reader.count_quads_for_pattern(
+            subject.map(EncodedTerm::from).as_ref(),
+            predicate.map(EncodedTerm::from).as_ref(),
+            object.map(EncodedTerm::from).as_ref(),
+            graph_name.map(EncodedTerm::from).as_ref(),
+        )
+    }
+
     /// Returns all the quads contained in the snapshot.
     pub fn iter(&self) -> QuadIter<'static> {
         self.quads_for_pattern(None, None, None, None)
@@ -1006,6 +1082,24 @@ impl<'a> Transaction<'a> {
             ),
             reader,
         }
+    }
+
+    /// Returns the number of quads matching a filter on each quad component.
+    ///
+    /// See [`Store::count_quads_for_pattern`].
+    pub fn count_quads_for_pattern(
+        &self,
+        subject: Option<&NamedOrBlankNode>,
+        predicate: Option<&NamedNode>,
+        object: Option<&Term>,
+        graph_name: Option<&GraphName>,
+    ) -> Result<usize, StorageError> {
+        self.inner.reader().count_quads_for_pattern(
+            subject.map(EncodedTerm::from).as_ref(),
+            predicate.map(EncodedTerm::from).as_ref(),
+            object.map(EncodedTerm::from).as_ref(),
+            graph_name.map(EncodedTerm::from).as_ref(),
+        )
     }
 
     /// Returns all the quads contained in the store.

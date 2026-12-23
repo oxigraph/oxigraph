@@ -19,6 +19,7 @@ oxigraph = { path = "../lib/oxigraph", default-features = false, features = [
 ] }
 oxjsonld.path = "../lib/oxjsonld"
 oxrdf.path = "../lib/oxrdf"
+oxrdfcanon = { path = "../lib/oxrdfcanon", features = ["rdf-12"] }
 oxrdfxml.path = "../lib/oxrdfxml"
 oxstr = "0.2"
 oxttl.path = "../lib/oxttl"

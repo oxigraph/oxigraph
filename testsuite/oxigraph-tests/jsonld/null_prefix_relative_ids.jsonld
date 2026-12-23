@@ -1,0 +1,20 @@
+{
+  "@context": {
+    "@base": "https://example.org/",
+    "@vocab": "https://example.net/vocab/",
+    "urn": "https://example.net/"
+  },
+  "@graph": [
+    {
+      "@context": {"urn": null},
+      "@id": "urn",
+      "urn:example:p": [{"@id": "o"}],
+      "urn": [{"@id": "ignored"}]
+    },
+    {
+      "@context": {"urn": null},
+      "@id": "s",
+      "urn:example:p": [{"@id": "urn"}]
+    }
+  ]
+}

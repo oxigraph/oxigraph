@@ -1,0 +1,6 @@
+<http://example.com/a> <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> "reset"@en .
+<http://example.com/a> <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> "inherited"@en--ltr .
+<http://example.com/b> <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> "reset attribute"@en .
+<http://example.com/b> <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> "inherited reset"@en .
+<http://example.com/b> <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> "override"@en--rtl .
+<http://example.com/c> <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> "inherited attribute"@en--ltr .

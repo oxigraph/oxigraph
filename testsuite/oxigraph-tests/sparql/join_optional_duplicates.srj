@@ -1,0 +1,12 @@
+{
+  "head": { "vars": ["s", "label"] },
+  "results": {
+    "bindings": [
+      { "s": { "type": "uri", "value": "urn:a" }, "label": { "type": "literal", "value": "one" } },
+      { "s": { "type": "uri", "value": "urn:a" }, "label": { "type": "literal", "value": "one" } },
+      { "s": { "type": "uri", "value": "urn:a" }, "label": { "type": "literal", "value": "two" } },
+      { "s": { "type": "uri", "value": "urn:a" }, "label": { "type": "literal", "value": "two" } },
+      { "s": { "type": "uri", "value": "urn:b" } }
+    ]
+  }
+}

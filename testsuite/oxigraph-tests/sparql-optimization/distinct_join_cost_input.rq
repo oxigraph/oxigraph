@@ -1,0 +1,6 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    { SELECT DISTINCT ?s WHERE { ?s ex:left ?x } }
+    ?s ex:right ?y .
+}

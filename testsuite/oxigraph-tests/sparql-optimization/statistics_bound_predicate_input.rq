@@ -1,0 +1,7 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    ?p a ex:Property .
+    ?p ex:label ?l .
+    ?s ?p ?o .
+}

@@ -408,16 +408,37 @@ impl TryFrom<Double> for Decimal {
     type Error = TooLargeForDecimalError;
 
     #[inline]
-    #[expect(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     fn try_from(value: Double) -> Result<Self, Self::Error> {
-        let shifted = f64::from(value) * (DECIMAL_PART_POW as f64);
-        if (i128::MIN as f64) <= shifted && shifted <= (i128::MAX as f64) {
-            Ok(Self {
-                value: shifted as i128,
-            })
-        } else {
-            Err(TooLargeForDecimalError)
+        let value = f64::from(value);
+        if !value.is_finite() {
+            return Err(TooLargeForDecimalError);
         }
+        if !value.is_normal() {
+            // Zeros and subnormals all round to zero at this scale.
+            return Ok(Self::default());
+        }
+
+        // Scale the IEEE 754 significand exactly before applying the binary exponent.
+        let bits = value.to_bits();
+        let significand = (bits & ((1 << 52) - 1)) | (1 << 52);
+        let exponent =
+            i32::try_from((bits >> 52) & 0x7ff).map_err(|_| TooLargeForDecimalError)? - 1023 - 52;
+        let scaled = i128::from(significand) * DECIMAL_PART_POW;
+        let sign = if value.is_sign_negative() { -1 } else { 1 };
+        let value = match exponent {
+            ..=-1 => {
+                // Shifts of 127 or more all round to zero at this scale.
+                let shift = (-exponent).min(127);
+                // Adding half a unit minus one rounds to nearest with ties toward zero.
+                let half = 1_i128 << (shift - 1);
+                sign * ((scaled + half - 1) >> shift)
+            }
+            0..=126 => (sign * scaled)
+                .checked_mul(1_i128 << exponent)
+                .ok_or(TooLargeForDecimalError)?,
+            127.. => return Err(TooLargeForDecimalError),
+        };
+        Ok(Self { value })
     }
 }
 
@@ -538,54 +559,31 @@ impl FromStr for Decimal {
 }
 
 impl fmt::Display for Decimal {
-    /// Formats the decimal following its canonical representation.
-    #[expect(clippy::cast_possible_truncation)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.value == 0 {
             return f.pad_integral(true, "", "0");
         }
 
-        let mut value = self.value;
-        let mut digits = [b'0'; 40];
-        let mut i = 0;
-        while value != 0 {
-            digits[i] = b'0' + ((value % 10).unsigned_abs() as u8);
-            value /= 10;
-            i += 1;
-        }
+        let mut buffer = fmt::NumBuffer::new();
+        let digits = self.value.unsigned_abs().format_into(&mut buffer);
+        let scale = usize::try_from(DECIMAL_PART_DIGITS).map_err(|_| fmt::Error)?;
+        let (integer, fraction) = digits.split_at(digits.len().saturating_sub(scale));
 
-        let last_non_zero = i - 1;
-        let first_non_zero = digits.iter().position(|v| *v != b'0').unwrap_or(40);
-
-        let decimal_part_digits = usize::try_from(DECIMAL_PART_DIGITS).map_err(|_| fmt::Error)?;
-        let mut output = [0; 40];
-        let mut output_len = 0;
-        if last_non_zero >= decimal_part_digits {
-            for c in digits[decimal_part_digits..=last_non_zero].iter().rev() {
-                output[output_len] = *c;
-                output_len += 1;
-            }
+        // A 128-bit magnitude has at most 39 decimal digits, plus the point.
+        let mut output = [b'0'; 40];
+        output[..integer.len()].copy_from_slice(integer.as_bytes());
+        let integer_end = integer.len().max(1);
+        let fraction_start = integer_end + 1 + scale - fraction.len();
+        let fraction = fraction.trim_end_matches('0').as_bytes();
+        let precision = f.precision().unwrap_or(scale).min(scale);
+        let output_len = if fraction.is_empty() || precision == 0 {
+            integer_end
         } else {
-            output[output_len] = b'0';
-            output_len += 1;
-        }
-        if decimal_part_digits > first_non_zero {
-            output[output_len] = b'.';
-            output_len += 1;
-            let start = if let Some(precision) = f.precision() {
-                if decimal_part_digits - first_non_zero > precision {
-                    decimal_part_digits - precision
-                } else {
-                    first_non_zero
-                }
-            } else {
-                first_non_zero
-            };
-            for c in digits[start..decimal_part_digits].iter().rev() {
-                output[output_len] = *c;
-                output_len += 1;
-            }
-        }
+            output[integer_end] = b'.';
+            let end = fraction_start + fraction.len();
+            output[fraction_start..end].copy_from_slice(fraction);
+            end.min(integer_end + 1 + precision)
+        };
 
         f.pad_integral(
             !self.value.is_negative(),
@@ -720,6 +718,13 @@ mod tests {
             format!("{:030}", Decimal::from(-1)),
             "-00000000000000000000000000001"
         );
+
+        let decimal = Decimal::new(1_239, 3).unwrap();
+        assert_eq!(format!("{decimal:.0}"), "1");
+        assert_eq!(format!("{decimal:.2}"), "1.23");
+        assert_eq!(format!("{decimal:.4}"), "1.239");
+        assert_eq!(format!("{:.0}", Decimal::new(-1_239, 3).unwrap()), "-1");
+        assert_eq!(format!("{:.2}", Decimal::STEP), "0.00");
     }
 
     #[test]
@@ -1027,13 +1032,9 @@ mod tests {
         Decimal::try_from(Float::from(f32::NEG_INFINITY)).unwrap_err();
         Decimal::try_from(Float::from(f32::MIN)).unwrap_err();
         Decimal::try_from(Float::from(f32::MAX)).unwrap_err();
-        assert!(
-            Decimal::try_from(Float::from(1_672_507_300_000.))?
-                .checked_sub(Decimal::from(1_672_507_293_696_i64))
-                .unwrap()
-                .checked_abs()
-                .unwrap()
-                < Decimal::from(1)
+        assert_eq!(
+            Decimal::try_from(Float::from(1_672_507_300_000.))?,
+            Decimal::from(1_672_507_293_696_i64)
         );
         Ok(())
     }
@@ -1050,16 +1051,42 @@ mod tests {
         );
         assert_eq!(
             Decimal::try_from(Double::from(-123.1)).ok(),
-            Some(Decimal::from_str("-123.1")?)
+            Some(Decimal::from_str("-123.099999999999994316")?)
         );
-        assert!(
-            Decimal::try_from(Double::from(1_672_507_302_466.))?
-                .checked_sub(Decimal::from(1_672_507_302_466_i64))
-                .unwrap()
-                .checked_abs()
-                .unwrap()
-                < Decimal::from(1)
+        assert_eq!(
+            Decimal::try_from(Double::from(1_672_507_302_466.))?,
+            Decimal::from(1_672_507_302_466_i64)
         );
+        assert_eq!(
+            Decimal::try_from(Double::from(1.0 / 524_288.0))?,
+            Decimal::from_str("0.000001907348632812")?
+        );
+        assert_eq!(
+            Decimal::try_from(Double::from(-1.0 / 524_288.0))?,
+            Decimal::from_str("-0.000001907348632812")?
+        );
+        assert_eq!(Decimal::try_from(Double::from(7e-19))?, Decimal::STEP);
+        assert_eq!(
+            Decimal::try_from(Double::from(f64::MIN_POSITIVE))?,
+            Decimal::default()
+        );
+        assert_eq!(
+            Decimal::try_from(Double::from(f64::from_bits(1)))?,
+            Decimal::default()
+        );
+        for sign in [-1., 1.] {
+            let outside_range = 1.701_411_834_604_692_4e20_f64;
+            let inside_range = f64::from_bits(outside_range.to_bits() - 1);
+            Decimal::try_from(Double::from(sign * outside_range)).unwrap_err();
+            assert_eq!(
+                Decimal::try_from(Double::from(sign * inside_range))?,
+                Decimal::from_str(if sign < 0. {
+                    "-170141183460469211136"
+                } else {
+                    "170141183460469211136"
+                })?
+            );
+        }
         Decimal::try_from(Double::from(f64::NAN)).unwrap_err();
         Decimal::try_from(Double::from(f64::INFINITY)).unwrap_err();
         Decimal::try_from(Double::from(f64::NEG_INFINITY)).unwrap_err();

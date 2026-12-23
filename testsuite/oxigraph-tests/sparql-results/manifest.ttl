@@ -11,6 +11,7 @@
     :results_json_duplicated_variables
     :results_xml_duplicated_variables
     :results_tsv_duplicated_variables
+    :results_tsv_double_without_mantissa
     :results_json_ignored_keys
     :results_json_boolean_before_head
     :results_xml_ignored_keys
@@ -21,6 +22,9 @@
     :results_json_trailing_boolean
     :results_xml_truncated_boolean
     :results_xml_trailing_boolean
+    :results_xml_truncated_solutions
+    :results_xml_unclosed_sparql_solutions
+    :results_xml_trailing_solutions
     :late_head
     ) .
 
@@ -35,6 +39,10 @@
 :results_tsv_duplicated_variables rdf:type ox:NegativeTsvResultsSyntaxTest ;
     mf:name "Duplicated variables are not allowed" ;
     mf:action <duplicated_variables.tsv> .
+
+:results_tsv_double_without_mantissa rdf:type ox:NegativeTsvResultsSyntaxTest ;
+    mf:name "A double needs at least one digit before the exponent" ;
+    mf:action <double_without_mantissa.tsv> .
 
 :results_json_ignored_keys rdf:type ox:PositiveJsonResultsSyntaxTest ;
     mf:name "Ignore unknown keys in objects" ;
@@ -77,6 +85,18 @@
 :results_xml_trailing_boolean rdf:type ox:NegativeXmlResultsSyntaxTest ;
     mf:name "Boolean results reject trailing XML content" ;
     mf:action <trailing_boolean.srx> .
+
+:results_xml_truncated_solutions rdf:type ox:NegativeXmlResultsSyntaxTest ;
+    mf:name "Solutions require a closed <results> tag" ;
+    mf:action <truncated_solutions.srx> .
+
+:results_xml_unclosed_sparql_solutions rdf:type ox:NegativeXmlResultsSyntaxTest ;
+    mf:name "Solutions require a closed <sparql> tag" ;
+    mf:action <unclosed_sparql_solutions.srx> .
+
+:results_xml_trailing_solutions rdf:type ox:NegativeXmlResultsSyntaxTest ;
+    mf:name "Solutions reject trailing XML content" ;
+    mf:action <trailing_solutions.srx> .
 
 :late_head rdf:type ox:PositiveJsonResultsSyntaxTest ;
     mf:name "head after the list of results" ;

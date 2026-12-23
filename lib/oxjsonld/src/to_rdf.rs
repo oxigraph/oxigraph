@@ -66,6 +66,7 @@ pub struct JsonLdParser {
     lenient: bool,
     profile: JsonLdProfileSet,
     base: Option<Iri<OxString>>,
+    max_buffer_size: Option<usize>,
 }
 
 impl JsonLdParser {
@@ -73,6 +74,16 @@ impl JsonLdParser {
     #[inline]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the input buffer limit in bytes for synchronous and asynchronous readers.
+    ///
+    /// The default is 16 MiB. The limit applies to JSON tokenization. Slice parsing
+    /// and the buffers used for JSON-LD expansion are independent of this setting.
+    #[inline]
+    pub fn with_max_buffer_size(mut self, max_buffer_size: usize) -> Self {
+        self.max_buffer_size = Some(max_buffer_size);
+        self
     }
 
     /// Assumes the file is valid to make parsing faster.
@@ -178,11 +189,13 @@ impl JsonLdParser {
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
     pub fn for_reader<R: Read>(self, reader: R) -> ReaderJsonLdParser<R> {
+        let mut json_parser = ReaderJsonParser::new(reader);
+        if let Some(max_buffer_size) = self.max_buffer_size {
+            json_parser = json_parser.with_max_buffer_size(max_buffer_size);
+        }
         ReaderJsonLdParser {
-            results: Vec::new(),
-            errors: Vec::new(),
             inner: self.into_inner(),
-            json_parser: ReaderJsonParser::new(reader),
+            json_parser,
         }
     }
 
@@ -229,11 +242,13 @@ impl JsonLdParser {
         self,
         reader: R,
     ) -> TokioAsyncReaderJsonLdParser<R> {
+        let mut json_parser = TokioAsyncReaderJsonParser::new(reader);
+        if let Some(max_buffer_size) = self.max_buffer_size {
+            json_parser = json_parser.with_max_buffer_size(max_buffer_size);
+        }
         TokioAsyncReaderJsonLdParser {
-            results: Vec::new(),
-            errors: Vec::new(),
             inner: self.into_inner(),
-            json_parser: TokioAsyncReaderJsonParser::new(reader),
+            json_parser,
         }
     }
 
@@ -273,8 +288,6 @@ impl JsonLdParser {
     /// ```
     pub fn for_slice(self, slice: &(impl AsRef<[u8]> + ?Sized)) -> SliceJsonLdParser<'_> {
         SliceJsonLdParser {
-            results: Vec::new(),
-            errors: Vec::new(),
             inner: self.into_inner(),
             json_parser: SliceJsonParser::new(slice.as_ref()),
         }
@@ -293,7 +306,9 @@ impl JsonLdParser {
                 state: vec![JsonLdToRdfState::Graph(Some(GraphName::DefaultGraph))],
                 lenient: self.lenient,
             },
-            json_error: false,
+            results: Vec::new(),
+            errors: Vec::new(),
+            is_end: false,
         }
     }
 }
@@ -336,8 +351,6 @@ impl JsonLdParser {
 /// ```
 #[must_use]
 pub struct ReaderJsonLdParser<R: Read> {
-    results: Vec<Quad>,
-    errors: Vec<JsonLdSyntaxError>,
     inner: InternalJsonLdParser,
     json_parser: ReaderJsonParser<R>,
 }
@@ -347,20 +360,15 @@ impl<R: Read> Iterator for ReaderJsonLdParser<R> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some(error) = self.errors.pop() {
-                return Some(Err(error.into()));
-            } else if let Some(quad) = self.results.pop() {
-                return Some(Ok(quad));
-            } else if self.inner.is_end() {
+            if let Some(result) = self.inner.pop_result() {
+                return Some(result.map_err(Into::into));
+            }
+            if self.inner.is_end {
                 return None;
             }
-            let step = self.parse_step();
-            if let Err(e) = step {
-                return Some(Err(e));
+            if let Err(error) = self.inner.parse_event(self.json_parser.parse_next()) {
+                return Some(Err(error.into()));
             }
-            // We make sure to have data in the right order
-            self.results.reverse();
-            self.errors.reverse();
         }
     }
 }
@@ -392,10 +400,10 @@ impl<R: Read> ReaderJsonLdParser<R> {
     ///     .for_reader(file.as_bytes())
     ///     .with_load_document_callback(|url, _options| {
     ///         assert_eq!(url, "file://context.jsonld");
-    ///         Ok(JsonLdRemoteDocument {
-    ///             document: br#"{"@context":{"schema": "http://schema.org/"}}"#.to_vec(),
-    ///             document_url: "file://context.jsonld".into(),
-    ///         })
+    ///         Ok(JsonLdRemoteDocument::new(
+    ///             br#"{"@context":{"schema": "http://schema.org/"}}"#,
+    ///             "file://context.jsonld",
+    ///         ))
     ///     })
     /// {
     ///     let quad = quad?;
@@ -474,15 +482,6 @@ impl<R: Read> ReaderJsonLdParser<R> {
     /// ```
     pub fn base_iri(&self) -> Option<&str> {
         self.inner.base_iri()
-    }
-
-    fn parse_step(&mut self) -> Result<(), JsonLdParseError> {
-        let event = self.json_parser.parse_next().inspect_err(|_| {
-            self.inner.json_error = true;
-        })?;
-        self.inner
-            .parse_event(event, &mut self.results, &mut self.errors);
-        Ok(())
     }
 }
 
@@ -529,8 +528,6 @@ impl<R: Read> ReaderJsonLdParser<R> {
 #[cfg(feature = "async-tokio")]
 #[must_use]
 pub struct TokioAsyncReaderJsonLdParser<R: AsyncRead + Unpin> {
-    results: Vec<Quad>,
-    errors: Vec<JsonLdSyntaxError>,
     inner: InternalJsonLdParser,
     json_parser: TokioAsyncReaderJsonParser<R>,
 }
@@ -540,19 +537,15 @@ impl<R: AsyncRead + Unpin> TokioAsyncReaderJsonLdParser<R> {
     /// Reads the next quad or returns `None` if the file is finished.
     pub async fn next(&mut self) -> Option<Result<Quad, JsonLdParseError>> {
         loop {
-            if let Some(error) = self.errors.pop() {
-                return Some(Err(error.into()));
-            } else if let Some(quad) = self.results.pop() {
-                return Some(Ok(quad));
-            } else if self.inner.is_end() {
+            if let Some(result) = self.inner.pop_result() {
+                return Some(result.map_err(Into::into));
+            }
+            if self.inner.is_end {
                 return None;
             }
-            if let Err(e) = self.parse_step().await {
-                return Some(Err(e));
+            if let Err(error) = self.inner.parse_event(self.json_parser.parse_next().await) {
+                return Some(Err(error.into()));
             }
-            // We make sure to have data in the right order
-            self.results.reverse();
-            self.errors.reverse();
         }
     }
 
@@ -615,15 +608,6 @@ impl<R: AsyncRead + Unpin> TokioAsyncReaderJsonLdParser<R> {
     pub fn base_iri(&self) -> Option<&str> {
         self.inner.base_iri()
     }
-
-    async fn parse_step(&mut self) -> Result<(), JsonLdParseError> {
-        let event = self.json_parser.parse_next().await.inspect_err(|_| {
-            self.inner.json_error = true;
-        })?;
-        self.inner
-            .parse_event(event, &mut self.results, &mut self.errors);
-        Ok(())
-    }
 }
 
 /// Parses a JSON-LD file from a byte slice.
@@ -664,8 +648,6 @@ impl<R: AsyncRead + Unpin> TokioAsyncReaderJsonLdParser<R> {
 /// ```
 #[must_use]
 pub struct SliceJsonLdParser<'a> {
-    results: Vec<Quad>,
-    errors: Vec<JsonLdSyntaxError>,
     inner: InternalJsonLdParser,
     json_parser: SliceJsonParser<'a>,
 }
@@ -675,20 +657,15 @@ impl Iterator for SliceJsonLdParser<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some(error) = self.errors.pop() {
-                return Some(Err(error));
-            } else if let Some(quad) = self.results.pop() {
-                return Some(Ok(quad));
-            } else if self.inner.is_end() {
+            if let Some(result) = self.inner.pop_result() {
+                return Some(result);
+            }
+            if self.inner.is_end {
                 return None;
             }
-            if let Err(e) = self.parse_step() {
-                // I/O errors cannot happen
-                return Some(Err(e));
+            if let Err(error) = self.inner.parse_event(self.json_parser.next()) {
+                return Some(Err(error.into()));
             }
-            // We make sure to have data in the right order
-            self.results.reverse();
-            self.errors.reverse();
         }
     }
 }
@@ -720,10 +697,10 @@ impl SliceJsonLdParser<'_> {
     ///     .for_slice(file)
     ///     .with_load_document_callback(|url, _options| {
     ///         assert_eq!(url, "file://context.jsonld");
-    ///         Ok(JsonLdRemoteDocument {
-    ///             document: br#"{"@context":{"schema": "http://schema.org/"}}"#.to_vec(),
-    ///             document_url: "file://context.jsonld".into(),
-    ///         })
+    ///         Ok(JsonLdRemoteDocument::new(
+    ///             br#"{"@context":{"schema": "http://schema.org/"}}"#,
+    ///             "file://context.jsonld",
+    ///         ))
     ///     })
     /// {
     ///     let quad = quad?;
@@ -803,15 +780,6 @@ impl SliceJsonLdParser<'_> {
     pub fn base_iri(&self) -> Option<&str> {
         self.inner.base_iri()
     }
-
-    fn parse_step(&mut self) -> Result<(), JsonLdSyntaxError> {
-        let event = self.json_parser.parse_next().inspect_err(|_| {
-            self.inner.json_error = true;
-        })?;
-        self.inner
-            .parse_event(event, &mut self.results, &mut self.errors);
-        Ok(())
-    }
 }
 
 /// Iterator on the file prefixes.
@@ -829,12 +797,11 @@ impl<'a> Iterator for JsonLdPrefixesIter<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let (prefix, term_definition) = self.term_definitions.next()?;
-            if term_definition.prefix_flag {
-                if let Some(Some(mapping)) = &term_definition.iri_mapping {
-                    if self.lenient || Iri::parse(mapping.as_str()).is_ok() {
-                        return Some((prefix, mapping));
-                    }
-                }
+            if term_definition.prefix_flag
+                && let Some(Some(mapping)) = &term_definition.iri_mapping
+                && (self.lenient || Iri::parse(mapping.as_str()).is_ok())
+            {
+                return Some((prefix, mapping));
             }
         }
     }
@@ -849,25 +816,34 @@ struct InternalJsonLdParser {
     expansion: JsonLdExpansionConverter,
     expended_events: Vec<JsonLdEvent>,
     to_rdf: JsonLdToRdfConverter,
-    json_error: bool,
+    results: Vec<Quad>,
+    errors: Vec<JsonLdSyntaxError>,
+    is_end: bool,
 }
 
 impl InternalJsonLdParser {
-    fn parse_event(
-        &mut self,
-        event: JsonEvent<'_>,
-        results: &mut Vec<Quad>,
-        errors: &mut Vec<JsonLdSyntaxError>,
-    ) {
-        self.expansion
-            .convert_event(event, &mut self.expended_events, errors);
-        for event in self.expended_events.drain(..) {
-            self.to_rdf.convert_event(event, results);
+    fn pop_result(&mut self) -> Option<Result<Quad, JsonLdSyntaxError>> {
+        if let Some(error) = self.errors.pop() {
+            return Some(Err(error));
         }
+        self.results.pop().map(Ok)
     }
 
-    fn is_end(&self) -> bool {
-        self.json_error || self.expansion.is_end()
+    fn parse_event<E>(&mut self, event: Option<Result<JsonEvent<'_>, E>>) -> Result<(), E> {
+        let Some(event) = event.transpose().inspect_err(|_| self.is_end = true)? else {
+            self.is_end = true;
+            return Ok(());
+        };
+
+        self.expansion
+            .convert_event(event, &mut self.expended_events, &mut self.errors);
+        for event in self.expended_events.drain(..) {
+            self.to_rdf.convert_event(event, &mut self.results);
+        }
+        // Pop buffered results in the order they were produced.
+        self.results.reverse();
+        self.errors.reverse();
+        Ok(())
     }
 
     fn base_iri(&self) -> Option<&str> {
@@ -1254,7 +1230,7 @@ impl JsonLdToRdfConverter {
         } else {
             None
         };
-        Some(match value {
+        let (value, datatype) = match value {
             JsonLdValue::String(value) => {
                 if let Some(language) = language {
                     #[cfg(feature = "rdf-12")]
@@ -1268,29 +1244,27 @@ impl JsonLdToRdfConverter {
                             _ => return None, // Expansion already returns an error
                         };
                         return if self.lenient {
-                            Some(Literal::new_directional_language_tagged_literal_unchecked(
+                            Some(Literal::new_directional_language_tagged_unchecked(
                                 value, language, direction,
                             ))
                         } else {
-                            Literal::new_directional_language_tagged_literal(
-                                value, language, direction,
-                            )
-                            .ok()
+                            Literal::new_directional_language_tagged(value, language, direction)
+                                .ok()
                         };
                     }
                     if r#type.is_some_and(|t| t != rdf::LANG_STRING) {
                         return None; // Expansion already returns an error
                     }
-                    if self.lenient {
-                        Literal::new_language_tagged_literal_unchecked(value, language)
+                    return if self.lenient {
+                        Some(Literal::new_language_tagged_unchecked(value, language))
                     } else {
-                        Literal::new_language_tagged_literal(value, language).ok()?
-                    }
-                } else if let Some(datatype) = r#type {
-                    Literal::new_typed_literal(value, datatype)
-                } else {
-                    Literal::new_simple_literal(value)
+                        Literal::new_language_tagged(value, language).ok()
+                    };
                 }
+                let Some(datatype) = r#type else {
+                    return Some(value.into());
+                };
+                (value, datatype)
             }
             JsonLdValue::Number(value) => {
                 if language.is_some() {
@@ -1302,30 +1276,31 @@ impl JsonLdToRdfConverter {
                 )
                 .unwrap_or(RdfJsonNumber::Double(value));
                 match value {
-                    RdfJsonNumber::Integer(value) => {
-                        Literal::new_typed_literal(value, r#type.unwrap_or(xsd::INTEGER))
-                    }
-                    RdfJsonNumber::Double(value) => {
-                        Literal::new_typed_literal(value, r#type.unwrap_or(xsd::DOUBLE))
-                    }
+                    RdfJsonNumber::Integer(value) => (value, r#type.unwrap_or(xsd::INTEGER)),
+                    RdfJsonNumber::Double(value) => (value, r#type.unwrap_or(xsd::DOUBLE)),
                 }
             }
             JsonLdValue::Boolean(value) => {
                 if language.is_some() {
                     return None; // Expansion already returns an error
                 }
-                Literal::new_typed_literal(
-                    if value { "true" } else { "false" },
+                (
+                    if value { "true" } else { "false" }.into(),
                     r#type.unwrap_or(xsd::BOOLEAN),
                 )
             }
-        })
+        };
+        if self.lenient {
+            Some(Literal::new_typed_unchecked(value, datatype))
+        } else {
+            Literal::new_typed(value, datatype).ok()
+        }
     }
 
     fn convert_json(value: Vec<JsonEvent<'static>>) -> Literal {
         let mut writer = WriterJsonSerializer::new(Vec::new());
         serialize_canonical_json(value, &mut writer);
-        Literal::new_typed_literal(
+        Literal::new_typed_unchecked(
             String::from_utf8(writer.finish().unwrap()).unwrap(),
             #[cfg(feature = "rdf-12")]
             rdf::JSON,
@@ -1452,7 +1427,7 @@ fn canonicalize_xsd_number(value: &str, always_double: bool) -> Option<RdfJsonNu
         buffer.push('-');
     }
     let digits_count = i64::try_from(integer_part.len() + decimal_part.len()).ok()?;
-    Some(if !always_double && exp >= digits_count && exp < 21 {
+    Some(if !always_double && exp >= digits_count && exp <= 21 {
         buffer.push_str(integer_part);
         buffer.push_str(decimal_part);
         #[expect(clippy::map_with_unused_argument_over_ranges)]
@@ -1602,6 +1577,22 @@ mod tests {
         assert_eq!(
             canonicalize_xsd_number("1E2", false),
             Some(RdfJsonNumber::Integer("100".into()))
+        );
+        assert_eq!(
+            canonicalize_xsd_number("1E20", false),
+            Some(RdfJsonNumber::Integer("100000000000000000000".into()))
+        );
+        assert_eq!(
+            canonicalize_xsd_number("10.0E19", false),
+            Some(RdfJsonNumber::Integer("100000000000000000000".into()))
+        );
+        assert_eq!(
+            canonicalize_xsd_number("-1E20", false),
+            Some(RdfJsonNumber::Integer("-100000000000000000000".into()))
+        );
+        assert_eq!(
+            canonicalize_xsd_number("-1E21", false),
+            Some(RdfJsonNumber::Double("-1.0E21".into()))
         );
         assert_eq!(
             canonicalize_xsd_number("1E21", false),

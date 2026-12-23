@@ -5,17 +5,17 @@
 //! `geoJSONLiteral` inputs restricted to the CRS84 reference system.
 //! Serialization always produces CRS84 `wktLiteral` output.
 
-use crate::geosparql;
+use crate::vocab::geosparql;
 use geo::Geometry;
-use geojson::{GeoJson, Geometry as GeoJsonGeometry};
+use geojson::{GeoJson, Geometry as GeoJsonGeometry, GeometryValue, Position};
 use oxrdf::{Literal, Term};
 use oxstr::oxformat;
-use std::str::FromStr;
-use wkt::{ToWkt, TryFromWkt};
+use wkt::types::Dimension;
+use wkt::{ToWkt, Wkt};
 
 /// CRS84 reference system URI used as the implicit coordinate reference
 /// system for GeoSPARQL literals in this crate.
-pub const CRS84_URI: &str = "http://www.opengis.net/def/crs/OGC/1.3/CRS84";
+pub(crate) const CRS84_URI: &str = "http://www.opengis.net/def/crs/OGC/1.3/CRS84";
 
 /// Parse a GeoSPARQL literal argument term into a `geo::Geometry`.
 ///
@@ -41,18 +41,67 @@ pub fn extract_argument(term: &Term) -> Option<Geometry> {
 pub fn parse_wkt_literal(value: &str) -> Option<Geometry> {
     let mut value = value.trim_start();
     if let Some(val) = value.strip_prefix('<') {
-        let (system, val) = val.split_once('>').unwrap_or((val, ""));
+        let (system, val) = val.split_once('>')?;
         if system != CRS84_URI {
             return None;
         }
         value = val.trim_start();
     }
-    Geometry::try_from_wkt_str(value).ok()
+    let geometry = value.parse().ok()?;
+    if !wkt_is_xy(&geometry) {
+        return None;
+    }
+    geometry.try_into().ok()
+}
+
+fn wkt_is_xy(geometry: &Wkt) -> bool {
+    if geometry.dimension() != Dimension::XY {
+        return false;
+    }
+    if let Wkt::GeometryCollection(collection) = geometry {
+        return collection.geometries().iter().all(wkt_is_xy);
+    }
+    true
 }
 
 /// Parse a GeoJSON literal value into a geometry.
 pub fn parse_geo_json_literal(value: &str) -> Option<Geometry> {
-    GeoJson::from_str(value).ok()?.try_into().ok()
+    let geometry = value.parse().ok()?;
+    if !geojson_is_xy(&geometry) {
+        return None;
+    }
+    geometry.try_into().ok()
+}
+
+fn geojson_is_xy(geo_json: &GeoJson) -> bool {
+    match &geo_json {
+        GeoJson::Geometry(geometry) => geojson_geometry_is_xy(geometry),
+        GeoJson::Feature(feature) => feature.geometry.as_ref().is_none_or(geojson_geometry_is_xy),
+        GeoJson::FeatureCollection(collection) => collection
+            .features
+            .iter()
+            .filter_map(|feature| feature.geometry.as_ref())
+            .all(geojson_geometry_is_xy),
+    }
+}
+
+fn geojson_geometry_is_xy(geometry: &GeoJsonGeometry) -> bool {
+    let is_xy = |position: &Position| position.len() == 2;
+    match &geometry.value {
+        GeometryValue::Point { coordinates } => is_xy(coordinates),
+        GeometryValue::MultiPoint { coordinates } | GeometryValue::LineString { coordinates } => {
+            coordinates.iter().all(is_xy)
+        }
+        GeometryValue::MultiLineString { coordinates } | GeometryValue::Polygon { coordinates } => {
+            coordinates.iter().flatten().all(is_xy)
+        }
+        GeometryValue::MultiPolygon { coordinates } => {
+            coordinates.iter().flatten().flatten().all(is_xy)
+        }
+        GeometryValue::GeometryCollection { geometries } => {
+            geometries.iter().all(geojson_geometry_is_xy)
+        }
+    }
 }
 
 /// Serialize a geometry as a CRS84 `wktLiteral`.
@@ -63,13 +112,13 @@ pub fn parse_geo_json_literal(value: &str) -> Option<Geometry> {
 pub fn result_to_wkt_literal(geom: &Geometry) -> Literal {
     let wkt_body = geom.wkt_string();
     let value = oxformat!("<{CRS84_URI}> {wkt_body}");
-    Literal::new_typed_literal(value, geosparql::WKT_LITERAL)
+    Literal::new_typed_unchecked(value, geosparql::WKT_LITERAL)
 }
 
 /// Serialize a geometry as a `geoJSONLiteral`.
 pub fn result_to_geojson_literal(geom: &Geometry) -> Literal {
     let gj = GeoJsonGeometry::from(geom);
-    Literal::new_typed_literal(gj.to_string(), geosparql::GEO_JSON_LITERAL)
+    Literal::new_typed_unchecked(gj.to_string(), geosparql::GEO_JSON_LITERAL)
 }
 
 #[cfg(test)]
@@ -125,14 +174,14 @@ mod tests {
 
     #[test]
     fn extract_argument_wkt_literal() {
-        let lit = OxLiteral::new_typed_literal("POINT(1 2)", geosparql::WKT_LITERAL);
+        let lit = OxLiteral::new_typed_unchecked("POINT(1 2)", geosparql::WKT_LITERAL);
         let geom = extract_argument(&Term::Literal(lit)).expect("parses");
         assert!(matches!(geom, Geometry::Point(_)));
     }
 
     #[test]
     fn extract_argument_rejects_plain_string() {
-        let lit = OxLiteral::new_simple_literal("POINT(1 2)");
+        let lit = "POINT(1 2)".into();
         assert!(extract_argument(&Term::Literal(lit)).is_none());
     }
 

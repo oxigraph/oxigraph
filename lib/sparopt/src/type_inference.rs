@@ -106,7 +106,11 @@ pub fn infer_query_expression_types(
                     .inner
                     .into_iter()
                     .filter(|(v, _)| variables.contains(v))
-                    .chain(aggregates.iter().map(|(v, _)| (v.clone(), VariableType::ANY))) //TODO: guess from aggregate
+                    .chain(
+                        aggregates
+                            .iter()
+                            .map(|(v, _)| (v.clone(), VariableType::ANY)),
+                    ) // TODO: guess from aggregate
                     .collect(),
             }
         }
@@ -416,7 +420,7 @@ impl VariableTypes {
 }
 
 #[expect(clippy::struct_excessive_bools)]
-#[derive(Clone, Copy, Eq, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, Eq, PartialEq, Hash, Debug, Default)]
 pub struct VariableType {
     pub undef: bool,
     pub named_node: bool,
@@ -427,7 +431,7 @@ pub struct VariableType {
 }
 
 impl VariableType {
-    const ANY: Self = Self {
+    pub const ANY: Self = Self {
         undef: true,
         named_node: true,
         blank_node: true,

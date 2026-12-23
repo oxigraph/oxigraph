@@ -1,7 +1,7 @@
 use anyhow::Result;
 use dissimilar::{Chunk, diff};
-use oxigraph::model::{Dataset, NamedNode};
-use std::fmt::Write;
+use oxigraph::model::NamedNode;
+use std::fmt::{Display, Write};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -12,18 +12,25 @@ pub struct TestResult {
     pub date: OffsetDateTime,
 }
 
-pub(super) fn dataset_diff(expected: &Dataset, actual: &Dataset) -> String {
+pub(super) fn rdf_diff<T: Display>(
+    expected: impl IntoIterator<Item = T>,
+    actual: impl IntoIterator<Item = T>,
+    kind: &str,
+) -> String {
     format_diff(
-        &normalize_dataset_text(expected),
-        &normalize_dataset_text(actual),
-        "quads",
+        &normalize_rdf_text(expected),
+        &normalize_rdf_text(actual),
+        kind,
     )
 }
 
-fn normalize_dataset_text(store: &Dataset) -> String {
-    let mut quads: Vec<_> = store.iter().map(|q| q.to_string()).collect();
-    quads.sort();
-    quads.join("\n")
+fn normalize_rdf_text(statements: impl IntoIterator<Item: Display>) -> String {
+    let mut lines = statements
+        .into_iter()
+        .map(|statement| statement.to_string())
+        .collect::<Vec<_>>();
+    lines.sort();
+    lines.join("\n")
 }
 
 pub(super) fn format_diff(expected: &str, actual: &str, kind: &str) -> String {

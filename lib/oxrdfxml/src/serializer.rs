@@ -1,3 +1,4 @@
+use crate::error::RdfXmlPrefixError;
 use crate::utils::*;
 use oxiri::{Iri, IriParseError};
 #[cfg(feature = "rdf-12")]
@@ -10,8 +11,6 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io;
 use std::io::Write;
-#[cfg(feature = "async-tokio")]
-use std::sync::Arc;
 #[cfg(feature = "async-tokio")]
 use tokio::io::AsyncWrite;
 
@@ -31,7 +30,7 @@ use tokio::io::AsyncWrite;
 /// serializer.serialize_triple(&Triple::new(
 ///     NamedNode::new("http://example.com#me")?,
 ///     NamedNode::new("http://schema.org/name")?,
-///     Literal::new_language_tagged_literal_unchecked("Foo Bar", "en"),
+///     Literal::new_language_tagged_unchecked("Foo Bar", "en"),
 /// ))?;
 /// assert_eq!(
 ///     b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rdf:RDF xmlns:schema=\"http://schema.org/\" xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:its=\"http://www.w3.org/2005/11/its\">\n\t<schema:Person rdf:about=\"http://example.com#me\">\n\t\t<schema:name xml:lang=\"en\">Foo Bar</schema:name>\n\t</schema:Person>\n</rdf:RDF>",
@@ -56,18 +55,31 @@ impl RdfXmlSerializer {
         }
     }
 
-    #[inline]
+    /// Adds a namespace prefix. Use an empty name to declare the default namespace.
+    ///
+    /// Returns an error for an invalid XML prefix, namespace IRI, or reserved namespace binding.
     pub fn with_prefix(
         mut self,
         prefix_name: &str,
         prefix_iri: &str,
-    ) -> Result<Self, IriParseError> {
-        let prefix_name = prefix_name.into();
+    ) -> Result<Self, RdfXmlPrefixError> {
+        if !prefix_name.is_empty() && !is_nc_name(prefix_name) {
+            return Err(RdfXmlPrefixError::InvalidName(prefix_name.into()));
+        }
+        let prefix_iri = Iri::parse(prefix_iri)?.into_inner();
+        if prefix_name == "xmlns"
+            || prefix_iri == "http://www.w3.org/2000/xmlns/"
+            || (prefix_name == "xml") != (prefix_iri == "http://www.w3.org/XML/1998/namespace")
+        {
+            return Err(RdfXmlPrefixError::InvalidNamespaceBinding {
+                prefix: prefix_name.into(),
+                iri: prefix_iri.into(),
+            });
+        }
         if prefix_name == "oxprefix" {
             return Ok(self); // It is reserved
         }
-        self.prefixes
-            .insert(prefix_name, Iri::parse(prefix_iri.into())?.into_inner());
+        self.prefixes.insert(prefix_name.into(), prefix_iri.into());
         Ok(self)
     }
 
@@ -119,7 +131,7 @@ impl RdfXmlSerializer {
     /// serializer.serialize_triple(&Triple::new(
     ///     NamedNode::new("http://example.com#me")?,
     ///     NamedNode::new("http://schema.org/name")?,
-    ///     Literal::new_language_tagged_literal_unchecked("Foo Bar", "en"),
+    ///     Literal::new_language_tagged_unchecked("Foo Bar", "en"),
     /// ))?;
     /// assert_eq!(
     ///     b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rdf:RDF xmlns:schema=\"http://schema.org/\" xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:its=\"http://www.w3.org/2005/11/its\">\n\t<schema:Person rdf:about=\"http://example.com#me\">\n\t\t<schema:name xml:lang=\"en\">Foo Bar</schema:name>\n\t</schema:Person>\n</rdf:RDF>",
@@ -129,7 +141,7 @@ impl RdfXmlSerializer {
     /// ```
     pub fn for_writer<W: Write>(self, writer: W) -> WriterRdfXmlSerializer<W> {
         WriterRdfXmlSerializer {
-            writer: Writer::new_with_indent(writer, b'\t', 1),
+            writer: Writer::new_with_indent(writer, '\t', 1),
             inner: self.inner_writer(),
         }
     }
@@ -154,7 +166,7 @@ impl RdfXmlSerializer {
     /// serializer.serialize_triple(&Triple::new(
     ///     NamedNode::new("http://example.com#me")?,
     ///     NamedNode::new("http://schema.org/name")?,
-    ///     Literal::new_language_tagged_literal_unchecked("Foo Bar", "en"),
+    ///     Literal::new_language_tagged_unchecked("Foo Bar", "en"),
     /// )).await?;
     /// assert_eq!(
     ///     b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rdf:RDF xmlns:schema=\"http://schema.org/\" xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:its=\"http://www.w3.org/2005/11/its\">\n\t<schema:Person rdf:about=\"http://example.com#me\">\n\t\t<schema:name xml:lang=\"en\">Foo Bar</schema:name>\n\t</schema:Person>\n</rdf:RDF>",
@@ -169,7 +181,7 @@ impl RdfXmlSerializer {
         writer: W,
     ) -> TokioAsyncWriterRdfXmlSerializer<W> {
         TokioAsyncWriterRdfXmlSerializer {
-            writer: Writer::new_with_indent(writer, b'\t', 1),
+            writer: Writer::new_with_indent(writer, '\t', 1),
             inner: self.inner_writer(),
         }
     }
@@ -218,7 +230,7 @@ impl RdfXmlSerializer {
 /// serializer.serialize_triple(&Triple::new(
 ///     NamedNode::new("http://example.com#me")?,
 ///     NamedNode::new("http://schema.org/name")?,
-///     Literal::new_language_tagged_literal_unchecked("Foo Bar", "en"),
+///     Literal::new_language_tagged_unchecked("Foo Bar", "en"),
 /// ))?;
 /// assert_eq!(
 ///     b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rdf:RDF xmlns:schema=\"http://schema.org/\" xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:its=\"http://www.w3.org/2005/11/its\">\n\t<schema:Person rdf:about=\"http://example.com#me\">\n\t\t<schema:name xml:lang=\"en\">Foo Bar</schema:name>\n\t</schema:Person>\n</rdf:RDF>",
@@ -276,7 +288,7 @@ impl<W: Write> WriterRdfXmlSerializer<W> {
 /// serializer.serialize_triple(&Triple::new(
 ///     NamedNode::new("http://example.com#me")?,
 ///     NamedNode::new("http://schema.org/name")?,
-///     Literal::new_language_tagged_literal_unchecked("Foo Bar", "en"),
+///     Literal::new_language_tagged_unchecked("Foo Bar", "en"),
 /// )).await?;
 /// assert_eq!(
 ///     b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rdf:RDF xmlns:schema=\"http://schema.org/\" xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:its=\"http://www.w3.org/2005/11/its\">\n\t<schema:Person rdf:about=\"http://example.com#me\">\n\t\t<schema:name xml:lang=\"en\">Foo Bar</schema:name>\n\t</schema:Person>\n</rdf:RDF>",
@@ -311,10 +323,7 @@ impl<W: AsyncWrite + Unpin> TokioAsyncWriterRdfXmlSerializer<W> {
 
     async fn flush_buffer(&mut self, buffer: &mut Vec<Event<'_>>) -> io::Result<()> {
         for event in buffer.drain(0..) {
-            self.writer
-                .write_event_async(event)
-                .await
-                .map_err(map_err)?;
+            self.writer.write_event_async(event).await?;
         }
         Ok(())
     }
@@ -363,7 +372,9 @@ impl InnerRdfXmlWriter {
 
             let (mut description_start, with_type_tag) = if triple.predicate == rdf::TYPE {
                 if let Term::NamedNode(t) = &triple.object {
-                    if RESERVED_SYNTAX_TERMS.contains(&t.as_str()) {
+                    if RESERVED_SYNTAX_TERMS.contains(&t.as_str())
+                        || self.splits_inside_local_name(t)
+                    {
                         (BytesStart::new("rdf:Description"), false)
                     } else if let Some((prop_qname, prop_xmlns)) = self.uri_to_qname_and_xmlns(t) {
                         let mut description_start = BytesStart::new(prop_qname.clone());
@@ -510,6 +521,14 @@ impl InnerRdfXmlWriter {
         output.push(Event::End(BytesEnd::new("rdf:RDF")));
     }
 
+    /// Whether the IRI QName needs an undeclared namespace cut inside the last IRI segment,
+    /// like `http://example.org/1` for `http://example.org/1Class`.
+    fn splits_inside_local_name(&self, uri: &NamedNode) -> bool {
+        let (namespace, _) = split_iri(uri.as_str());
+        namespace.ends_with(|c| is_name_char(c) && c != ':')
+            && !self.prefixes_by_iri.contains_key(namespace)
+    }
+
     fn uri_to_qname_and_xmlns<'a>(
         &self,
         uri: &'a NamedNode,
@@ -543,15 +562,6 @@ impl InnerRdfXmlWriter {
     }
 }
 
-#[cfg(feature = "async-tokio")]
-fn map_err(error: quick_xml::Error) -> io::Error {
-    if let quick_xml::Error::Io(error) = error {
-        Arc::try_unwrap(error).unwrap_or_else(|error| io::Error::new(error.kind(), error))
-    } else {
-        io::Error::other(error)
-    }
-}
-
 fn split_iri(iri: &str) -> (&str, &str) {
     if let Some(position_base) = iri.rfind(|c| !is_name_char(c) || c == ':') {
         if let Some(position_add) = iri[position_base..].find(|c| is_name_start_char(c) && c != ':')
@@ -569,10 +579,10 @@ fn split_iri(iri: &str) -> (&str, &str) {
 }
 
 fn relative_iri<'a>(iri: &'a str, base_iri: &Option<Iri<String>>) -> Cow<'a, str> {
-    if let Some(base_iri) = base_iri {
-        if let Ok(relative) = base_iri.relativize(&Iri::parse_unchecked(iri)) {
-            return relative.into_inner().into();
-        }
+    if let Some(base_iri) = base_iri
+        && let Ok(relative) = base_iri.relativize(&Iri::parse_unchecked(iri))
+    {
+        return relative.into_inner().into();
     }
     iri.into()
 }
@@ -623,6 +633,38 @@ mod tests {
         assert_eq!(
             serializer.finish()?,
             b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:its=\"http://www.w3.org/2005/11/its\">\n\t<rdf:Description rdf:about=\"http://example.com/s\">\n\t\t<rdf:type rdf:resource=\"http://example.com/123\"/>\n\t</rdf:Description>\n</rdf:RDF>"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_type_with_mid_name_split() -> Result<(), Box<dyn Error>> {
+        let mut serializer = RdfXmlSerializer::new().for_writer(Vec::new());
+        serializer.serialize_triple(&Triple::new(
+            NamedNode::new("http://example.com/s")?,
+            rdf::TYPE,
+            NamedNode::new("http://example.com/1Class")?,
+        ))?;
+        assert_eq!(
+            String::from_utf8_lossy(&serializer.finish()?),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:its=\"http://www.w3.org/2005/11/its\">\n\t<rdf:Description rdf:about=\"http://example.com/s\">\n\t\t<rdf:type rdf:resource=\"http://example.com/1Class\"/>\n\t</rdf:Description>\n</rdf:RDF>"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_type_with_mid_name_split_and_declared_prefix() -> Result<(), Box<dyn Error>> {
+        let mut serializer = RdfXmlSerializer::new()
+            .with_prefix("ex", "http://example.com/1")?
+            .for_writer(Vec::new());
+        serializer.serialize_triple(&Triple::new(
+            NamedNode::new("http://example.com/s")?,
+            rdf::TYPE,
+            NamedNode::new("http://example.com/1Class")?,
+        ))?;
+        assert_eq!(
+            String::from_utf8_lossy(&serializer.finish()?),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rdf:RDF xmlns:ex=\"http://example.com/1\" xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:its=\"http://www.w3.org/2005/11/its\">\n\t<ex:Class rdf:about=\"http://example.com/s\">\n\t</ex:Class>\n</rdf:RDF>"
         );
         Ok(())
     }

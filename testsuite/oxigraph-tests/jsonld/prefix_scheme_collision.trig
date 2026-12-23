@@ -1,0 +1,21 @@
+@base <http://example.com/doc> .
+@prefix urn: <http://example.org/> .
+@prefix http: <http://example.org/http/> .
+@prefix mailto: <http://example.org/mail/> .
+@prefix cycle: <cycle:example:> .
+@prefix example: <urn:example:> .
+
+<#s> <http://example.com/p> <#o> .
+<#s> <http://example.com/p> <urn:example:o> .
+<urn:example:s> <http://example.com/p> <#o> .
+<#s> <urn:example:p> <#o> .
+<#s> <urn:example:p> <urn:example:o> .
+<#s> <http://example.com/p> "value"^^<urn:example:datatype> .
+<#s> <http://example.com/p> <mailto:s@example.com> .
+<#s> <http://example.com/p> <http:opaque> .
+<cycle:example:s> <http://example.com/p> <#o> .
+<urn:example:g> {
+    <#s> <http://example.com/p> <#o> .
+    <#s> <urn:example:p> <urn:example:o> .
+    <#s> <http://example.com/p> <mailto:s@example.com> .
+}

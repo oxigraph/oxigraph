@@ -80,6 +80,7 @@ pub struct JsonLdContextProcessor {
 }
 
 /// Used to pass various options to the LoadDocumentCallback.
+#[non_exhaustive]
 pub struct JsonLdLoadDocumentOptions {
     /// One or more IRIs to use in the request as a profile parameter.
     pub request_profile: JsonLdProfileSet,
@@ -88,9 +89,20 @@ pub struct JsonLdLoadDocumentOptions {
 /// Returned information about a remote JSON-LD document or context.
 pub struct JsonLdRemoteDocument {
     /// The retrieved document
-    pub document: Vec<u8>,
+    document: Vec<u8>,
     /// The final URL of the loaded document. This is important to handle HTTP redirects properly
-    pub document_url: OxString,
+    document_url: String,
+}
+
+impl JsonLdRemoteDocument {
+    /// Builds a new document based on its content and its final URL.
+    #[inline]
+    pub fn new(document: impl Into<Vec<u8>>, document_url: impl Into<String>) -> Self {
+        Self {
+            document: document.into(),
+            document_url: document_url.into(),
+        }
+    }
 }
 
 impl JsonLdContextProcessor {
@@ -109,16 +121,16 @@ impl JsonLdContextProcessor {
         // 1)
         let mut result = active_context.clone();
         // 2)
-        if let JsonNode::Object(local_context) = &local_context {
-            if let Some(propagate_node) = local_context.get("@propagate") {
-                if let JsonNode::Boolean(new) = propagate_node {
-                    propagate = *new;
-                } else {
-                    errors.push(JsonLdSyntaxError::msg_and_code(
-                        "@propagate value must be a boolean",
-                        JsonLdErrorCode::InvalidPropagateValue,
-                    ))
-                }
+        if let JsonNode::Object(local_context) = &local_context
+            && let Some(propagate_node) = local_context.get("@propagate")
+        {
+            if let JsonNode::Boolean(new) = propagate_node {
+                propagate = *new;
+            } else {
+                errors.push(JsonLdSyntaxError::msg_and_code(
+                    "@propagate value must be a boolean",
+                    JsonLdErrorCode::InvalidPropagateValue,
+                ))
             }
         }
         // 3)
@@ -309,28 +321,28 @@ impl JsonLdContextProcessor {
                 }
             }
             // 5.7)
-            if let Some(value) = context.remove("@base") {
-                if remote_contexts.is_empty() {
-                    match value {
-                        // 5.7.2)
-                        JsonNode::Null => {
-                            result.base_iri = None;
-                        }
-                        // 5.7.3) and 5.7.4)
-                        JsonNode::String(value) => {
-                            result.base_iri = self
-                                .resolve_iri(
-                                    value,
-                                    result.base_iri.as_ref(),
-                                    JsonLdErrorCode::InvalidBaseIri,
-                                )
-                                .ok();
-                        }
-                        _ => errors.push(JsonLdSyntaxError::msg_and_code(
-                            "@base value must be a string",
-                            JsonLdErrorCode::InvalidBaseIri,
-                        )),
+            if let Some(value) = context.remove("@base")
+                && remote_contexts.is_empty()
+            {
+                match value {
+                    // 5.7.2)
+                    JsonNode::Null => {
+                        result.base_iri = None;
                     }
+                    // 5.7.3) and 5.7.4)
+                    JsonNode::String(value) => {
+                        result.base_iri = self
+                            .resolve_iri(
+                                value,
+                                result.base_iri.as_ref(),
+                                JsonLdErrorCode::InvalidBaseIri,
+                            )
+                            .ok();
+                    }
+                    _ => errors.push(JsonLdSyntaxError::msg_and_code(
+                        "@base value must be a string",
+                        JsonLdErrorCode::InvalidBaseIri,
+                    )),
                 }
             }
             // 5.8)
@@ -662,13 +674,14 @@ impl JsonLdContextProcessor {
                     JsonLdErrorCode::InvalidTypeMapping,
                 ));
             }
-            if !self.lenient && !is_keyword {
-                if let Err(e) = Iri::parse(r#type.as_ref()) {
-                    errors.push(JsonLdSyntaxError::msg_and_code(
-                        format!("Invalid @type iri '{type}': {e}"),
-                        JsonLdErrorCode::InvalidTypeMapping,
-                    ));
-                }
+            if !self.lenient
+                && !is_keyword
+                && let Err(e) = Iri::parse(r#type.as_ref())
+            {
+                errors.push(JsonLdSyntaxError::msg_and_code(
+                    format!("Invalid @type iri '{type}': {e}"),
+                    JsonLdErrorCode::InvalidTypeMapping,
+                ));
             }
             // 12.5)
             definition.type_mapping = Some(r#type);
@@ -964,16 +977,15 @@ impl JsonLdContextProcessor {
                 return;
             };
             // 19.2)
-            if self.processing_mode == JsonLdProcessingMode::JsonLd1_0 {
-                if let Some(bad) = ["@graph", "@id", "@type"]
+            if self.processing_mode == JsonLdProcessingMode::JsonLd1_0
+                && let Some(bad) = ["@graph", "@id", "@type"]
                     .into_iter()
                     .find(|k| container_mapping.contains(k))
-                {
-                    errors.push(JsonLdSyntaxError::msg_and_code(
-                        format!("{bad} container is not supported in JSON-LD 1.0"),
-                        JsonLdErrorCode::InvalidContainerMapping,
-                    ));
-                }
+            {
+                errors.push(JsonLdSyntaxError::msg_and_code(
+                    format!("{bad} container is not supported in JSON-LD 1.0"),
+                    JsonLdErrorCode::InvalidContainerMapping,
+                ));
             }
             // 19.3)
             definition.container_mapping = container_mapping;
@@ -1219,31 +1231,30 @@ impl JsonLdContextProcessor {
             ));
         }
         // 27)
-        if !override_protected {
-            if let Some(previous_definition) = previous_definition {
-                if previous_definition.protected {
-                    // 27.1)
-                    if definition.iri_mapping != previous_definition.iri_mapping
-                        || definition.prefix_flag != previous_definition.prefix_flag
-                        || definition.reverse_property != previous_definition.reverse_property
-                        || definition.base_url != previous_definition.base_url
-                        || definition.context != previous_definition.context
-                        || definition.container_mapping != previous_definition.container_mapping
-                        || definition.direction_mapping != previous_definition.direction_mapping
-                        || definition.index_mapping != previous_definition.index_mapping
-                        || definition.language_mapping != previous_definition.language_mapping
-                        || definition.nest_value != previous_definition.nest_value
-                        || definition.type_mapping != previous_definition.type_mapping
-                    {
-                        errors.push(JsonLdSyntaxError::msg_and_code(
-                            format!("Overriding the protected term {term}"),
-                            JsonLdErrorCode::ProtectedTermRedefinition,
-                        ));
-                    }
-                    // 27.2)
-                    definition = previous_definition;
-                }
+        if !override_protected
+            && let Some(previous_definition) = previous_definition
+            && previous_definition.protected
+        {
+            // 27.1)
+            if definition.iri_mapping != previous_definition.iri_mapping
+                || definition.prefix_flag != previous_definition.prefix_flag
+                || definition.reverse_property != previous_definition.reverse_property
+                || definition.base_url != previous_definition.base_url
+                || definition.context != previous_definition.context
+                || definition.container_mapping != previous_definition.container_mapping
+                || definition.direction_mapping != previous_definition.direction_mapping
+                || definition.index_mapping != previous_definition.index_mapping
+                || definition.language_mapping != previous_definition.language_mapping
+                || definition.nest_value != previous_definition.nest_value
+                || definition.type_mapping != previous_definition.type_mapping
+            {
+                errors.push(JsonLdSyntaxError::msg_and_code(
+                    format!("Overriding the protected term {term}"),
+                    JsonLdErrorCode::ProtectedTermRedefinition,
+                ));
             }
+            // 27.2)
+            definition = previous_definition;
         }
         // 28)
         active_context
@@ -1270,35 +1281,30 @@ impl JsonLdContextProcessor {
             return is_keyword(&value).then_some(value);
         }
         // 3)
-        if let Some(local_context) = local_context {
-            if local_context.contains_key(value.as_ref())
-                && defined.get(value.as_ref()) != Some(&true)
-            {
-                self.create_term_definition(
-                    active_context,
-                    local_context,
-                    value.clone(),
-                    defined,
-                    None,
-                    false,
-                    false,
-                    &mut Vec::new(),
-                    errors,
-                )
-            }
+        if let Some(local_context) = local_context
+            && local_context.contains_key(value.as_ref())
+            && defined.get(value.as_ref()) != Some(&true)
+        {
+            self.create_term_definition(
+                active_context,
+                local_context,
+                value.clone(),
+                defined,
+                None,
+                false,
+                false,
+                &mut Vec::new(),
+                errors,
+            )
         }
-        if let Some(term_definition) = active_context.term_definitions.get(&value) {
-            if let Some(iri_mapping) = &term_definition.iri_mapping {
-                let iri_mapping = iri_mapping.as_ref()?;
-                // 4)
-                if is_keyword(iri_mapping) {
-                    return Some(iri_mapping.clone());
-                }
-                // 5)
-                if vocab {
-                    return Some(iri_mapping.clone());
-                }
-            }
+        // 4) and 5)
+        if let Some(iri_mapping) = active_context
+            .term_definitions
+            .get(&value)
+            .and_then(|term| term.iri_mapping.as_ref())
+            .filter(|iri_mapping| vocab || iri_mapping.as_deref().is_some_and(is_keyword))
+        {
+            return iri_mapping.clone();
         }
         // 6.1)
         if let Some((prefix, suffix)) = value.split_once(':') {
@@ -1307,28 +1313,28 @@ impl JsonLdContextProcessor {
                 return Some(value);
             }
             // 6.3)
-            if let Some(local_context) = local_context {
-                if local_context.contains_key(prefix) && defined.get(prefix) != Some(&true) {
-                    self.create_term_definition(
-                        active_context,
-                        local_context,
-                        OxStr::new_owned(prefix),
-                        defined,
-                        None,
-                        false,
-                        false,
-                        &mut Vec::new(),
-                        errors,
-                    )
-                }
+            if let Some(local_context) = local_context
+                && local_context.contains_key(prefix)
+                && defined.get(prefix) != Some(&true)
+            {
+                self.create_term_definition(
+                    active_context,
+                    local_context,
+                    OxStr::new_owned(prefix),
+                    defined,
+                    None,
+                    false,
+                    false,
+                    &mut Vec::new(),
+                    errors,
+                )
             }
             // 6.4)
-            if let Some(term_definition) = active_context.term_definitions.get(prefix) {
-                if let Some(Some(iri_mapping)) = &term_definition.iri_mapping {
-                    if term_definition.prefix_flag {
-                        return Some(OxString::concat([iri_mapping, suffix]));
-                    }
-                }
+            if let Some(term_definition) = active_context.term_definitions.get(prefix)
+                && let Some(Some(iri_mapping)) = &term_definition.iri_mapping
+                && term_definition.prefix_flag
+            {
+                return Some(OxString::concat([iri_mapping, suffix]));
             }
             // 6.5)
             if Iri::parse(value.as_ref()).is_ok() {
@@ -1336,25 +1342,22 @@ impl JsonLdContextProcessor {
             }
         }
         // 7)
-        if vocab {
-            if let Some(vocabulary_mapping) = &active_context.vocabulary_mapping {
-                return Some(OxString::concat([
-                    vocabulary_mapping.as_str(),
-                    value.as_str(),
-                ]));
-            }
+        if vocab && let Some(vocabulary_mapping) = &active_context.vocabulary_mapping {
+            return Some(OxString::concat([
+                vocabulary_mapping.as_str(),
+                value.as_str(),
+            ]));
         }
         // 8)
-        if document_relative {
-            if let Some(base_iri) = &active_context.base_iri {
-                if let Ok(result) = self.resolve_iri(
-                    value.clone(),
-                    Some(base_iri),
-                    JsonLdErrorCode::InvalidBaseIri,
-                ) {
-                    return Some(result.into_inner());
-                }
-            }
+        if document_relative
+            && let Some(base_iri) = &active_context.base_iri
+            && let Ok(result) = self.resolve_iri(
+                value.clone(),
+                Some(base_iri),
+                JsonLdErrorCode::InvalidBaseIri,
+            )
+        {
+            return Some(result.into_inner());
         }
 
         Some(value)
@@ -1416,7 +1419,7 @@ impl JsonLdContextProcessor {
                 JsonLdErrorCode::InvalidRemoteContext,
             ));
         };
-        let document_url = Iri::parse(context_document.document_url).ok();
+        let document_url = Iri::parse(context_document.document_url.into()).ok();
         remote_context_cache.insert(url, (document_url.clone(), loaded_context.clone()));
         Ok((document_url, loaded_context))
     }
@@ -1503,12 +1506,7 @@ pub fn is_keyword(value: &str) -> bool {
 }
 
 fn json_slice_to_node(data: &[u8]) -> Result<JsonNode, JsonSyntaxError> {
-    let mut parser = SliceJsonParser::new(data);
-    json_node_from_events(std::iter::from_fn(|| match parser.parse_next() {
-        Ok(JsonEvent::Eof) => None,
-        Ok(event) => Some(Ok(event)),
-        Err(e) => Some(Err(e)),
-    }))
+    json_node_from_events(SliceJsonParser::new(data))
 }
 
 enum BuildingObjectOrArrayNode {
@@ -1558,7 +1556,6 @@ pub fn json_node_from_events<'a>(
                 }
                 None
             }
-            JsonEvent::Eof => unreachable!(),
         } {
             return Ok(result);
         }

@@ -1,0 +1,6 @@
+ASK {
+    ?s <urn:p> ?x .
+    OPTIONAL { ?s <urn:link> ?y FILTER(sameTerm(COALESCE(?v, ?x), ?x)) }
+    BIND(STR(?x) AS ?v)
+    FILTER(isLiteral(?v) && BOUND(?y))
+}

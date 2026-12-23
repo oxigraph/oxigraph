@@ -6,7 +6,7 @@ use crate::dataset::{
 use crate::error::QueryEvaluationError;
 use crate::expression::{
     CustomFunctionRegistry, ExpressionEvaluator, ExpressionEvaluatorContext, NumericBinaryOperands,
-    build_expression_evaluator, partial_cmp, try_build_internal_expression_evaluator,
+    build_expression_evaluator, try_build_internal_expression_evaluator,
 };
 use crate::model::{QuerySolutionIter, QueryTripleIter};
 use crate::service::ServiceHandlerRegistry;
@@ -15,10 +15,13 @@ use crate::{
 };
 use json_event_parser::{JsonEvent, WriterJsonSerializer};
 use oxiri::Iri;
+use oxrdf::vocab::{rdf, xsd};
 #[cfg(feature = "sparql-12")]
-use oxrdf::NamedOrBlankNode;
+use oxrdf::{BaseDirection, NamedOrBlankNode};
 use oxrdf::{BlankNode, GraphName, Literal, NamedNode, Term, Triple, Variable};
 use oxsdatatypes::{DateTime, DayTimeDuration, Decimal, Double, Float, Integer};
+#[cfg(feature = "sep-0002")]
+use oxsdatatypes::{Duration, YearMonthDuration};
 use oxstr::OxString;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use spargebra::algebra::PropertyPathExpression;
@@ -32,7 +35,7 @@ use sparopt::algebra::{
 };
 use std::cell::Cell;
 use std::cmp::Ordering;
-use std::fmt::Write;
+use std::fmt::{Display, Write};
 use std::hash::{Hash, Hasher};
 use std::iter::{Peekable, empty, once};
 use std::marker::PhantomData;
@@ -142,6 +145,10 @@ impl<'a, D: QueryableDataset<'a>> EvalDataset<'a, D> {
         graph_name: Option<Option<&D::InternalTerm>>,
     ) -> Box<dyn Iterator<Item = Result<InternalQuad<D::InternalTerm>, QueryEvaluationError>> + 'a>
     {
+        // The lookup might not return any quad, so checking the cancellation on each returned quad is not enough
+        if let Err(error) = self.cancellation_token.ensure_alive() {
+            return Box::new(once(Err(error)));
+        }
         if let Some(graph_name) = graph_name {
             // A graph (named or default), has been specified, we only query it
             if let Some(graph_name) = graph_name {
@@ -1172,6 +1179,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 let probe = right;
                 if keys.is_empty() {
                     // Cartesian product
+                    let cancellation_token = self.dataset.cancellation_token.clone();
                     Ok(Rc::new(move |from| {
                         let built_values = build(from.clone()).collect::<Result<Vec<_>, _>>();
                         if built_values.as_ref().is_err_and(|e| !e.can_be_silent()) {
@@ -1193,6 +1201,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                 probe_tuple: None,
                                 built: built_values,
                                 built_offset: 0,
+                                cancellation_token: cancellation_token.clone(),
                             }),
                             Err(error) => Box::new(once(Err(error))),
                         }
@@ -1251,24 +1260,21 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
             expression,
             ..
         } = right
+            && nested_left.is_empty_singleton()
         {
-            if nested_left.is_empty_singleton() {
-                // We are in a ForLoopLeftJoin
-                let right =
-                    QueryExpression::filter(nested_right.as_ref().clone(), expression.clone());
-                let (right, right_stats) =
-                    self.query_expression_evaluator(&right, encoded_variables);
-                stat_children.push(right_stats);
-                let right = right?;
-                return Ok(Rc::new(move |from| {
-                    Box::new(ForLoopLeftJoinIterator {
-                        right_evaluator: Rc::clone(&right),
-                        left_iter: left(from.clone()),
-                        current_right: Box::new(empty()),
-                        left_tuple_to_yield: None,
-                    })
-                }));
-            }
+            // We are in a ForLoopLeftJoin
+            let right = QueryExpression::filter(nested_right.as_ref().clone(), expression.clone());
+            let (right, right_stats) = self.query_expression_evaluator(&right, encoded_variables);
+            stat_children.push(right_stats);
+            let right = right?;
+            return Ok(Rc::new(move |from| {
+                Box::new(ForLoopLeftJoinIterator {
+                    right_evaluator: Rc::clone(&right),
+                    left_iter: left(from.clone()),
+                    current_right: Box::new(empty()),
+                    left_tuple_to_yield: None,
+                })
+            }));
         }
         let (right, right_stats) = self.query_expression_evaluator(right, encoded_variables);
         stat_children.push(right_stats);
@@ -1460,6 +1466,25 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         let child = child?;
 
         let position = encode_variable(encoded_variables, variable);
+        if let Expression::Variable(source) = expression {
+            let source = encode_variable(encoded_variables, source);
+            return Ok(Rc::new(move |from| {
+                Box::new(child(from).filter_map(move |tuple| {
+                    let Ok(mut tuple) = tuple else {
+                        return Some(tuple);
+                    };
+                    if let Some(value) = tuple.get(source) {
+                        // A variable restored after a sameTerm join may already have
+                        // a substitution supplied by the caller.
+                        if tuple.get(position).is_some_and(|bound| bound != value) {
+                            return None;
+                        }
+                        tuple.set(position, value.clone());
+                    }
+                    Some(Ok(tuple))
+                }))
+            }));
+        }
         if let Some(expression) =
             self.internal_expression_evaluator(expression, encoded_variables, stat_children)?
         {
@@ -1849,15 +1874,15 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     let evaluator =
                         self.expression_evaluator(expr, encoded_variables, stat_children)?;
                     if *distinct {
-                        Box::new(move || AccumulatorWrapper::DistinctExpression {
+                        Box::new(move || AccumulatorWrapper::CountDistinctExpression {
                             evaluator: Rc::clone(&evaluator),
                             seen: FxHashSet::default(),
-                            accumulator: Some(Box::new(CountAccumulator::default())),
+                            count: 0,
                         })
                     } else {
-                        Box::new(move || AccumulatorWrapper::Expression {
+                        Box::new(move || AccumulatorWrapper::CountExpression {
                             evaluator: Rc::clone(&evaluator),
-                            accumulator: Some(Box::new(CountAccumulator::default())),
+                            count: 0,
                         })
                     }
                 } else if *name == sparql::AGG_SUM {
@@ -2300,6 +2325,15 @@ enum AccumulatorWrapper<'a, T> {
         evaluator: ExpressionEvaluator<'a, InternalTuple<T>, T, QueryEvaluationError>,
         count: u64,
     },
+    CountExpression {
+        evaluator: ExpressionEvaluator<'a, InternalTuple<T>, ExpressionTerm, QueryEvaluationError>,
+        count: u64,
+    },
+    CountDistinctExpression {
+        seen: FxHashSet<ExpressionTerm>,
+        evaluator: ExpressionEvaluator<'a, InternalTuple<T>, ExpressionTerm, QueryEvaluationError>,
+        count: u64,
+    },
     Sample {
         // TODO: add internal variant
         evaluator: ExpressionEvaluator<'a, InternalTuple<T>, ExpressionTerm, QueryEvaluationError>,
@@ -2333,6 +2367,23 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
                 }
             }
             Self::CountDistinctInternal {
+                seen,
+                evaluator,
+                count,
+            } => {
+                let Some(value) = evaluator(tuple)? else {
+                    return Ok(());
+                };
+                if seen.insert(value) {
+                    *count += 1;
+                }
+            }
+            Self::CountExpression { evaluator, count } => {
+                if evaluator(tuple)?.is_some() {
+                    *count += 1;
+                }
+            }
+            Self::CountDistinctExpression {
                 seen,
                 evaluator,
                 count,
@@ -2394,7 +2445,9 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
             Self::CountTuple { count, .. }
             | Self::CountDistinctTuple { count, .. }
             | Self::CountInternal { count, .. }
-            | Self::CountDistinctInternal { count, .. } => Some(ExpressionTerm::IntegerLiteral(
+            | Self::CountDistinctInternal { count, .. }
+            | Self::CountExpression { count, .. }
+            | Self::CountDistinctExpression { count, .. } => Some(ExpressionTerm::IntegerLiteral(
                 i64::try_from(count).ok()?.into(),
             )),
             Self::Sample { value, .. } => value,
@@ -2409,21 +2462,6 @@ trait Accumulator {
     fn accumulate(&mut self, element: ExpressionTerm);
 
     fn finish(&mut self) -> Option<ExpressionTerm>;
-}
-
-#[derive(Default, Debug)]
-struct CountAccumulator {
-    count: i64,
-}
-
-impl Accumulator for CountAccumulator {
-    fn accumulate(&mut self, _element: ExpressionTerm) {
-        self.count += 1;
-    }
-
-    fn finish(&mut self) -> Option<ExpressionTerm> {
-        Some(ExpressionTerm::IntegerLiteral(self.count.into()))
-    }
 }
 
 struct SumAccumulator {
@@ -2636,51 +2674,242 @@ fn slice_key<T: Eq>(slice: &[T], element: &T) -> Option<usize> {
 }
 
 /// Comparison for ordering
+///
+/// Must be a super order of the one used for the <= operator
 fn cmp_terms(a: Option<&ExpressionTerm>, b: Option<&ExpressionTerm>) -> Ordering {
     match (a, b) {
-        (Some(a), Some(b)) => {
-            match a {
-                ExpressionTerm::BlankNode(a) => match b {
-                    ExpressionTerm::BlankNode(b) => a.as_str().cmp(b.as_str()),
-                    _ => Ordering::Less,
-                },
-                ExpressionTerm::NamedNode(a) => match b {
-                    ExpressionTerm::BlankNode(_) => Ordering::Greater,
-                    ExpressionTerm::NamedNode(b) => a.as_str().cmp(b.as_str()),
-                    _ => Ordering::Less,
-                },
+        (Some(a), Some(b)) => match a {
+            ExpressionTerm::BlankNode(a) => match b {
+                ExpressionTerm::BlankNode(b) => a.as_str().cmp(b.as_str()),
+                _ => Ordering::Less,
+            },
+            ExpressionTerm::NamedNode(a) => match b {
+                ExpressionTerm::BlankNode(_) => Ordering::Greater,
+                ExpressionTerm::NamedNode(b) => a.as_str().cmp(b.as_str()),
+                _ => Ordering::Less,
+            },
+            #[cfg(feature = "sparql-12")]
+            ExpressionTerm::Triple(a) => match b {
+                ExpressionTerm::Triple(b) => cmp_triples(a, b),
+                _ => Ordering::Greater,
+            },
+            _ => match b {
+                ExpressionTerm::NamedNode(_) | ExpressionTerm::BlankNode(_) => Ordering::Greater,
                 #[cfg(feature = "sparql-12")]
-                ExpressionTerm::Triple(a) => match b {
-                    ExpressionTerm::Triple(b) => cmp_triples(a, b),
-                    _ => Ordering::Greater,
-                },
-                _ => match b {
-                    ExpressionTerm::NamedNode(_) | ExpressionTerm::BlankNode(_) => {
-                        Ordering::Greater
-                    }
-                    #[cfg(feature = "sparql-12")]
-                    ExpressionTerm::Triple(_) => Ordering::Less,
-                    _ => {
-                        if let Some(ord) = partial_cmp(a, b) {
-                            ord
-                        } else if let (Term::Literal(a), Term::Literal(b)) =
-                            (a.clone().into(), b.clone().into())
-                        {
-                            (a.value(), a.datatype(), a.language()).cmp(&(
-                                b.value(),
-                                b.datatype(),
-                                b.language(),
-                            ))
-                        } else {
-                            Ordering::Equal // Should never happen
-                        }
-                    }
-                },
-            }
-        }
+                ExpressionTerm::Triple(_) => Ordering::Less,
+                _ => LiteralSortKey::new(a).cmp(&LiteralSortKey::new(b)),
+            },
+        },
         (Some(_), None) => Ordering::Greater,
         (None, Some(_)) => Ordering::Less,
         (None, None) => Ordering::Equal,
+    }
+}
+
+// Each literal belongs to a fixed group. Comparing by value within a group and
+// by group between them keeps the order transitive.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum LiteralSortKey<'a> {
+    Numeric(NumericSortKey),
+    Calendar(NamedNode, i128, bool),
+    #[cfg(feature = "sep-0002")]
+    Duration(i128, Decimal),
+    Lexical(&'a str, NamedNode, Option<&'a str>, Option<&'static str>),
+}
+
+impl<'a> LiteralSortKey<'a> {
+    fn new(term: &'a ExpressionTerm) -> Self {
+        match term {
+            ExpressionTerm::IntegerLiteral(value) => {
+                Self::Numeric(NumericSortKey::Decimal((*value).into()))
+            }
+            ExpressionTerm::DecimalLiteral(value) => Self::Numeric(NumericSortKey::Decimal(*value)),
+            ExpressionTerm::FloatLiteral(value) => {
+                Self::Numeric(NumericSortKey::Double((*value).into()))
+            }
+            ExpressionTerm::DoubleLiteral(value) => Self::Numeric(NumericSortKey::Double(*value)),
+            ExpressionTerm::BooleanLiteral(value) => {
+                Self::Numeric(NumericSortKey::Decimal((*value).into()))
+            }
+            ExpressionTerm::DateTimeLiteral(value) => {
+                Self::calendar(xsd::DATE_TIME, value.to_be_bytes())
+            }
+            #[cfg(feature = "sep-0002")]
+            ExpressionTerm::DateLiteral(value) => Self::calendar(xsd::DATE, value.to_be_bytes()),
+            #[cfg(feature = "sep-0002")]
+            ExpressionTerm::TimeLiteral(value) => Self::calendar(xsd::TIME, value.to_be_bytes()),
+            #[cfg(feature = "calendar-ext")]
+            ExpressionTerm::GYearLiteral(value) => Self::calendar(xsd::G_YEAR, value.to_be_bytes()),
+            #[cfg(feature = "calendar-ext")]
+            ExpressionTerm::GYearMonthLiteral(value) => {
+                Self::calendar(xsd::G_YEAR_MONTH, value.to_be_bytes())
+            }
+            #[cfg(feature = "calendar-ext")]
+            ExpressionTerm::GMonthLiteral(value) => {
+                Self::calendar(xsd::G_MONTH, value.to_be_bytes())
+            }
+            #[cfg(feature = "calendar-ext")]
+            ExpressionTerm::GMonthDayLiteral(value) => {
+                Self::calendar(xsd::G_MONTH_DAY, value.to_be_bytes())
+            }
+            #[cfg(feature = "calendar-ext")]
+            ExpressionTerm::GDayLiteral(value) => Self::calendar(xsd::G_DAY, value.to_be_bytes()),
+            #[cfg(feature = "sep-0002")]
+            ExpressionTerm::DurationLiteral(value) => Self::duration(*value),
+            #[cfg(feature = "sep-0002")]
+            ExpressionTerm::YearMonthDurationLiteral(value) => Self::duration((*value).into()),
+            #[cfg(feature = "sep-0002")]
+            ExpressionTerm::DayTimeDurationLiteral(value) => Self::duration((*value).into()),
+            ExpressionTerm::StringLiteral(value) => Self::Lexical(value, xsd::STRING, None, None),
+            ExpressionTerm::LangStringLiteral { value, language } => {
+                Self::Lexical(value, rdf::LANG_STRING, Some(language), None)
+            }
+            #[cfg(feature = "sparql-12")]
+            ExpressionTerm::DirLangStringLiteral {
+                value,
+                language,
+                direction,
+            } => Self::Lexical(
+                value,
+                rdf::DIR_LANG_STRING,
+                Some(language),
+                Some(match direction {
+                    BaseDirection::Ltr => "ltr",
+                    BaseDirection::Rtl => "rtl",
+                }),
+            ),
+            ExpressionTerm::OtherTypedLiteral { value, datatype } => {
+                Self::Lexical(value, datatype.clone(), None, None)
+            }
+            ExpressionTerm::BlankNode(_) | ExpressionTerm::NamedNode(_) => {
+                unreachable!("expected a literal")
+            }
+            #[cfg(feature = "sparql-12")]
+            ExpressionTerm::Triple(_) => unreachable!("expected a literal"),
+        }
+    }
+
+    fn calendar(datatype: NamedNode, bytes: [u8; 18]) -> Self {
+        // The encoded timestamp is UTC-normalized when a timezone is present.
+        // Use UTC for ordering unzoned values, breaking ties by timezone presence.
+        let (timestamp, timezone) = bytes.split_first_chunk::<16>().unwrap();
+        Self::Calendar(
+            datatype,
+            i128::from_be_bytes(*timestamp),
+            timezone != i16::MIN.to_be_bytes(),
+        )
+    }
+
+    #[cfg(feature = "sep-0002")]
+    fn duration(duration: Duration) -> Self {
+        const MONTHS_PER_CYCLE: i64 = 400 * 12;
+        const DAYS_PER_CYCLE: i128 = 146_097;
+        const SECONDS_PER_DAY: i64 = 86_400;
+        // Measure months from a fixed calendar date. A Gregorian cycle has an exact
+        // length, so only the remaining months need date arithmetic.
+        let reference = DateTime::from_be_bytes([0; 18]); // 0001-01-01T00:00:00Z
+        let months = duration.years() * 12 + duration.months();
+        let cycles = i128::from(months.div_euclid(MONTHS_PER_CYCLE));
+        let remaining_months = YearMonthDuration::new(months.rem_euclid(MONTHS_PER_CYCLE));
+        let remaining_days = reference
+            .checked_add_year_month_duration(remaining_months)
+            .unwrap()
+            .checked_sub(reference)
+            .unwrap()
+            .days();
+        let seconds = duration
+            .seconds()
+            .checked_add(duration.hours() * 3600 + duration.minutes() * 60)
+            .unwrap();
+
+        // Keep the seconds within a day nonnegative so the tuple sorts chronologically.
+        Self::Duration(
+            cycles * DAYS_PER_CYCLE + i128::from(remaining_days) + i128::from(duration.days())
+                - i128::from(seconds.is_negative()),
+            seconds.checked_rem_euclid(SECONDS_PER_DAY).unwrap(),
+        )
+    }
+}
+
+enum NumericSortKey {
+    Decimal(Decimal),
+    Double(Double),
+}
+
+impl Ord for NumericSortKey {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Decimal(a), Self::Decimal(b)) => a.cmp(b),
+            (Self::Decimal(a), Self::Double(b)) => cmp_decimal_and_double(*a, *b),
+            (Self::Double(a), Self::Decimal(b)) => cmp_decimal_and_double(*b, *a).reverse(),
+            (Self::Double(a), Self::Double(b)) => a
+                .partial_cmp(b)
+                .unwrap_or_else(|| a.is_nan().cmp(&b.is_nan())),
+        }
+    }
+}
+
+impl PartialOrd for NumericSortKey {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for NumericSortKey {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for NumericSortKey {}
+
+fn cmp_decimal_and_double(decimal: Decimal, double: Double) -> Ordering {
+    // Decimal encodes a signed integer in units of 10^-18.
+    const DECIMAL_SCALE: u128 = 1_000_000_000_000_000_000;
+
+    let double = f64::from(double);
+    if double.is_nan() || double == f64::INFINITY {
+        return Ordering::Less;
+    }
+    if double == f64::NEG_INFINITY {
+        return Ordering::Greater;
+    }
+
+    let value = i128::from_be_bytes(decimal.to_be_bytes());
+    let negative = value < 0;
+    let double_negative = double < 0.0;
+    if negative != double_negative {
+        return double_negative.cmp(&negative);
+    }
+
+    // Express the double's magnitude in decimal units as scaled × 2^exponent.
+    let bits = double.to_bits();
+    let biased_exponent = i32::try_from((bits >> 52) & 0x7ff).unwrap();
+    let fraction = bits & ((1 << 52) - 1);
+    let significand = fraction | (u64::from(biased_exponent != 0) << 52);
+    let scaled = u128::from(significand) * DECIMAL_SCALE;
+    let magnitude = value.unsigned_abs();
+    let exponent = biased_exponent.max(1) - 1023 - 52;
+
+    // Move the power of two to the numerator where it becomes a right shift.
+    // A nonzero remainder puts the shifted value above its integer quotient.
+    let swapped = exponent < 0;
+    let (numerator, integer) = if swapped {
+        (scaled, magnitude)
+    } else {
+        (magnitude, scaled)
+    };
+    let shift = exponent.unsigned_abs();
+    let quotient = numerator.checked_shr(shift).unwrap_or_default();
+    let has_remainder = numerator != 0 && shift > numerator.trailing_zeros();
+    let order = (quotient, has_remainder).cmp(&(integer, false));
+    if swapped == negative {
+        order
+    } else {
+        order.reverse()
     }
 }
 
@@ -2720,10 +2949,10 @@ impl<T> TupleSelector<T> {
         Ok(match term_pattern {
             TermPattern::Variable(variable) => Self::Variable(encode_variable(variables, variable)),
             TermPattern::NamedNode(term) => {
-                Self::Constant(dataset.internalize_term(term.as_ref().into())?)
+                Self::Constant(dataset.internalize_term(term.clone().into())?)
             }
             TermPattern::Literal(term) => {
-                Self::Constant(dataset.internalize_term(term.as_ref().into())?)
+                Self::Constant(dataset.internalize_term(term.clone().into())?)
             }
             #[cfg(feature = "sparql-12")]
             TermPattern::Triple(triple) => {
@@ -2769,7 +2998,7 @@ impl<T> TupleSelector<T> {
                 Self::Variable(encode_variable(variables, variable))
             }
             NamedNodePattern::NamedNode(term) => {
-                Self::Constant(dataset.internalize_term(term.as_ref().into())?)
+                Self::Constant(dataset.internalize_term(term.clone().into())?)
             }
         })
     }
@@ -3227,6 +3456,7 @@ struct CartesianProductJoinIterator<'a, T> {
     probe_tuple: Option<InternalTuple<T>>,
     built: Vec<InternalTuple<T>>,
     built_offset: usize,
+    cancellation_token: CancellationToken,
 }
 
 impl<T: Clone + Eq> Iterator for CartesianProductJoinIterator<'_, T> {
@@ -3238,6 +3468,10 @@ impl<T: Clone + Eq> Iterator for CartesianProductJoinIterator<'_, T> {
                 (&self.probe_tuple, self.built.get(self.built_offset))
             {
                 self.built_offset += 1;
+                // This loop might produce a lot of tuples without calling any other operator, so we check the cancellation here
+                if let Err(error) = self.cancellation_token.ensure_alive() {
+                    return Some(Err(error));
+                }
                 if let Some(result_tuple) = probe_tuple.combine_with(built_tuple) {
                     return Some(Ok(result_tuple));
                 }
@@ -3816,10 +4050,10 @@ impl<
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some(current) = &mut self.current {
-                if let Some(next) = current.next() {
-                    return Some(next);
-                }
+            if let Some(current) = &mut self.current
+                && let Some(next) = current.next()
+            {
+                return Some(next);
             }
             self.current = None;
             match self.inner.next()? {
@@ -3985,12 +4219,9 @@ fn eval_node_label(node: &QueryExpression) -> String {
             expression,
             variable,
             ..
-        } => format!(
-            "Extend({} -> {variable})",
-            FormattableExpression(expression)
-        ),
+        } => format!("Extend({} -> {variable})", display_expression(expression)),
         QueryExpression::Filter { expression, .. } => {
-            format!("Filter({})", FormattableExpression(expression))
+            format!("Filter({})", display_expression(expression))
         }
         QueryExpression::Graph { graph_name, .. } => format!("Graph({graph_name})"),
         QueryExpression::Group {
@@ -4015,23 +4246,21 @@ fn eval_node_label(node: &QueryExpression) -> String {
             ),
         },
         #[cfg(feature = "sep-0006")]
-        QueryExpression::Lateral { right, .. } => {
+        QueryExpression::Lateral { right, .. }
             if let QueryExpression::LeftJoin {
                 left: nested_left,
                 expression,
                 ..
             } = right.as_ref()
-            {
-                if nested_left.is_empty_singleton() {
-                    // We are in a ForLoopLeftJoin
-                    return format!(
-                        "ForLoopLeftJoin(expression = {})",
-                        FormattableExpression(expression)
-                    );
-                }
-            }
-            "Lateral".to_owned()
+                && nested_left.is_empty_singleton() =>
+        {
+            format!(
+                "ForLoopLeftJoin(expression = {})",
+                display_expression(expression)
+            )
         }
+        #[cfg(feature = "sep-0006")]
+        QueryExpression::Lateral { .. } => "Lateral".to_owned(),
         QueryExpression::LeftJoin {
             algorithm,
             expression,
@@ -4040,7 +4269,7 @@ fn eval_node_label(node: &QueryExpression) -> String {
             LeftJoinAlgorithm::HashBuildRightProbeLeft { keys } => format!(
                 "LeftJoin(HashBuildRightProbeLeft, keys = {}, expression = {})",
                 format_list(keys),
-                FormattableExpression(expression)
+                display_expression(expression)
             ),
         },
         QueryExpression::Minus { algorithm, .. } => match algorithm {
@@ -4052,7 +4281,7 @@ fn eval_node_label(node: &QueryExpression) -> String {
         QueryExpression::OrderBy { expression, .. } => {
             format!(
                 "Sort({})",
-                format_list(expression.iter().map(FormattableOrderExpression))
+                format_list(expression.iter().map(display_order_expression))
             )
         }
         QueryExpression::Path {
@@ -4112,30 +4341,23 @@ fn eval_node_label(node: &QueryExpression) -> String {
     }
 }
 
-struct FormattableExpression<'a>(&'a Expression);
-
-impl fmt::Display for FormattableExpression<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if spargebra::algebra::Expression::from(self.0).fmt(f).is_err() {
+fn display_expression(expression: &Expression) -> impl Display {
+    fmt::from_fn(move |f| {
+        if spargebra::algebra::Expression::from(expression)
+            .fmt(f)
+            .is_err()
+        {
             f.write_char('?')?;
         }
         Ok(())
-    }
+    })
 }
 
-struct FormattableOrderExpression<'a>(&'a OrderExpression);
-
-impl fmt::Display for FormattableOrderExpression<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            OrderExpression::Asc(expression) => {
-                write!(f, "ASC({})", FormattableExpression(expression))
-            }
-            OrderExpression::Desc(expression) => {
-                write!(f, "DESC({})", FormattableExpression(expression))
-            }
-        }
-    }
+fn display_order_expression(order: &OrderExpression) -> impl Display {
+    fmt::from_fn(move |f| match order {
+        OrderExpression::Asc(expression) => write!(f, "ASC({})", display_expression(expression)),
+        OrderExpression::Desc(expression) => write!(f, "DESC({})", display_expression(expression)),
+    })
 }
 
 fn format_list<T: ToString>(values: impl IntoIterator<Item = T>) -> String {
@@ -4189,10 +4411,6 @@ impl CancellationToken {
     }
 
     fn ensure_alive(&self) -> Result<(), QueryEvaluationError> {
-        if self.is_cancelled() {
-            Err(QueryEvaluationError::Cancelled)
-        } else {
-            Ok(())
-        }
+        (!self.is_cancelled()).ok_or(QueryEvaluationError::Cancelled)
     }
 }

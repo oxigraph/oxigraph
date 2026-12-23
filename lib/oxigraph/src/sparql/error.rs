@@ -23,7 +23,7 @@ pub enum UpdateEvaluationError {
     /// Error when `CREATE` tries to create an already existing graph
     #[error("The graph {0} already exists")]
     GraphAlreadyExists(NamedNode),
-    /// Error when `DROP` or `CLEAR` tries to remove a not existing graph
+    /// Error when an update operation requires an existing graph.
     #[error("The graph {0} does not exist")]
     GraphDoesNotExist(NamedNode),
     /// The variable storing the `SERVICE` name is unbound

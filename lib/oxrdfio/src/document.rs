@@ -5,6 +5,7 @@ use std::panic::{RefUnwindSafe, UnwindSafe};
 /// A remote document fetched to support parsing.
 ///
 /// This is mostly used to retrieve JSON-LD remote contexts.
+#[non_exhaustive]
 pub struct LoadedDocument {
     /// Final URL of the remote document after possible redirections and normalizations.
     pub url: String,
@@ -12,6 +13,22 @@ pub struct LoadedDocument {
     pub content: Vec<u8>,
     /// Format of the document.
     pub format: RdfFormat,
+}
+
+impl LoadedDocument {
+    /// Builds a new document based on its content and its final URL.
+    #[inline]
+    pub fn new(
+        url: impl Into<String>,
+        content: impl Into<Vec<u8>>,
+        format: impl Into<RdfFormat>,
+    ) -> Self {
+        Self {
+            url: url.into(),
+            content: content.into(),
+            format: format.into(),
+        }
+    }
 }
 
 /// Callback used in [`ReaderQuadParser::with_document_loader`](crate::ReaderQuadParser::with_document_loader)

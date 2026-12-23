@@ -1,9 +1,8 @@
 //! Unit of measure helpers for GeoSPARQL extension functions.
 //!
-//! Several GeoSPARQL functions accept a units of measure IRI alongside their
-//! geometry argument. This module centralises the OGC uom IRIs we support and
-//! converts them into numeric factors so call sites can normalise their
-//! results out of the natural SI base unit.
+//! Several GeoSPARQL functions accept a unit of measure IRI alongside their
+//! geometry argument. This module provides conversion factors from the base
+//! units to the requested OGC units.
 //!
 //! The convention used here: every kind-specific conversion function returns
 //! the number of base units contained in one target unit. For a measurement
@@ -211,7 +210,7 @@ mod tests {
 
     #[test]
     fn extract_units_iri_from_any_uri_literal() {
-        let lit = OxLiteral::new_typed_literal(
+        let lit = OxLiteral::new_typed_unchecked(
             "http://www.opengis.net/def/uom/OGC/1.0/kilometre",
             xsd::ANY_URI,
         );
@@ -224,13 +223,13 @@ mod tests {
 
     #[test]
     fn extract_units_iri_rejects_simple_literal() {
-        let lit = OxLiteral::new_simple_literal("http://www.opengis.net/def/uom/OGC/1.0/metre");
+        let lit = "http://www.opengis.net/def/uom/OGC/1.0/metre".into();
         assert!(extract_units_iri(&Term::Literal(lit)).is_none());
     }
 
     #[test]
     fn extract_units_iri_rejects_string_typed_literal() {
-        let lit = OxLiteral::new_typed_literal(
+        let lit = OxLiteral::new_typed_unchecked(
             "http://www.opengis.net/def/uom/OGC/1.0/metre",
             xsd::STRING,
         );

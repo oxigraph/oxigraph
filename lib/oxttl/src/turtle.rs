@@ -10,7 +10,9 @@ use crate::toolkit::{
 };
 #[cfg(feature = "async-tokio")]
 use crate::trig::TokioAsyncWriterTriGSerializer;
-use crate::trig::{LowLevelTriGSerializer, TriGSerializer, WriterTriGSerializer};
+use crate::trig::{
+    LowLevelTriGSerializer, TriGSerializer, TurtlePrefixError, WriterTriGSerializer,
+};
 use crate::{DEFAULT_MAX_BUFFER_SIZE, MIN_PARALLEL_CHUNK_SIZE};
 use oxiri::{Iri, IriParseError};
 use oxrdf::Triple;
@@ -74,11 +76,11 @@ impl TurtleParser {
         }
     }
 
-    /// Define an upper bound for the internal buffer of the parser in bytes
+    /// Sets the maximum number of bytes available to parse a token from a reader.
     ///
-    /// This limits the memory consumption of the parser and the maximum size of parsed IRIs and literals.
-    ///
-    /// The default is set conservatively, use this function to change it (e.g. to [`usize::MAX`] to not set an upper bound).
+    /// The default is 16 MiB. Some tokens, such as blank node labels, need extra
+    /// buffer space to check for a delimiter or the end of input.
+    /// Use [`usize::MAX`] to disable the limit.
     #[inline]
     pub fn with_max_buffer_size(mut self, max_buffer_size: usize) -> Self {
         self.max_buffer_size = max_buffer_size;
@@ -832,12 +834,15 @@ impl TurtleSerializer {
         Self::default()
     }
 
+    /// Adds a prefix to the serialization. Use an empty name for the default prefix.
+    ///
+    /// Returns an error if the name is invalid or the namespace is not an absolute IRI.
     #[inline]
     pub fn with_prefix(
         mut self,
         prefix_name: &str,
         prefix_iri: &str,
-    ) -> Result<Self, IriParseError> {
+    ) -> Result<Self, TurtlePrefixError> {
         self.inner = self.inner.with_prefix(prefix_name, prefix_iri)?;
         Ok(self)
     }
@@ -1114,12 +1119,12 @@ mod tests {
         serializer.serialize_triple(&Triple::new(
             NamedNode::new_unchecked("http://example.com/s"),
             NamedNode::new_unchecked("http://example.com/p"),
-            Literal::new_simple_literal("foo"),
+            Literal::from("foo"),
         ))?;
         serializer.serialize_triple(&Triple::new(
             NamedNode::new_unchecked("http://example.com/s"),
             NamedNode::new_unchecked("http://example.com/p2"),
-            Literal::new_language_tagged_literal_unchecked("foo", "en"),
+            Literal::new_language_tagged_unchecked("foo", "en"),
         ))?;
         serializer.serialize_triple(&Triple::new(
             BlankNode::new_unchecked("b"),
@@ -1131,5 +1136,32 @@ mod tests {
             "<http://example.com/s> <http://example.com/p> <http://example.com/o> , \"foo\" ;\n\t<http://example.com/p2> \"foo\"@en .\n_:b <http://example.com/p2> _:b2 .\n"
         );
         Ok(())
+    }
+
+    #[cfg(feature = "rdf-12")]
+    #[test]
+    fn nested_triple_term_limit() {
+        // the chain also starts in a blank node property list or a reified triple, or is annotated
+        for (before, after) in [
+            ("", ""),
+            ("[ <http://e/q> ", " ]"),
+            ("<< <http://e/a> <http://e/b> ", " >>"),
+            ("", " ~ <http://e/r>"),
+            ("", " {| <http://e/q> <http://e/o> |}"),
+        ] {
+            let parse = |depth: usize| {
+                let data = format!(
+                    "<http://e/s> <http://e/p> {before}{}<http://e/o>{}{after} .",
+                    "<<( <http://e/s> <http://e/p> ".repeat(depth),
+                    " )>>".repeat(depth)
+                );
+                TurtleParser::new()
+                    .for_slice(&data)
+                    .collect::<Result<Vec<_>, _>>()
+            };
+            parse(128).unwrap();
+            let error = parse(129).unwrap_err().to_string();
+            assert!(error.contains("Too many nested triple terms"), "{error}");
+        }
     }
 }

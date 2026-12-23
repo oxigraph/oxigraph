@@ -1,5 +1,5 @@
-pub use json_event_parser::TextPosition;
 use json_event_parser::{JsonParseError, JsonSyntaxError};
+use oxiri::IriParseError;
 use std::fmt::Formatter;
 use std::ops::Range;
 use std::{fmt, io};
@@ -58,10 +58,13 @@ impl JsonLdSyntaxError {
         }
     }
 
-    /// The location of the error inside of the file.
+    /// The location of the error inside the file.
     pub fn location(&self) -> Option<Range<TextPosition>> {
         match &self.0 {
-            SyntaxErrorKind::Json(e) => Some(e.location()),
+            SyntaxErrorKind::Json(e) => {
+                let location = e.location();
+                Some(location.start.into()..location.end.into())
+            }
             SyntaxErrorKind::Msg { .. } => None,
         }
     }
@@ -256,5 +259,38 @@ impl fmt::Display for JsonLdErrorCode {
             Self::ProcessingModeConflict => "processing mode conflict",
             Self::ProtectedTermRedefinition => "protected term redefinition",
         })
+    }
+}
+
+/// An error encountered when configuring a JSON-LD serializer prefix.
+#[derive(Debug, thiserror::Error)]
+pub enum JsonLdPrefixError {
+    /// The name cannot be used as a JSON-LD prefix.
+    #[error("Invalid JSON-LD prefix name {0:?}")]
+    InvalidName(String),
+    /// The prefix mapping is not a valid absolute IRI.
+    #[error("Invalid prefix IRI: {0}")]
+    InvalidIri(#[from] IriParseError),
+}
+
+/// A zero-based position in the input.
+#[derive(Eq, PartialEq, Debug, Copy, Clone)]
+pub struct TextPosition {
+    /// The line number.
+    pub line: u64,
+    /// The byte offset from the start of the line, measured in UTF-8 bytes.
+    pub column: u64,
+    /// The byte offset from the start of the input.
+    pub offset: u64,
+}
+
+#[doc(hidden)]
+impl From<json_event_parser::TextPosition> for TextPosition {
+    fn from(value: json_event_parser::TextPosition) -> Self {
+        Self {
+            line: value.line,
+            column: value.column,
+            offset: value.offset,
+        }
     }
 }

@@ -1,0 +1,11 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    {
+        ?s ex:p ?a .
+        ?s ex:q ?b .
+        BIND(STR(?b) AS ?text)
+        BIND(STRLEN(?text) AS ?length)
+        FILTER(?length > 0)
+    }
+    ?s ex:r ?c .
+}

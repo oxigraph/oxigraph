@@ -75,11 +75,11 @@ impl TriGParser {
         }
     }
 
-    /// Define an upper bound for the internal buffer of the parser in bytes
+    /// Sets the maximum number of bytes available to parse a token from a reader.
     ///
-    /// This limits the memory consumption of the parser and the maximum size of parsed IRIs and literals.
-    ///
-    /// The default is set conservatively, use this function to change it (e.g. to [`usize::MAX`] to not set an upper bound).
+    /// The default is 16 MiB. Some tokens, such as blank node labels, need extra
+    /// buffer space to check for a delimiter or the end of input.
+    /// Use [`usize::MAX`] to disable the limit.
     #[inline]
     pub fn with_max_buffer_size(mut self, max_buffer_size: usize) -> Self {
         self.max_buffer_size = max_buffer_size;
@@ -775,12 +775,15 @@ impl TriGSerializer {
         }
     }
 
-    #[inline]
+    /// Adds a prefix to the serialization. Use an empty name for the default prefix.
+    ///
+    /// Returns an error if the name is invalid or the namespace is not an absolute IRI.
     pub fn with_prefix(
         mut self,
         prefix_name: &str,
         prefix_iri: &str,
-    ) -> Result<Self, IriParseError> {
+    ) -> Result<Self, TurtlePrefixError> {
+        validate_prefix_name(prefix_name)?;
         self.prefixes.insert(
             prefix_name.into(),
             Iri::parse(prefix_iri.into())?.into_inner(),
@@ -1248,6 +1251,31 @@ impl LowLevelTriGSerializer {
     }
 }
 
+/// An error encountered when configuring a serializer prefix.
+#[derive(Debug, thiserror::Error)]
+pub enum TurtlePrefixError {
+    /// The prefix label is invalid.
+    #[error("Invalid prefix name {0:?}")]
+    InvalidName(String),
+    /// The prefix namespace is not a valid absolute IRI.
+    #[error("Invalid prefix IRI: {0}")]
+    InvalidIri(#[from] IriParseError),
+}
+
+fn validate_prefix_name(prefix_name: &str) -> Result<(), TurtlePrefixError> {
+    let mut chars = prefix_name.chars();
+    let Some(first) = chars.next() else {
+        return Ok(());
+    };
+    if !N3Lexer::is_possible_pn_chars_base(first)
+        || prefix_name.ends_with('.')
+        || !chars.all(|c| c == '.' || N3Lexer::is_possible_pn_chars(c))
+    {
+        return Err(TurtlePrefixError::InvalidName(prefix_name.into()));
+    }
+    Ok(())
+}
+
 struct TurtleNamedNode<'a> {
     node: &'a NamedNode,
     prefixes: &'a Vec<(String, String)>,
@@ -1355,7 +1383,7 @@ impl fmt::Display for TurtleTerm<'_> {
                         write!(
                             f,
                             "{}^^{}",
-                            Literal::new_simple_literal(v.clone().into_value()),
+                            Literal::from(v.clone().into_value()),
                             TurtleNamedNode {
                                 node: v.datatype(),
                                 prefixes: self.prefixes,
@@ -1392,10 +1420,10 @@ impl fmt::Display for TurtleTerm<'_> {
 }
 
 fn relative_iri<'a>(iri: &'a str, base_iri: &Option<Iri<String>>) -> Cow<'a, str> {
-    if let Some(base_iri) = base_iri {
-        if let Ok(relative) = base_iri.relativize(&Iri::parse_unchecked(iri)) {
-            return relative.into_inner().into();
-        }
+    if let Some(base_iri) = base_iri
+        && let Ok(relative) = base_iri.relativize(&Iri::parse_unchecked(iri))
+    {
+        return relative.into_inner().into();
     }
     iri.into()
 }
@@ -1559,13 +1587,13 @@ mod tests {
         serializer.serialize_quad(&Quad::new(
             NamedNode::new_unchecked("http://example.com/s"),
             NamedNode::new_unchecked("http://example.com/p"),
-            Literal::new_simple_literal("foo"),
+            Literal::from("foo"),
             NamedNode::new_unchecked("http://example.com/g"),
         ))?;
         serializer.serialize_quad(&Quad::new(
             NamedNode::new_unchecked("http://example.com/s"),
             NamedNode::new_unchecked("http://example.com/p2"),
-            Literal::new_language_tagged_literal_unchecked("foo", "en"),
+            Literal::new_language_tagged_unchecked("foo", "en"),
             NamedNode::new_unchecked("http://example.com/g"),
         ))?;
         serializer.serialize_quad(&Quad::new(
@@ -1577,13 +1605,13 @@ mod tests {
         serializer.serialize_quad(&Quad::new(
             BlankNode::new_unchecked("b"),
             NamedNode::new_unchecked("http://example.com/p2"),
-            Literal::new_typed_literal("true", xsd::BOOLEAN),
+            Literal::new_typed("true", xsd::BOOLEAN).map_err(io::Error::other)?,
             GraphName::DefaultGraph,
         ))?;
         serializer.serialize_quad(&Quad::new(
             BlankNode::new_unchecked("b"),
             NamedNode::new_unchecked("http://example.org/p2"),
-            Literal::new_typed_literal("false", xsd::BOOLEAN),
+            Literal::new_typed("false", xsd::BOOLEAN).map_err(io::Error::other)?,
             NamedNode::new_unchecked("http://example.com/g2"),
         ))?;
         assert_eq!(
@@ -1591,5 +1619,23 @@ mod tests {
             "@prefix exl: <http://example.com/p/> .\n@prefix ex: <http://example.com/> .\nex:g {\n\tex:s ex:p exl:o\\. , <http://example.com/o{o}> , ex: , \"foo\" ;\n\t\tex:p2 \"foo\"@en .\n\t_:b ex:p2 _:b2 .\n}\n_:b ex:p2 true .\nex:g2 {\n\t_:b <http://example.org/p2> false .\n}\n"
         );
         Ok(())
+    }
+
+    #[cfg(feature = "rdf-12")]
+    #[test]
+    fn nested_triple_term_limit() {
+        let parse = |depth: usize| {
+            let data = format!(
+                "<http://e/g> {{ <http://e/s> <http://e/p> {}<http://e/o>{} }}",
+                "<<( <http://e/s> <http://e/p> ".repeat(depth),
+                " )>>".repeat(depth)
+            );
+            TriGParser::new()
+                .for_slice(&data)
+                .collect::<Result<Vec<_>, _>>()
+        };
+        parse(128).unwrap();
+        let error = parse(129).unwrap_err().to_string();
+        assert!(error.contains("Too many nested triple terms"), "{error}");
     }
 }

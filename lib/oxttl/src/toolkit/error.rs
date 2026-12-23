@@ -1,11 +1,14 @@
 use std::ops::Range;
 use std::{fmt, io};
 
-/// A position in a text i.e. a `line` number starting from 0, a `column` number starting from 0 (in number of bytes) and a global file `offset` starting from 0 (in number of bytes).
+/// A zero-based position in the input.
 #[derive(Eq, PartialEq, Debug, Copy, Clone)]
 pub struct TextPosition {
+    /// The line number.
     pub line: u64,
+    /// The byte offset from the start of the line, measured in UTF-8 bytes.
     pub column: u64,
+    /// The byte offset from the start of the input.
     pub offset: u64,
 }
 

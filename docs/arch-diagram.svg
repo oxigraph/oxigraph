@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="888" height="448" class="svgbob">
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="448" class="svgbob">
     <style>.svgbob line, .svgbob path, .svgbob circle, .svgbob rect, .svgbob polygon {
         stroke: black;
         stroke-width: 2;
@@ -91,7 +91,7 @@
             <circle cx="4" cy="4" r="3" class="bg_filled"></circle>
         </marker>
     </defs>
-    <rect class="backdrop" x="0" y="0" width="888" height="448"></rect>
+    <rect class="backdrop" x="0" y="0" width="1040" height="448"></rect>
     <rect x="4" y="8" width="152" height="32" class="solid nofill r" rx="0"></rect>
     <text x="18" y="28">oxigraph</text>
     <text x="90" y="28">CLI</text>
@@ -125,7 +125,9 @@
     <text x="626" y="284">sparesults</text>
     <rect x="764" y="264" width="112" height="32" class="solid nofill r" rx="0"></rect>
     <text x="778" y="284">spargeo</text>
-    <rect x="36" y="328" width="840" height="32" class="solid nofill r" rx="0"></rect>
+    <rect x="892" y="264" width="136" height="32" class="solid nofill r" rx="0"></rect>
+    <text x="906" y="284">oxrdfcanon</text>
+    <rect x="36" y="328" width="992" height="32" class="solid nofill r" rx="0"></rect>
     <text x="50" y="348">oxrdf</text>
     <rect x="4" y="392" width="152" height="32" class="solid nofill r" rx="0"></rect>
     <text x="18" y="412">oxsdatatypes</text>

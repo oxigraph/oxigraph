@@ -7,6 +7,7 @@ use pyo3::exceptions::{PySyntaxError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::pybacked::{PyBackedBytes, PyBackedStr};
+use std::borrow::Cow;
 use std::cmp::max;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -142,7 +143,7 @@ pub fn serialize<'py>(
                         .with_prefix(prefix_name, prefix_iri)
                         .map_err(|e| {
                             PyValueError::new_err(format!(
-                                "Invalid prefix {prefix_name} IRI '{prefix_iri}', {e}"
+                                "Could not set prefix {prefix_name:?} to {prefix_iri:?}: {e}"
                             ))
                         })?;
                 }
@@ -334,7 +335,7 @@ impl PyRdfFormat {
     /// >>> RdfFormat.N_TRIPLES.media_type
     /// 'application/n-triples'
     #[getter]
-    fn media_type(&self) -> &'static str {
+    fn media_type(&self) -> Cow<'static, str> {
         self.inner.media_type()
     }
 

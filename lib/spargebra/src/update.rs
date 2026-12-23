@@ -21,13 +21,84 @@ use std::str::FromStr;
 /// ```
 #[derive(Eq, PartialEq, Debug, Clone, Hash)]
 pub struct Update {
-    /// The update base IRI.
-    pub base_iri: Option<Iri<OxString>>,
     /// The [update operations](https://www.w3.org/TR/sparql11-update/#formalModelGraphUpdate).
-    pub operations: Vec<GraphUpdateOperation>,
+    pub operations: Vec<UpdateOperation>,
 }
 
 impl Update {
+    /// Converts the update to graph operations in execution order.
+    ///
+    /// Expands `ADD`, `COPY`, and `MOVE` into `DELETE`/`INSERT` and `DROP` operations.
+    /// These rewrites can differ from direct graph transfer execution for missing sources and empty named graphs.
+    ///
+    /// ```
+    /// use spargebra::Update;
+    /// use spargebra::update::GraphUpdateOperation;
+    ///
+    /// let update: Update = "COPY <http://example.com/g> TO <http://example.com/g>;
+    ///     COPY <http://example.com/g> TO DEFAULT"
+    ///     .parse()?;
+    /// assert!(matches!(
+    ///     update.to_graph_operations().as_slice(),
+    ///     [
+    ///         GraphUpdateOperation::Drop(_),
+    ///         GraphUpdateOperation::DeleteInsert(_)
+    ///     ]
+    /// ));
+    /// # Ok::<_, spargebra::SparqlSyntaxError>(())
+    /// ```
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "This conversion takes ownership of the operation payloads"
+    )]
+    pub fn to_graph_operations(self) -> Vec<GraphUpdateOperation> {
+        let mut operations = Vec::with_capacity(self.operations.len());
+        for operation in self.operations {
+            match operation {
+                UpdateOperation::InsertData(op) => operations.push(op.into()),
+                UpdateOperation::DeleteData(op) => operations.push(op.into()),
+                UpdateOperation::DeleteInsert(op) => operations.push(op.into()),
+                UpdateOperation::Load(op) => operations.push(op.into()),
+                UpdateOperation::Clear(op) => operations.push(op.into()),
+                UpdateOperation::Create(op) => operations.push(op.into()),
+                UpdateOperation::Drop(op) => operations.push(op.into()),
+                UpdateOperation::Add(op) => {
+                    operations.push(copy_graph(op.source, op.destination).into());
+                }
+                UpdateOperation::Copy(op) => {
+                    if op.source != op.destination {
+                        operations.extend([
+                            DropOperation {
+                                silent: true,
+                                graph: op.destination.clone().into(),
+                            }
+                            .into(),
+                            copy_graph(op.source, op.destination).into(),
+                        ]);
+                    }
+                }
+                UpdateOperation::Move(op) => {
+                    if op.source != op.destination {
+                        operations.extend([
+                            DropOperation {
+                                silent: true,
+                                graph: op.destination.clone().into(),
+                            }
+                            .into(),
+                            copy_graph(op.source.clone(), op.destination).into(),
+                            DropOperation {
+                                silent: op.silent,
+                                graph: op.source.into(),
+                            }
+                            .into(),
+                        ]);
+                    }
+                }
+            }
+        }
+        operations
+    }
+
     /// Formats using the [SPARQL S-Expression syntax](https://jena.apache.org/documentation/notes/sse.html).
     pub fn to_sse(&self) -> String {
         let mut buffer = String::new();
@@ -37,27 +108,18 @@ impl Update {
 
     /// Formats using the [SPARQL S-Expression syntax](https://jena.apache.org/documentation/notes/sse.html).
     fn fmt_sse(&self, f: &mut impl fmt::Write) -> fmt::Result {
-        if let Some(base_iri) = &self.base_iri {
-            write!(f, "(base <{base_iri}> ")?;
-        }
         f.write_str("(update")?;
         for op in &self.operations {
             f.write_str(" ")?;
             op.fmt_sse(f)?;
         }
         f.write_str(")")?;
-        if self.base_iri.is_some() {
-            f.write_str(")")?;
-        }
         Ok(())
     }
 }
 
 impl fmt::Display for Update {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(base_iri) = &self.base_iri {
-            writeln!(f, "BASE <{base_iri}>")?;
-        }
         for update in &self.operations {
             writeln!(f, "{update} ;")?;
         }
@@ -90,6 +152,8 @@ impl TryFrom<&String> for Update {
 }
 
 /// The [graph update operations](https://www.w3.org/TR/sparql11-update/#formalModelGraphUpdate).
+///
+/// This is a subset of [`UpdateOperation`] that is formally defined by the specification .
 #[derive(Eq, PartialEq, Debug, Clone, Hash)]
 pub enum GraphUpdateOperation {
     /// [insert data](https://www.w3.org/TR/sparql11-update/#defn_insertDataOperation).
@@ -108,21 +172,6 @@ pub enum GraphUpdateOperation {
     Drop(DropOperation),
 }
 
-impl GraphUpdateOperation {
-    /// Formats using the [SPARQL S-Expression syntax](https://jena.apache.org/documentation/notes/sse.html).
-    fn fmt_sse(&self, f: &mut impl fmt::Write) -> fmt::Result {
-        match self {
-            Self::InsertData(op) => op.fmt_sse(f),
-            Self::DeleteData(op) => op.fmt_sse(f),
-            Self::DeleteInsert(op) => op.fmt_sse(f),
-            Self::Load(op) => op.fmt_sse(f),
-            Self::Clear(op) => op.fmt_sse(f),
-            Self::Create(op) => op.fmt_sse(f),
-            Self::Drop(op) => op.fmt_sse(f),
-        }
-    }
-}
-
 impl fmt::Display for GraphUpdateOperation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -133,6 +182,66 @@ impl fmt::Display for GraphUpdateOperation {
             Self::Clear(op) => op.fmt(f),
             Self::Create(op) => op.fmt(f),
             Self::Drop(op) => op.fmt(f),
+        }
+    }
+}
+
+/// A SPARQL update operation.
+#[derive(Eq, PartialEq, Debug, Clone, Hash)]
+pub enum UpdateOperation {
+    /// [insert data](https://www.w3.org/TR/sparql11-update/#defn_insertDataOperation).
+    InsertData(InsertDataOperation),
+    /// [delete data](https://www.w3.org/TR/sparql11-update/#defn_deleteDataOperation).
+    DeleteData(DeleteDataOperation),
+    /// [delete insert](https://www.w3.org/TR/sparql11-update/#defn_deleteInsertOperation).
+    DeleteInsert(DeleteInsertOperation),
+    /// [load](https://www.w3.org/TR/sparql11-update/#defn_loadOperation).
+    Load(LoadOperation),
+    /// [clear](https://www.w3.org/TR/sparql11-update/#defn_clearOperation).
+    Clear(ClearOperation),
+    /// [create](https://www.w3.org/TR/sparql11-update/#defn_createOperation).
+    Create(CreateOperation),
+    /// [drop](https://www.w3.org/TR/sparql11-update/#defn_dropOperation).
+    Drop(DropOperation),
+    /// [ADD](https://www.w3.org/TR/sparql12-update/#add).
+    Add(AddOperation),
+    /// [COPY](https://www.w3.org/TR/sparql12-update/#copy).
+    Copy(CopyOperation),
+    /// [MOVE](https://www.w3.org/TR/sparql12-update/#move).
+    Move(MoveOperation),
+}
+
+impl UpdateOperation {
+    /// Formats using the [SPARQL S-Expression syntax](https://jena.apache.org/documentation/notes/sse.html).
+    fn fmt_sse(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        match self {
+            Self::InsertData(op) => op.fmt_sse(f),
+            Self::DeleteData(op) => op.fmt_sse(f),
+            Self::DeleteInsert(op) => op.fmt_sse(f),
+            Self::Load(op) => op.fmt_sse(f),
+            Self::Clear(op) => op.fmt_sse(f),
+            Self::Create(op) => op.fmt_sse(f),
+            Self::Drop(op) => op.fmt_sse(f),
+            Self::Add(op) => op.fmt_sse(f),
+            Self::Copy(op) => op.fmt_sse(f),
+            Self::Move(op) => op.fmt_sse(f),
+        }
+    }
+}
+
+impl fmt::Display for UpdateOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InsertData(op) => op.fmt(f),
+            Self::DeleteData(op) => op.fmt(f),
+            Self::DeleteInsert(op) => op.fmt(f),
+            Self::Load(op) => op.fmt(f),
+            Self::Clear(op) => op.fmt(f),
+            Self::Create(op) => op.fmt(f),
+            Self::Drop(op) => op.fmt(f),
+            Self::Add(op) => op.fmt(f),
+            Self::Copy(op) => op.fmt(f),
+            Self::Move(op) => op.fmt(f),
         }
     }
 }
@@ -166,6 +275,13 @@ impl fmt::Display for InsertDataOperation {
 }
 
 impl From<InsertDataOperation> for GraphUpdateOperation {
+    #[inline]
+    fn from(op: InsertDataOperation) -> Self {
+        Self::InsertData(op)
+    }
+}
+
+impl From<InsertDataOperation> for UpdateOperation {
     #[inline]
     fn from(op: InsertDataOperation) -> Self {
         Self::InsertData(op)
@@ -207,9 +323,18 @@ impl From<DeleteDataOperation> for GraphUpdateOperation {
     }
 }
 
+impl From<DeleteDataOperation> for UpdateOperation {
+    #[inline]
+    fn from(op: DeleteDataOperation) -> Self {
+        Self::DeleteData(op)
+    }
+}
+
 /// The [delete insert](https://www.w3.org/TR/sparql11-update/#defn_deleteInsertOperation) update operation.
 #[derive(Eq, PartialEq, Debug, Clone, Hash)]
 pub struct DeleteInsertOperation {
+    /// The operation base IRI.
+    pub base_iri: Option<Iri<OxString>>,
     pub delete: Vec<QuadPattern>,
     pub insert: Vec<QuadTemplate>,
     pub using: Option<QueryDatasetSpecification>,
@@ -219,6 +344,9 @@ pub struct DeleteInsertOperation {
 impl DeleteInsertOperation {
     /// Formats using the [SPARQL S-Expression syntax](https://jena.apache.org/documentation/notes/sse.html).
     fn fmt_sse(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        if let Some(base_iri) = &self.base_iri {
+            write!(f, "(base <{base_iri}> ")?;
+        }
         f.write_str("(modify ")?;
         if let Some(using) = &self.using {
             f.write_str(" (using ")?;
@@ -249,12 +377,28 @@ impl DeleteInsertOperation {
             }
             f.write_str("))")?;
         }
-        f.write_str(")")
+        f.write_str(")")?;
+        if self.base_iri.is_some() {
+            f.write_str(")")?;
+        }
+        Ok(())
     }
 }
 
 impl fmt::Display for DeleteInsertOperation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(base_iri) = &self.base_iri {
+            writeln!(f, "BASE <{base_iri}>")?;
+        }
+        let mut using = self.using.as_ref();
+        if let Some([graph]) = using
+            .filter(|dataset| dataset.named.is_none())
+            .map(|dataset| dataset.default.as_slice())
+        {
+            // A bare WITH leaves named graphs unrestricted
+            writeln!(f, "WITH {graph}")?;
+            using = None;
+        }
         if !self.delete.is_empty() {
             writeln!(f, "DELETE {{")?;
             for quad in &self.delete {
@@ -269,7 +413,7 @@ impl fmt::Display for DeleteInsertOperation {
             }
             writeln!(f, "}}")?;
         }
-        if let Some(using) = &self.using {
+        if let Some(using) = using {
             for g in &using.default {
                 writeln!(f, "USING {g}")?;
             }
@@ -295,12 +439,19 @@ impl From<DeleteInsertOperation> for GraphUpdateOperation {
     }
 }
 
+impl From<DeleteInsertOperation> for UpdateOperation {
+    #[inline]
+    fn from(op: DeleteInsertOperation) -> Self {
+        Self::DeleteInsert(op)
+    }
+}
+
 /// The [load](https://www.w3.org/TR/sparql11-update/#defn_loadOperation) update operation.
 #[derive(Eq, PartialEq, Debug, Clone, Hash)]
 pub struct LoadOperation {
     pub silent: bool,
     pub source: NamedNode,
-    pub destination: GraphName,
+    pub destination: Option<NamedNode>,
 }
 
 impl LoadOperation {
@@ -310,8 +461,10 @@ impl LoadOperation {
         if self.silent {
             f.write_str("silent ")?;
         }
-        write!(f, "{} ", self.source)?;
-        self.destination.fmt_sse(f)?;
+        write!(f, "{}", self.source)?;
+        if let Some(destination) = &self.destination {
+            write!(f, " {destination}")?;
+        }
         f.write_str(")")
     }
 }
@@ -323,14 +476,21 @@ impl fmt::Display for LoadOperation {
             f.write_str("SILENT ")?;
         }
         write!(f, "{}", self.source)?;
-        if self.destination != GraphName::DefaultGraph {
-            write!(f, " INTO GRAPH {}", self.destination)?;
+        if let Some(destination) = &self.destination {
+            write!(f, " INTO GRAPH {destination}")?;
         }
         Ok(())
     }
 }
 
 impl From<LoadOperation> for GraphUpdateOperation {
+    #[inline]
+    fn from(op: LoadOperation) -> Self {
+        Self::Load(op)
+    }
+}
+
+impl From<LoadOperation> for UpdateOperation {
     #[inline]
     fn from(op: LoadOperation) -> Self {
         Self::Load(op)
@@ -373,6 +533,13 @@ impl From<ClearOperation> for GraphUpdateOperation {
     }
 }
 
+impl From<ClearOperation> for UpdateOperation {
+    #[inline]
+    fn from(op: ClearOperation) -> Self {
+        Self::Clear(op)
+    }
+}
+
 /// The [create](https://www.w3.org/TR/sparql11-update/#defn_createOperation) update operation.
 #[derive(Eq, PartialEq, Debug, Clone, Hash)]
 pub struct CreateOperation {
@@ -402,6 +569,13 @@ impl fmt::Display for CreateOperation {
 }
 
 impl From<CreateOperation> for GraphUpdateOperation {
+    #[inline]
+    fn from(op: CreateOperation) -> Self {
+        Self::Create(op)
+    }
+}
+
+impl From<CreateOperation> for UpdateOperation {
     #[inline]
     fn from(op: CreateOperation) -> Self {
         Self::Create(op)
@@ -441,6 +615,161 @@ impl From<DropOperation> for GraphUpdateOperation {
     #[inline]
     fn from(op: DropOperation) -> Self {
         Self::Drop(op)
+    }
+}
+
+impl From<DropOperation> for UpdateOperation {
+    #[inline]
+    fn from(op: DropOperation) -> Self {
+        Self::Drop(op)
+    }
+}
+
+/// The [ADD](https://www.w3.org/TR/sparql12-update/#add) update operation.
+#[derive(Eq, PartialEq, Debug, Clone, Hash)]
+pub struct AddOperation {
+    pub silent: bool,
+    pub source: GraphName,
+    pub destination: GraphName,
+}
+
+impl AddOperation {
+    /// Formats using the [SPARQL S-Expression syntax](https://jena.apache.org/documentation/notes/sse.html).
+    fn fmt_sse(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        f.write_str("(add ")?;
+        if self.silent {
+            f.write_str("silent ")?;
+        }
+        self.source.fmt_sse(f)?;
+        f.write_char(' ')?;
+        self.destination.fmt_sse(f)?;
+        f.write_str(")")
+    }
+}
+
+impl fmt::Display for AddOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ADD ")?;
+        if self.silent {
+            f.write_str("SILENT ")?;
+        }
+        write!(f, "{} TO {}", self.source, self.destination)
+    }
+}
+
+impl From<AddOperation> for UpdateOperation {
+    #[inline]
+    fn from(op: AddOperation) -> Self {
+        Self::Add(op)
+    }
+}
+
+/// The [COPY](https://www.w3.org/TR/sparql12-update/#copy) update operation.
+#[derive(Eq, PartialEq, Debug, Clone, Hash)]
+pub struct CopyOperation {
+    pub silent: bool,
+    pub source: GraphName,
+    pub destination: GraphName,
+}
+
+impl CopyOperation {
+    /// Formats using the [SPARQL S-Expression syntax](https://jena.apache.org/documentation/notes/sse.html).
+    fn fmt_sse(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        f.write_str("(copy ")?;
+        if self.silent {
+            f.write_str("silent ")?;
+        }
+        self.source.fmt_sse(f)?;
+        f.write_char(' ')?;
+        self.destination.fmt_sse(f)?;
+        f.write_str(")")
+    }
+}
+
+impl fmt::Display for CopyOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("COPY ")?;
+        if self.silent {
+            f.write_str("SILENT ")?;
+        }
+        write!(f, "{} TO {}", self.source, self.destination)
+    }
+}
+
+impl From<CopyOperation> for UpdateOperation {
+    #[inline]
+    fn from(op: CopyOperation) -> Self {
+        Self::Copy(op)
+    }
+}
+
+/// The [MOVE](https://www.w3.org/TR/sparql12-update/#move) update operation.
+#[derive(Eq, PartialEq, Debug, Clone, Hash)]
+pub struct MoveOperation {
+    pub silent: bool,
+    pub source: GraphName,
+    pub destination: GraphName,
+}
+
+impl MoveOperation {
+    /// Formats using the [SPARQL S-Expression syntax](https://jena.apache.org/documentation/notes/sse.html).
+    fn fmt_sse(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        f.write_str("(move ")?;
+        if self.silent {
+            f.write_str("silent ")?;
+        }
+        self.source.fmt_sse(f)?;
+        f.write_char(' ')?;
+        self.destination.fmt_sse(f)?;
+        f.write_str(")")
+    }
+}
+
+impl fmt::Display for MoveOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MOVE ")?;
+        if self.silent {
+            f.write_str("SILENT ")?;
+        }
+        write!(f, "{} TO {}", self.source, self.destination)
+    }
+}
+
+impl From<MoveOperation> for UpdateOperation {
+    #[inline]
+    fn from(op: MoveOperation) -> Self {
+        Self::Move(op)
+    }
+}
+
+fn copy_graph(source: GraphName, destination: GraphName) -> DeleteInsertOperation {
+    let subject = Variable::new_unchecked("s");
+    let predicate = Variable::new_unchecked("p");
+    let object = Variable::new_unchecked("o");
+    let bgp = QueryExpression::Bgp {
+        patterns: vec![TriplePattern::new(
+            subject.clone(),
+            predicate.clone(),
+            object.clone(),
+        )],
+    };
+    DeleteInsertOperation {
+        base_iri: None,
+        delete: Vec::new(),
+        insert: vec![QuadTemplate {
+            subject: subject.into(),
+            predicate: predicate.into(),
+            object: object.into(),
+            graph_name: destination.into(),
+        }],
+        using: None,
+        pattern: Box::new(match source {
+            GraphName::NamedNode(source) => QueryExpression::Graph {
+                name: source.into(),
+                inner: Box::new(bgp),
+            },
+            GraphName::DefaultGraph => bgp,
+        }),
     }
 }
 

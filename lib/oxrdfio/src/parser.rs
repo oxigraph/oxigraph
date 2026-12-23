@@ -1,9 +1,9 @@
 //! Utilities to read RDF graphs and datasets.
 
+use crate::RdfSyntaxError;
 use crate::document::DocumentLoader;
 pub use crate::error::RdfParseError;
 use crate::format::RdfFormat;
-use crate::{LoadedDocument, RdfSyntaxError};
 #[cfg(feature = "async-tokio")]
 use oxjsonld::TokioAsyncReaderJsonLdParser;
 use oxjsonld::{
@@ -30,12 +30,11 @@ use oxttl::trig::{ReaderTriGParser, SliceTriGParser, TriGParser, TriGPrefixesIte
 use oxttl::turtle::TokioAsyncReaderTurtleParser;
 use oxttl::turtle::{ReaderTurtleParser, SliceTurtleParser, TurtleParser, TurtlePrefixesIter};
 use std::collections::HashMap;
-use std::error::Error;
 use std::fs::File;
 use std::io;
 use std::io::{Read, Take};
-use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 #[cfg(feature = "async-tokio")]
 use tokio::io::AsyncRead;
 
@@ -55,6 +54,7 @@ use tokio::io::AsyncRead;
 /// - [`rename_blank_nodes`](Self::rename_blank_nodes) to rename the blank nodes to auto-generated numbers to avoid conflicts when merging RDF graphs together.
 /// - [`without_named_graphs`](Self::without_named_graphs) to parse a single graph.
 /// - [`lenient`](Self::lenient) to skip some validations if the file is already known to be valid.
+/// - [`with_max_buffer_size`](Self::with_max_buffer_size) to customize the input buffer limit when parsing from a reader.
 ///
 /// ```
 /// use oxrdfio::{RdfFormat, RdfParser};
@@ -131,6 +131,34 @@ impl RdfParser {
             RdfParserKind::TriG(_) => RdfFormat::TriG,
             RdfParserKind::Turtle(_) => RdfFormat::Turtle,
         }
+    }
+
+    /// Define an upper bound for the internal buffer of the parser in bytes.
+    ///
+    /// This limits the memory consumption of the parser but also the maximum size of parsed IRIs and literals.
+    ///
+    /// Note this limitation is not fully implemented yet and does not work for e.g. RDF/XML.
+    ///
+    /// The default is set conservatively, use this function to change it (e.g. to [`usize::MAX`] to not set an upper bound).
+    pub fn with_max_buffer_size(mut self, max_buffer_size: usize) -> Self {
+        self.inner = match self.inner {
+            RdfParserKind::JsonLd(p, f) => {
+                RdfParserKind::JsonLd(p.with_max_buffer_size(max_buffer_size), f)
+            }
+            RdfParserKind::N3(p) => RdfParserKind::N3(p.with_max_buffer_size(max_buffer_size)),
+            RdfParserKind::NTriples(p) => {
+                RdfParserKind::NTriples(p.with_max_buffer_size(max_buffer_size))
+            }
+            RdfParserKind::NQuads(p) => {
+                RdfParserKind::NQuads(p.with_max_buffer_size(max_buffer_size))
+            }
+            RdfParserKind::RdfXml(p) => RdfParserKind::RdfXml(p),
+            RdfParserKind::TriG(p) => RdfParserKind::TriG(p.with_max_buffer_size(max_buffer_size)),
+            RdfParserKind::Turtle(p) => {
+                RdfParserKind::Turtle(p.with_max_buffer_size(max_buffer_size))
+            }
+        };
+        self
     }
 
     /// Provides an IRI that could be used to resolve the file relative IRIs.
@@ -280,7 +308,7 @@ impl RdfParser {
             mapper: QuadMapper {
                 default_graph: self.default_graph,
                 without_named_graphs: self.without_named_graphs,
-                blank_node_map: self.rename_blank_nodes.then(HashMap::new),
+                blank_node_map: self.rename_blank_nodes.then(BlankNodeMap::default),
             },
         }
     }
@@ -336,7 +364,7 @@ impl RdfParser {
             mapper: QuadMapper {
                 default_graph: self.default_graph,
                 without_named_graphs: self.without_named_graphs,
-                blank_node_map: self.rename_blank_nodes.then(HashMap::new),
+                blank_node_map: self.rename_blank_nodes.then(BlankNodeMap::default),
             },
         }
     }
@@ -370,7 +398,7 @@ impl RdfParser {
             mapper: QuadMapper {
                 default_graph: self.default_graph,
                 without_named_graphs: self.without_named_graphs,
-                blank_node_map: self.rename_blank_nodes.then(HashMap::new),
+                blank_node_map: self.rename_blank_nodes.then(BlankNodeMap::default),
             },
         }
     }
@@ -401,6 +429,9 @@ impl RdfParser {
         slice: &(impl AsRef<[u8]> + ?Sized),
         target_parallelism: usize,
     ) -> Vec<SliceQuadParser<'_>> {
+        // All the parsers share the same blank node map: a blank node label is scoped to the
+        // whole document, not to the chunk it appears in.
+        let blank_node_map = self.rename_blank_nodes.then(BlankNodeMap::shared);
         match self.inner {
             RdfParserKind::NTriples(p) => p
                 .split_slice_for_parallel_parsing(slice, target_parallelism)
@@ -410,7 +441,7 @@ impl RdfParser {
                     mapper: QuadMapper {
                         default_graph: self.default_graph.clone(),
                         without_named_graphs: self.without_named_graphs,
-                        blank_node_map: self.rename_blank_nodes.then(HashMap::new),
+                        blank_node_map: blank_node_map.clone(),
                     },
                 })
                 .collect(),
@@ -422,7 +453,7 @@ impl RdfParser {
                     mapper: QuadMapper {
                         default_graph: self.default_graph.clone(),
                         without_named_graphs: self.without_named_graphs,
-                        blank_node_map: self.rename_blank_nodes.then(HashMap::new),
+                        blank_node_map: blank_node_map.clone(),
                     },
                 })
                 .collect(),
@@ -455,6 +486,9 @@ impl RdfParser {
         path: impl AsRef<Path>,
         target_parallelism: usize,
     ) -> io::Result<Vec<ReaderQuadParser<Take<File>>>> {
+        // All the parsers share the same blank node map: a blank node label is scoped to the
+        // whole document, not to the chunk it appears in.
+        let blank_node_map = self.rename_blank_nodes.then(BlankNodeMap::shared);
         Ok(match self.inner {
             RdfParserKind::NTriples(p) => p
                 .split_file_for_parallel_parsing(path, target_parallelism)?
@@ -464,7 +498,7 @@ impl RdfParser {
                     mapper: QuadMapper {
                         default_graph: self.default_graph.clone(),
                         without_named_graphs: self.without_named_graphs,
-                        blank_node_map: self.rename_blank_nodes.then(HashMap::new),
+                        blank_node_map: blank_node_map.clone(),
                     },
                 })
                 .collect(),
@@ -476,7 +510,7 @@ impl RdfParser {
                     mapper: QuadMapper {
                         default_graph: self.default_graph.clone(),
                         without_named_graphs: self.without_named_graphs,
-                        blank_node_map: self.rename_blank_nodes.then(HashMap::new),
+                        blank_node_map: blank_node_map.clone(),
                     },
                 })
                 .collect(),
@@ -659,13 +693,13 @@ impl<R: Read> ReaderQuadParser<R> {
     /// .for_reader(file.as_bytes())
     /// .with_document_loader(|url: &str, _accepted_formats: &[RdfFormat]| {
     ///     assert_eq!(url, "file://context.jsonld");
-    ///     Ok::<_, Infallible>(LoadedDocument {
-    ///         url: "file://context.jsonld".into(),
-    ///         content: br#"{"@context":{"schema": "http://schema.org/"}}"#.to_vec(),
-    ///         format: RdfFormat::JsonLd {
+    ///     Ok::<_, Infallible>(LoadedDocument::new(
+    ///         url,
+    ///         br#"{"@context":{"schema": "http://schema.org/"}}"#,
+    ///         RdfFormat::JsonLd {
     ///             profile: JsonLdProfile::Context.into(),
     ///         },
-    ///     })
+    ///     ))
     /// }) {
     ///     let quad = quad?;
     ///     if quad.predicate == rdf::TYPE && quad.object == schema_person {
@@ -692,10 +726,7 @@ impl<R: Read> ReaderQuadParser<R> {
                         )
                         .into());
                     }
-                    Ok(JsonLdRemoteDocument {
-                        document: response.content,
-                        document_url: response.url.into(),
-                    })
+                    Ok(JsonLdRemoteDocument::new(response.content, response.url))
                 }))
             }
             i => i,
@@ -937,6 +968,7 @@ impl SliceQuadParser<'_> {
     /// use oxrdf::NamedNode;
     /// use oxrdf::vocab::rdf;
     /// use oxrdfio::{JsonLdProfile, JsonLdProfileSet, LoadedDocument, RdfFormat, RdfParser};
+    /// use std::convert::Infallible;
     ///
     /// let file = r#"{
     ///     "@context": "file://context.jsonld",
@@ -951,15 +983,15 @@ impl SliceQuadParser<'_> {
     ///     profile: JsonLdProfileSet::empty(),
     /// })
     /// .for_slice(file)
-    /// .with_document_loader(|url| {
+    /// .with_document_loader(|url: &str, _accepted_formats: &[RdfFormat]| {
     ///     assert_eq!(url, "file://context.jsonld");
-    ///     Ok(LoadedDocument {
-    ///         url: "file://context.jsonld".into(),
-    ///         content: br#"{"@context":{"schema": "http://schema.org/"}}"#.to_vec(),
-    ///         format: RdfFormat::JsonLd {
+    ///     Ok::<_, Infallible>(LoadedDocument::new(
+    ///         url,
+    ///         br#"{"@context":{"schema": "http://schema.org/"}}"#,
+    ///         RdfFormat::JsonLd {
     ///             profile: JsonLdProfile::Context.into(),
     ///         },
-    ///     })
+    ///     ))
     /// }) {
     ///     let quad = quad?;
     ///     if quad.predicate == rdf::TYPE && quad.object == schema_person {
@@ -969,19 +1001,16 @@ impl SliceQuadParser<'_> {
     /// assert_eq!(1, count);
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
-    pub fn with_document_loader(
-        mut self,
-        loader: impl Fn(&str) -> Result<LoadedDocument, Box<dyn Error + Send + Sync>>
-        + Send
-        + Sync
-        + UnwindSafe
-        + RefUnwindSafe
-        + 'static,
-    ) -> Self {
+    pub fn with_document_loader(mut self, loader: impl DocumentLoader) -> Self {
         self.inner = match self.inner {
             SliceQuadParserKind::JsonLd(p) => {
-                SliceQuadParserKind::JsonLd(p.with_load_document_callback(move |iri, _| {
-                    let response = loader(iri)?;
+                SliceQuadParserKind::JsonLd(p.with_load_document_callback(move |iri, options| {
+                    let response = loader.load(
+                        iri,
+                        &[RdfFormat::JsonLd {
+                            profile: options.request_profile,
+                        }],
+                    )?;
                     if !matches!(response.format, RdfFormat::JsonLd { .. }) {
                         return Err(format!(
                             "The JSON-LD context format must be JSON-LD, {} found",
@@ -989,10 +1018,7 @@ impl SliceQuadParser<'_> {
                         )
                         .into());
                     }
-                    Ok(JsonLdRemoteDocument {
-                        document: response.content,
-                        document_url: response.url.into(),
-                    })
+                    Ok(JsonLdRemoteDocument::new(response.content, response.url))
                 }))
             }
             i => i,
@@ -1117,19 +1143,48 @@ impl<'a> Iterator for PrefixesIter<'a> {
     }
 }
 
+/// Mapping from the blank nodes of a document to fresh blank nodes.
+#[derive(Clone)]
+enum BlankNodeMap {
+    Local(HashMap<BlankNode, BlankNode>),
+    /// Shared between the parsers of the chunks of the same document.
+    Shared(Arc<Mutex<HashMap<BlankNode, BlankNode>>>),
+}
+
+impl Default for BlankNodeMap {
+    fn default() -> Self {
+        Self::Local(HashMap::new())
+    }
+}
+
+impl BlankNodeMap {
+    fn shared() -> Self {
+        Self::Shared(Arc::default())
+    }
+
+    fn map(&mut self, node: BlankNode) -> BlankNode {
+        match self {
+            Self::Local(map) => map.entry(node).or_insert_with(BlankNode::default).clone(),
+            Self::Shared(map) => map
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(node)
+                .or_insert_with(BlankNode::default)
+                .clone(),
+        }
+    }
+}
+
 struct QuadMapper {
     default_graph: GraphName,
     without_named_graphs: bool,
-    blank_node_map: Option<HashMap<BlankNode, BlankNode>>,
+    blank_node_map: Option<BlankNodeMap>,
 }
 
 impl QuadMapper {
     fn map_blank_node(&mut self, node: BlankNode) -> BlankNode {
         if let Some(blank_node_map) = &mut self.blank_node_map {
-            blank_node_map
-                .entry(node)
-                .or_insert_with(BlankNode::default)
-                .clone()
+            blank_node_map.map(node)
         } else {
             node
         }
@@ -1237,5 +1292,32 @@ impl QuadMapper {
             }?,
             graph_name: self.map_graph_name(quad.graph_name)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_split_parsing_renames_blank_nodes_consistently() {
+        for format in [RdfFormat::NTriples, RdfFormat::NQuads] {
+            // The padding puts the two occurrences of `_:x` in different chunks.
+            let mut file = "<http://example.com/s> <http://example.com/p> _:x .\n".to_owned();
+            file.push_str(&"# padding\n".repeat(10_000));
+            file.push_str("_:x <http://example.com/q> \"value\" .\n");
+            let parsers = RdfParser::from_format(format)
+                .rename_blank_nodes()
+                .split_slice_for_parallel_parsing(&file, 4);
+            assert!(parsers.len() > 1);
+            let quads = parsers
+                .into_iter()
+                .flatten()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(quads.len(), 2);
+            assert!(matches!(&quads[0].object, Term::BlankNode(b) if b.as_str() != "x"));
+            assert_eq!(Term::from(quads[1].subject.clone()), quads[0].object);
+        }
     }
 }

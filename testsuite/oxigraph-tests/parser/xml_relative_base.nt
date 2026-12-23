@@ -1,0 +1,3 @@
+<https://github.com/oxigraph/oxigraph/tests/parser/dir/sub/a> <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> <https://github.com/oxigraph/oxigraph/tests/parser/dir/sub/b> .
+<https://github.com/oxigraph/oxigraph/tests/parser/dir/sub/a> <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> <https://github.com/oxigraph/oxigraph/tests/parser/dir/other/c> .
+<https://github.com/oxigraph/oxigraph/tests/parser/dir/d> <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> <https://github.com/oxigraph/oxigraph/tests/parser/dir/e> .

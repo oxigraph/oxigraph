@@ -1,0 +1,21 @@
+@prefix rs: <http://www.w3.org/2001/sw/DataAccess/tests/result-set#> .
+
+[] a rs:ResultSet ;
+    rs:resultVariable "label" ;
+    rs:solution
+        [ rs:index 1 ; rs:binding [ rs:variable "label" ; rs:value "negative-infinity" ] ],
+        [ rs:index 2 ; rs:binding [ rs:variable "label" ; rs:value "zz-negative-subnormal" ] ],
+        [ rs:index 3 ; rs:binding [ rs:variable "label" ; rs:value "zero-1" ] ],
+        [ rs:index 4 ; rs:binding [ rs:variable "label" ; rs:value "zero-2" ] ],
+        [ rs:index 5 ; rs:binding [ rs:variable "label" ; rs:value "zero-3" ] ],
+        [ rs:index 6 ; rs:binding [ rs:variable "label" ; rs:value "subnormal-positive" ] ],
+        [ rs:index 7 ; rs:binding [ rs:variable "label" ; rs:value "positive-tenth-decimal" ] ],
+        [ rs:index 8 ; rs:binding [ rs:variable "label" ; rs:value "double-positive-tenth" ] ],
+        [ rs:index 9 ; rs:binding [ rs:variable "label" ; rs:value "large-rounded-double" ] ],
+        [ rs:index 10 ; rs:binding [ rs:variable "label" ; rs:value "large-integer" ] ],
+        [ rs:index 11 ; rs:binding [ rs:variable "label" ; rs:value "z-below-large-double" ] ],
+        [ rs:index 12 ; rs:binding [ rs:variable "label" ; rs:value "large-double" ] ],
+        [ rs:index 13 ; rs:binding [ rs:variable "label" ; rs:value "a-above-large-double" ] ],
+        [ rs:index 14 ; rs:binding [ rs:variable "label" ; rs:value "double-max" ] ],
+        [ rs:index 15 ; rs:binding [ rs:variable "label" ; rs:value "positive-infinity" ] ],
+        [ rs:index 16 ; rs:binding [ rs:variable "label" ; rs:value "nan" ] ] .

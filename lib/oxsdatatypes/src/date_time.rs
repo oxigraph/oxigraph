@@ -138,7 +138,8 @@ impl DateTime {
 
     /// [op:subtract-dateTimes](https://www.w3.org/TR/xpath-functions-31/#func-subtract-dateTimes)
     ///
-    /// Returns `None` in case of overflow ([`FODT0001`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0001)).
+    /// Returns `None` in case of overflow ([`FODT0001`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0001))
+    /// or if one operand has a timezone but not the other one.
     #[inline]
     #[must_use]
     pub fn checked_sub(self, rhs: impl Into<Self>) -> Option<DayTimeDuration> {
@@ -154,7 +155,7 @@ impl DateTime {
         self,
         rhs: impl Into<YearMonthDuration>,
     ) -> Option<Self> {
-        self.checked_add_duration(Duration::from(rhs.into()))
+        self.checked_add_duration(rhs.into())
     }
 
     /// [op:add-dayTimeDuration-to-dateTime](https://www.w3.org/TR/xpath-functions-31/#func-add-dayTimeDuration-to-dateTime)
@@ -162,10 +163,10 @@ impl DateTime {
     /// Returns `None` in case of overflow ([`FODT0001`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0001)).
     #[inline]
     #[must_use]
-    pub fn checked_add_day_time_duration(self, rhs: impl Into<Duration>) -> Option<Self> {
+    pub fn checked_add_day_time_duration(self, rhs: impl Into<DayTimeDuration>) -> Option<Self> {
         let rhs = rhs.into();
         Some(Self {
-            timestamp: self.timestamp.checked_add_seconds(rhs.all_seconds())?,
+            timestamp: self.timestamp.checked_add_seconds(rhs.as_seconds())?,
         })
     }
 
@@ -195,7 +196,7 @@ impl DateTime {
         self,
         rhs: impl Into<YearMonthDuration>,
     ) -> Option<Self> {
-        self.checked_sub_duration(Duration::from(rhs.into()))
+        self.checked_sub_duration(rhs.into())
     }
 
     /// [op:subtract-dayTimeDuration-from-dateTime](https://www.w3.org/TR/xpath-functions-31/#func-subtract-dayTimeDuration-from-dateTime)
@@ -424,7 +425,7 @@ impl Time {
     #[inline]
     #[must_use]
     pub fn checked_add_day_time_duration(self, rhs: impl Into<DayTimeDuration>) -> Option<Self> {
-        self.checked_add_duration(Duration::from(rhs.into()))
+        self.checked_add_duration(rhs.into())
     }
 
     /// [op:add-dayTimeDuration-to-time](https://www.w3.org/TR/xpath-functions-31/#func-add-dayTimeDuration-to-time)
@@ -455,7 +456,7 @@ impl Time {
     #[inline]
     #[must_use]
     pub fn checked_sub_day_time_duration(self, rhs: impl Into<DayTimeDuration>) -> Option<Self> {
-        self.checked_sub_duration(Duration::from(rhs.into()))
+        self.checked_sub_duration(rhs.into())
     }
 
     /// [op:subtract-dayTimeDuration-from-time](https://www.w3.org/TR/xpath-functions-31/#func-subtract-dayTimeDuration-from-time)
@@ -670,7 +671,7 @@ impl Date {
         self,
         rhs: impl Into<YearMonthDuration>,
     ) -> Option<Self> {
-        self.checked_add_duration(Duration::from(rhs.into()))
+        self.checked_add_duration(rhs.into())
     }
 
     /// [op:add-dayTimeDuration-to-dateTime](https://www.w3.org/TR/xpath-functions-31/#func-add-dayTimeDuration-to-date)
@@ -679,7 +680,7 @@ impl Date {
     #[inline]
     #[must_use]
     pub fn checked_add_day_time_duration(self, rhs: impl Into<DayTimeDuration>) -> Option<Self> {
-        self.checked_add_duration(Duration::from(rhs.into()))
+        self.checked_add_duration(rhs.into())
     }
 
     /// [op:add-yearMonthDuration-to-date](https://www.w3.org/TR/xpath-functions-31/#func-add-yearMonthDuration-to-date) and [op:add-dayTimeDuration-to-dateTime](https://www.w3.org/TR/xpath-functions-31/#func-add-dayTimeDuration-to-date)
@@ -704,7 +705,7 @@ impl Date {
         self,
         rhs: impl Into<YearMonthDuration>,
     ) -> Option<Self> {
-        self.checked_sub_duration(Duration::from(rhs.into()))
+        self.checked_sub_duration(rhs.into())
     }
 
     /// [op:subtract-dayTimeDuration-from-date](https://www.w3.org/TR/xpath-functions-31/#func-subtract-dayTimeDuration-from-date)
@@ -713,7 +714,7 @@ impl Date {
     #[inline]
     #[must_use]
     pub fn checked_sub_day_time_duration(self, rhs: impl Into<DayTimeDuration>) -> Option<Self> {
-        self.checked_sub_duration(Duration::from(rhs.into()))
+        self.checked_sub_duration(rhs.into())
     }
 
     /// [op:subtract-yearMonthDuration-from-date](https://www.w3.org/TR/xpath-functions-31/#func-subtract-yearMonthDuration-from-date) and [op:subtract-dayTimeDuration-from-date](https://www.w3.org/TR/xpath-functions-31/#func-subtract-dayTimeDuration-from-date)
@@ -2374,7 +2375,13 @@ fn optional_end<T>(
 
 fn validate_day_of_month(year: Option<i64>, month: u8, day: u8) -> Result<(), ParseDateTimeError> {
     // Constraint: Day-of-month Values
-    if day > days_in_month(year, month) {
+    // gMonthDay has no year and its own constraint allows February 29 (XSD 1.1 §3.3.12.1)
+    let max_day = if year.is_none() && month == 2 {
+        29
+    } else {
+        days_in_month(year, month)
+    };
+    if day > max_day {
         return Err(ParseDateTimeError(
             ParseDateTimeErrorKind::InvalidDayOfMonth { day, month },
         ));
@@ -2570,6 +2577,14 @@ mod tests {
             "--01-01+01:00"
         );
         assert_eq!(GMonthDay::from_str("--01-01")?.to_string(), "--01-01");
+        assert_eq!(GMonthDay::from_str("--02-29")?.to_string(), "--02-29");
+        GMonthDay::from_str("--02-30").unwrap_err();
+        GMonthDay::from_str("--04-31").unwrap_err();
+        assert_eq!(
+            GMonthDay::from(Date::from_str("2020-02-29")?),
+            GMonthDay::from_str("--02-29")?
+        );
+        Date::from_str("2001-02-29").unwrap_err();
         assert_eq!(GDay::from_str("---01+01:00")?.to_string(), "---01+01:00");
         assert_eq!(GDay::from_str("---01")?.to_string(), "---01");
         assert_eq!(GMonth::from_str("--01+01:00")?.to_string(), "--01+01:00");

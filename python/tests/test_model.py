@@ -7,6 +7,8 @@ import unittest
 from pyoxigraph import (
     BaseDirection,
     BlankNode,
+    CanonicalizationAlgorithm,
+    Dataset,
     DefaultGraph,
     Literal,
     NamedNode,
@@ -430,6 +432,28 @@ class TestQuad(unittest.TestCase):
             'NamedNode("http://example.com/o"), NamedNode("http://example.com/g"))',
             'Quad(NamedNode("http://example.com/s"), NamedNode(p), o, NamedNode("http://example.com/g"))',
         )
+
+
+class TestDataset(unittest.TestCase):
+    def test_canonicalization_complexity_limit(self) -> None:
+        predicate = NamedNode("http://example.com/p")
+        quads = [Quad(node, predicate, node) for node in (BlankNode("a"), BlankNode("b"))]
+        dataset = Dataset(quads)
+        algorithm = CanonicalizationAlgorithm.RDFC_1_0
+
+        with self.assertRaises(RuntimeError):
+            dataset.canonicalize(algorithm, complexity_limit=0)
+        self.assertEqual(dataset, Dataset(quads))
+
+        with self.assertRaises(RuntimeError):
+            dataset.canonicalize_blank_nodes(algorithm, complexity_limit=0)
+        mapping = dataset.canonicalize_blank_nodes(algorithm, complexity_limit=1)
+        self.assertEqual(set(mapping), {BlankNode("a"), BlankNode("b")})
+        unlimited_mapping = dataset.canonicalize_blank_nodes(algorithm, complexity_limit=None)
+        self.assertEqual(set(unlimited_mapping.values()), set(mapping.values()))
+
+        dataset.canonicalize(algorithm, complexity_limit=1)
+        self.assertEqual(set(dataset), {Quad(node, predicate, node) for node in mapping.values()})
 
 
 class TestVariable(unittest.TestCase):

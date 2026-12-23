@@ -1,19 +1,56 @@
 # [Unreleased]
 
 ### Added
-- `sparopt`: `GraphPattern::join_order_variables`, exposing the join / variable-elimination order chosen by `Optimizer::optimize_graph_pattern` for consumption by external execution engines (e.g. worst-case-optimal join executors).
+- `sparopt`: the `Statistics` trait and `Optimizer::optimize_query_expression_with`. The join reordering then estimates the size of each quad pattern from the number of matching quads, and of distinct subjects and objects of its predicate, in the queried graph. Without statistics, the estimates don't change.
+- `oxigraph`: `Store::count_quads_for_pattern`, `Snapshot::count_quads_for_pattern` and `Transaction::count_quads_for_pattern`, returning how many quads match a pattern without building the `Quad`s.
+- Python: the `Store.count_quads_for_pattern` method, counting the quads matching a pattern without building the `Quad` objects.
+- `sparopt`: `Statistics::distinct_predicate_count` and `Statistics::named_graph_count`. A predicate or a graph name bound by the left side of a for-loop join divides the number of matching quads by them.
+- `spareval`: optional `QueryableDataset` methods that give statistics to the query optimizer: `quad_count`, `distinct_subject_count`, `distinct_object_count`, `distinct_predicate_count` and `named_graph_count`. The evaluator restricts them to the query dataset (`FROM`, `FROM NAMED`).
+- SPARQL: the in-memory store gives the query optimizer the size of its shortest index list for a pattern, when this list has at most 64 quads.
+- RocksDB: `Store::update_statistics()` refreshes persisted statistics for SPARQL join ordering. `Store::optimize()` and `oxigraph optimize` also refresh them.
 - `spareval`: `PreparedQuery::plan` and `oxigraph`: `BoundPreparedSparqlQuery::plan` to get the evaluation plan of a query without evaluating it.
 - CLI: `--explain-only` option to the `query` command to print the query plan, or write it to `--explain-file`, without evaluating the query.
 - CLI: the `query` command now also has a `--timeout-s` option (it was only available on `serve` and `serve-read-only`) to cancel the evaluation after the given number of seconds. The explanation requested with `--explain`, `--explain-file` or `--stats` is still written, with the statistics gathered so far.
 - HTTP server: non-standard `explain` parameter for SPARQL queries. `explain=plan` returns the query plan in JSON without evaluating the query, and `explain=stats` evaluates the query and returns the plan with the evaluation statistics in JSON, even if the evaluation fails, e.g. on timeout.
 
+### Changed
+- `sparopt`: use `VALUES` joins for IRI lists in `FILTER(?v IN (<iri1>, <iri2>, ...))` when a mandatory pattern can look up `?v`.
+- `sparopt`: reorder mandatory joins across `OPTIONAL` when the join cannot change which optional matches are found.
+- `sparopt`: use a shared variable to plan joins in basic graph patterns filtered by `sameTerm(?a, ?b)` or an equivalent `?a = ?b`.
+- `sparopt`: use for-loop joins to look up projected subquery results by their keys, including whole `GROUP BY` groups. Filters on grouping keys can run before aggregation.
+- `sparopt`: connected groups of at least three operands with usable dataset estimates compare complete join orders: DPccp with bushy hash joins up to 10 operands, greedy searches from each operand up to 20, and a single greedy search for larger groups.
+- `sparopt`: consider more join orders across `FILTER` and `BIND` in nested groups when the join preserves the expression's inputs.
+- `sparopt`: evaluate a `BIND` and its filter before later joins when their inputs are already bound.
+- `sparopt`: estimate filtered row counts from default selectivities for comparisons, string functions and boolean conditions, with or without dataset statistics. Filtering retains the estimated cost of evaluating its input.
+- `sparopt`: inner hash joins now build the hash table from the input estimated to have fewer rows.
+- `spargeo`: `GEOSPARQL_EXTENSION_FUNCTIONS` is now a slice, so adding a function no longer changes the registry's type. Use `.iter().cloned()` to iterate over owned pairs.
+- `spargeo`: import GeoSPARQL ontology IRI constants from `spargeo::vocab::geosparql`.
+- SPARQL: when input sizes and bound lookups have usable estimates, the optimizer compares the estimated work of a hash join with repeated index lookups when planning joins and `OPTIONAL` patterns. It keeps the existing join heuristics when statistics or operator selectivity estimates are missing.
+- Rust: `TextPosition::column` in `oxttl`, `oxrdfio`, `spargebra`, and `sparesults` counts UTF-8 bytes from the start of the line. This replaces code-point columns in the previous parsers.
+- Rust: Serializer builders now validate prefix mappings in `with_prefix`. The format-specific methods return `TurtlePrefixError` for Turtle and TriG, `RdfXmlPrefixError` for RDF/XML, and `JsonLdPrefixError` for JSON-LD. `RdfSerializer::with_prefix` now applies JSON-LD prefix mappings and maps format-specific errors to `RdfPrefixError`.
+- Rust: RDF canonicalization moved to `oxrdfcanon`. Use `RdfCanonicalizer` to canonicalize quads or triples and to compute blank node mappings.
+- `oxrdf`: Removed the model's `*Ref` types. Pass Rust references such as `&Quad` to dataset and graph lookups. `sparopt::Statistics` and `sparesults::QuerySolution` lookups also use ordinary references.
+
 ### Fixed
+- N-Triples and N-Quads: `RdfParser::split_slice_for_parallel_parsing` and `RdfParser::split_file_for_parallel_parsing` with `rename_blank_nodes` map a blank node to the same new blank node in all the chunks. `Store::bulk_loader` and Python `Store.bulk_load` gave each chunk its own mapping, so a blank node used in two chunks of a large file was loaded as two different blank nodes.
+- `spargeo`: `length` measures polygon boundaries, and `perimeter` returns the length of lines.
+- `spargeo`: WKT and GeoJSON literals with extra coordinate ordinates raise a SPARQL expression error.
+- `spargeo`: `spatialDimension` returns 2 for XY points and lines.
+- `spargeo`: `ehContains`, `ehInside`, `ehCovers`, and `ehCoveredBy` use the GeoSPARQL DE-9IM masks to distinguish strict containment, containment with shared boundaries, and equality.
+- `spargeo`: `union`, `intersection`, `difference`, and `symDifference` return the datatype of their first geometry argument when WKT and GeoJSON are mixed.
+- Rust: RDFC-1.0 counts repeated blank node relationships across distinct quads. Canonical labels and digests can change for affected datasets.
+- JSON-LD: preserve absolute IRIs when a configured prefix has the same name as their scheme.
+- RDF/XML: the serializer no longer writes a typed node when the type IRI can only be split inside its local name, like `http://example.org/1Class`, unless that namespace has a declared prefix. It writes `rdf:type` as a property instead of inventing the `http://example.org/1` namespace.
+- Turtle, TriG, N-Triples, N-Quads, RDF/XML and SPARQL JSON and XML results: a triple term nested more than 128 deep is now a syntax error, the same limit as `Term::from_str`. Very deeply nested terms overflowed the stack when they were cloned, dropped or printed. A SPARQL XML results `<triple>` must have exactly one subject, predicate and object.
+- `oxrdf`: `Term::from_str`, `Triple::from_str` and `Quad::from_str` fail past 128 nested triple terms. `Term::from_str` counted each triple term twice and failed at 64, and `Triple::from_str` and `Quad::from_str` had no limit and overflowed the stack.
 - SPARQL: a signed numeric literal directly after an operand is now its own step of the `AdditiveExpression` grammar rule. It takes the `*` and `/` operands that follow it, so `?a+2*3` is `?a + (+2*3)` and no longer `(?a + +2) * 3`, and it is never absorbed into the right operand of a preceding `+` or `-`, so `10 - 2 -3` is 5 and no longer `10 - (2 + -3)`, which is 11.
 - SPARQL: avoid counting shared triples multiple times when merging default graphs with `FROM`, `USING`, or the union-default-graph option. RocksDB-backed stores use their ordered indexes to perform this merge without retaining all matched triples.
 - `spareval`: the explanation labels are only formatted by `explain`, no longer on every evaluation. Formatting them recurses once per `IN` list item and overflowed the stack on long lists.
 - SPARQL: `GRAPH ?g { ... MINUS { ... } }` returned too many results when the right side of the `MINUS` uses `?g`.
 - `sparopt`: the type inference of sub-queries no longer drops the input bindings, which made the joins after a `LATERAL` sub-query lose their keys.
 - `sparopt`: OPTIONAL patterns nested in other OPTIONAL patterns can be evaluated with for-loop left joins.
+- `sparopt`: when a join becomes a for-loop join, its right side is ordered knowing the variables bound by its left side, as for `LATERAL` and `OPTIONAL`. A `UNION` or a group with a `FILTER` joined with another pattern no longer scans the same pattern again for each row of the left side (#1951).
+- SPARQL XML results: a list of solutions ending before the `</results>` and `</sparql>` closing tags, or followed by text after `</sparql>`, is now a syntax error. The parser returned the solutions read so far as if the document were complete.
 
 
 # [0.5.7] - 2026-04-19

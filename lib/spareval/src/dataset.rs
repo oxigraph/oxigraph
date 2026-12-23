@@ -1,9 +1,6 @@
 #[cfg(feature = "sparql-12")]
 use oxrdf::BaseDirection;
-use oxrdf::{
-    BlankNode, Dataset, GraphName, GraphNameRef, Literal, NamedNode, NamedOrBlankNodeRef, Quad,
-    Term,
-};
+use oxrdf::{BlankNode, Dataset, GraphName, Literal, NamedNode, Quad, Term};
 #[cfg(feature = "sparql-12")]
 use oxrdf::{NamedOrBlankNode, Triple};
 use oxsdatatypes::{Boolean, DateTime, Decimal, Double, Float, Integer};
@@ -13,10 +10,10 @@ use oxsdatatypes::{Date, DayTimeDuration, Duration, Time, YearMonthDuration};
 use oxsdatatypes::{GDay, GMonth, GMonthDay, GYear, GYearMonth};
 use oxstr::OxString;
 use rustc_hash::{FxBuildHasher, FxHashSet};
+use sparopt::Precision;
 use std::convert::Infallible;
 use std::error::Error;
 use std::hash::{Hash, Hasher};
-use std::iter::empty;
 use std::mem::discriminant;
 
 /// A [RDF dataset](https://www.w3.org/TR/sparql11-query/#rdfDataset) that can be queried using SPARQL
@@ -148,6 +145,55 @@ pub trait QueryableDataset<'a>: Sized + 'a {
             .externalize_expression_term(term)?
             .effective_boolean_value())
     }
+
+    /// The number of quads matching the pattern, `None` matching any term.
+    ///
+    /// For `graph_name`, `None` encodes any named graph (but not the default one!).
+    ///
+    /// The query optimizer uses this method and the next ones to order the joins.
+    fn quad_count(
+        &self,
+        _subject: Option<&Term>,
+        _predicate: Option<&NamedNode>,
+        _object: Option<&Term>,
+        _graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        Precision::Absent
+    }
+
+    /// The number of distinct subjects of the triples with this predicate, `None` for any predicate.
+    ///
+    /// For `graph_name`, `None` encodes any named graph (but not the default one!).
+    fn distinct_subject_count(
+        &self,
+        _predicate: Option<&NamedNode>,
+        _graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        Precision::Absent
+    }
+
+    /// The number of distinct objects of the triples with this predicate, `None` for any predicate.
+    ///
+    /// For `graph_name`, `None` encodes any named graph (but not the default one!).
+    fn distinct_object_count(
+        &self,
+        _predicate: Option<&NamedNode>,
+        _graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        Precision::Absent
+    }
+
+    /// The number of distinct predicates.
+    ///
+    /// For `graph_name`, `None` encodes any named graph (but not the default one!).
+    fn distinct_predicate_count(&self, _graph_name: Option<&GraphName>) -> Precision<u64> {
+        Precision::Absent
+    }
+
+    /// The number of named graphs.
+    fn named_graph_count(&self) -> Precision<u64> {
+        Precision::Absent
+    }
 }
 
 impl<'a> QueryableDataset<'a> for &'a Dataset {
@@ -175,87 +221,33 @@ impl<'a> QueryableDataset<'a> for &'a Dataset {
             })
         }
 
-        let graph_name = if let Some(graph_name) = graph_name {
-            Some(if let Some(graph_name) = graph_name {
-                match graph_name {
-                    Term::NamedNode(s) => s.as_ref().into(),
-                    Term::BlankNode(s) => s.as_ref().into(),
-                    Term::Literal(_) => {
-                        let empty: Box<dyn Iterator<Item = Result<_, _>>> = Box::new(empty());
-                        return empty;
-                    }
-                    #[cfg(feature = "sparql-12")]
-                    Term::Triple(_) => return Box::new(empty()),
-                }
-            } else {
-                GraphNameRef::DefaultGraph
-            })
-        } else {
-            None
-        };
-        if let Some(subject) = subject {
+        let matching = || {
+            let graph_name = match graph_name {
+                Some(Some(Term::NamedNode(node))) => Some(GraphName::NamedNode(node.clone())),
+                Some(Some(Term::BlankNode(node))) => Some(GraphName::BlankNode(node.clone())),
+                Some(Some(_)) => return None,
+                Some(None) => Some(GraphName::DefaultGraph),
+                None => None,
+            };
             let subject = match subject {
-                Term::NamedNode(s) => NamedOrBlankNodeRef::from(s.as_ref()),
-                Term::BlankNode(s) => s.as_ref().into(),
-                Term::Literal(_) => {
-                    return Box::new(empty());
-                }
-                #[cfg(feature = "sparql-12")]
-                Term::Triple(_) => return Box::new(empty()),
+                Some(Term::NamedNode(node)) => Some(node.clone().into()),
+                Some(Term::BlankNode(node)) => Some(node.clone().into()),
+                Some(_) => return None,
+                None => None,
             };
-            let predicate = predicate.cloned();
-            let object = object.cloned();
-            let graph_name = graph_name.map(GraphNameRef::into_owned);
-            Box::new(
-                self.quads_for_subject(subject)
-                    .filter(move |q| {
-                        predicate.as_ref().is_none_or(|t| *t == q.predicate)
-                            && object.as_ref().is_none_or(|t| *t == q.object)
-                            && graph_name.as_ref().map_or_else(
-                                || !q.graph_name.is_default_graph(),
-                                |t| *t == q.graph_name,
-                            )
-                    })
-                    .map(quad_to_result),
-            )
-        } else if let Some(object) = object {
-            let predicate = predicate.cloned();
-            let graph_name = graph_name.map(GraphNameRef::into_owned);
-            Box::new(
-                self.quads_for_object(object)
-                    .filter(move |q| {
-                        predicate.as_ref().is_none_or(|t| *t == q.predicate)
-                            && graph_name.as_ref().map_or_else(
-                                || !q.graph_name.is_default_graph(),
-                                |t| *t == q.graph_name,
-                            )
-                    })
-                    .map(quad_to_result),
-            )
-        } else if let Some(predicate) = predicate {
-            let Term::NamedNode(predicate) = predicate else {
-                return Box::new(empty());
+            let predicate = match predicate {
+                Some(Term::NamedNode(node)) => Some(node),
+                Some(_) => return None,
+                None => None,
             };
-            let graph_name = graph_name.map(GraphNameRef::into_owned);
-            Box::new(
-                self.quads_for_predicate(predicate)
-                    .filter(move |q| {
-                        graph_name.as_ref().map_or_else(
-                            || !q.graph_name.is_default_graph(),
-                            |t| *t == q.graph_name,
-                        )
-                    })
+            let named_graphs_only = graph_name.is_none();
+            Some(
+                self.quads_for_pattern(subject.as_ref(), predicate, object, graph_name.as_ref())
+                    .filter(move |quad| !named_graphs_only || !quad.graph_name.is_default_graph())
                     .map(quad_to_result),
             )
-        } else if let Some(graph_name) = graph_name {
-            Box::new(self.quads_for_graph_name(graph_name).map(quad_to_result))
-        } else {
-            Box::new(
-                self.iter()
-                    .filter(|q| !q.graph_name.is_default_graph())
-                    .map(quad_to_result),
-            )
-        }
+        };
+        matching().into_iter().flatten()
     }
 
     fn internalize_term(&self, term: Term) -> Result<Term, Infallible> {
@@ -533,17 +525,15 @@ impl From<ExpressionTerm> for Term {
             ExpressionTerm::BlankNode(t) => t.into(),
             ExpressionTerm::StringLiteral(value) => Literal::from(value).into(),
             ExpressionTerm::LangStringLiteral { value, language } => {
-                Literal::new_language_tagged_literal_unchecked(value, language).into()
+                Literal::new_language_tagged_unchecked(value, language).into()
             }
             #[cfg(feature = "sparql-12")]
             ExpressionTerm::DirLangStringLiteral {
                 value,
                 language,
                 direction,
-            } => Literal::new_directional_language_tagged_literal_unchecked(
-                value, language, direction,
-            )
-            .into(),
+            } => Literal::new_directional_language_tagged_unchecked(value, language, direction)
+                .into(),
             ExpressionTerm::BooleanLiteral(value) => Literal::from(value).into(),
             ExpressionTerm::IntegerLiteral(value) => Literal::from(value).into(),
             ExpressionTerm::DecimalLiteral(value) => Literal::from(value).into(),
@@ -571,7 +561,7 @@ impl From<ExpressionTerm> for Term {
             #[cfg(feature = "sep-0002")]
             ExpressionTerm::DayTimeDurationLiteral(value) => Literal::from(value).into(),
             ExpressionTerm::OtherTypedLiteral { value, datatype } => {
-                Literal::new_typed_literal(value, datatype).into()
+                Literal::new_typed_unchecked(value, datatype).into()
             }
             #[cfg(feature = "sparql-12")]
             ExpressionTerm::Triple(t) => Triple::from(*t).into(),
@@ -606,6 +596,13 @@ impl ExpressionTerm {
     }
 }
 
+fn integer_in(value: &str, min: i64, max: i64) -> Option<ExpressionTerm> {
+    let value: Integer = value.parse().ok()?;
+    (min..=max)
+        .contains(&i64::from(value))
+        .then_some(ExpressionTerm::IntegerLiteral(value))
+}
+
 fn parse_typed_literal(value: &OxString, datatype: &str) -> Option<ExpressionTerm> {
     Some(match datatype {
         "http://www.w3.org/2001/XMLSchema#boolean" => {
@@ -621,21 +618,27 @@ fn parse_typed_literal(value: &OxString, datatype: &str) -> Option<ExpressionTer
         "http://www.w3.org/2001/XMLSchema#decimal" => {
             ExpressionTerm::DecimalLiteral(value.parse().ok()?)
         }
-        "http://www.w3.org/2001/XMLSchema#integer"
-        | "http://www.w3.org/2001/XMLSchema#byte"
-        | "http://www.w3.org/2001/XMLSchema#short"
-        | "http://www.w3.org/2001/XMLSchema#int"
-        | "http://www.w3.org/2001/XMLSchema#long"
-        | "http://www.w3.org/2001/XMLSchema#unsignedByte"
-        | "http://www.w3.org/2001/XMLSchema#unsignedShort"
-        | "http://www.w3.org/2001/XMLSchema#unsignedInt"
-        | "http://www.w3.org/2001/XMLSchema#unsignedLong"
-        | "http://www.w3.org/2001/XMLSchema#positiveInteger"
-        | "http://www.w3.org/2001/XMLSchema#negativeInteger"
-        | "http://www.w3.org/2001/XMLSchema#nonPositiveInteger"
-        | "http://www.w3.org/2001/XMLSchema#nonNegativeInteger" => {
+        "http://www.w3.org/2001/XMLSchema#integer" | "http://www.w3.org/2001/XMLSchema#long" => {
             ExpressionTerm::IntegerLiteral(value.parse().ok()?)
         }
+        // The derived integer types only allow part of the integer range
+        "http://www.w3.org/2001/XMLSchema#byte" => {
+            integer_in(value, i8::MIN.into(), i8::MAX.into())?
+        }
+        "http://www.w3.org/2001/XMLSchema#short" => {
+            integer_in(value, i16::MIN.into(), i16::MAX.into())?
+        }
+        "http://www.w3.org/2001/XMLSchema#int" => {
+            integer_in(value, i32::MIN.into(), i32::MAX.into())?
+        }
+        "http://www.w3.org/2001/XMLSchema#unsignedByte" => integer_in(value, 0, u8::MAX.into())?,
+        "http://www.w3.org/2001/XMLSchema#unsignedShort" => integer_in(value, 0, u16::MAX.into())?,
+        "http://www.w3.org/2001/XMLSchema#unsignedInt" => integer_in(value, 0, u32::MAX.into())?,
+        "http://www.w3.org/2001/XMLSchema#unsignedLong"
+        | "http://www.w3.org/2001/XMLSchema#nonNegativeInteger" => integer_in(value, 0, i64::MAX)?,
+        "http://www.w3.org/2001/XMLSchema#positiveInteger" => integer_in(value, 1, i64::MAX)?,
+        "http://www.w3.org/2001/XMLSchema#negativeInteger" => integer_in(value, i64::MIN, -1)?,
+        "http://www.w3.org/2001/XMLSchema#nonPositiveInteger" => integer_in(value, i64::MIN, 0)?,
         "http://www.w3.org/2001/XMLSchema#dateTime"
         | "http://www.w3.org/2001/XMLSchema#dateTimeStamp" => {
             ExpressionTerm::DateTimeLiteral(value.parse().ok()?)

@@ -233,7 +233,6 @@ enum JsonLdExpansionState {
 /// Applies the [Expansion Algorithm](https://www.w3.org/TR/json-ld-api/#expansion-algorithms)
 pub struct JsonLdExpansionConverter {
     state: Vec<JsonLdExpansionState>,
-    is_end: bool,
     streaming: bool,
     lenient: bool,
     base_url: Option<Iri<OxString>>,
@@ -260,7 +259,6 @@ impl JsonLdExpansionConverter {
                 in_included: false,
                 extra_node: None,
             }],
-            is_end: false,
             streaming,
             lenient,
             base_url,
@@ -273,10 +271,6 @@ impl JsonLdExpansionConverter {
             },
             root_context,
         }
-    }
-
-    pub fn is_end(&self) -> bool {
-        self.is_end
     }
 
     pub fn with_load_document_callback(
@@ -301,13 +295,6 @@ impl JsonLdExpansionConverter {
         results: &mut Vec<JsonLdEvent>,
         errors: &mut Vec<JsonLdSyntaxError>,
     ) {
-        if event == JsonEvent::Eof {
-            self.is_end = true;
-            if self.state.is_empty() {
-                return;
-            }
-        }
-
         // Large hack to fetch the last state but keep it if we are in an array
         let state = self.state.pop().expect("Empty stack");
         match state {
@@ -446,16 +433,12 @@ impl JsonLdExpansionConverter {
                             // 13.7.2)
                             let mut direction = active_context.default_direction;
                             // 13.7.3)
-                            if let Some(active_property) = &active_property {
-                                if let Some(term_definition) =
+                            if let Some(active_property) = &active_property
+                                && let Some(term_definition) =
                                     active_context.term_definitions.get(active_property)
-                                {
-                                    if let Some(direction_mapping) =
-                                        term_definition.direction_mapping
-                                    {
-                                        direction = direction_mapping;
-                                    }
-                                }
+                                && let Some(direction_mapping) = term_definition.direction_mapping
+                            {
+                                direction = direction_mapping;
                             }
                             self.state.push(JsonLdExpansionState::LanguageContainer {
                                 active_context,
@@ -484,16 +467,16 @@ impl JsonLdExpansionConverter {
                             if let Some(previous_context) = &active_context.previous_context {
                                 active_context = Arc::clone(previous_context);
                             }
-                            if let Some(active_property) = &active_property {
-                                if let Some(property_scoped_context) = self.new_scoped_context(
+                            if let Some(active_property) = &active_property
+                                && let Some(property_scoped_context) = self.new_scoped_context(
                                     &active_context_for_property_scoped_context,
                                     active_property,
                                     true,
                                     true,
                                     errors,
-                                ) {
-                                    active_context = Arc::new(property_scoped_context);
-                                }
+                                )
+                            {
+                                active_context = Arc::new(property_scoped_context);
                             }
                             self.state.push(if self.streaming {
                                 JsonLdExpansionState::ObjectOrContainerStartStreaming {
@@ -519,9 +502,7 @@ impl JsonLdExpansionConverter {
                             });
                         }
                     }
-                    JsonEvent::EndObject | JsonEvent::ObjectKey(_) | JsonEvent::Eof => {
-                        unreachable!()
-                    }
+                    JsonEvent::EndObject | JsonEvent::ObjectKey(_) => unreachable!(),
                 }
             }
             JsonLdExpansionState::ObjectOrContainerStart {
@@ -566,7 +547,6 @@ impl JsonLdExpansionConverter {
                         buffer.last_mut().unwrap().1.push(to_owned_event(event));
                         depth += 1;
                     }
-                    JsonEvent::Eof => unreachable!(),
                 }
                 if depth == 0 {
                     // We look for @context
@@ -726,9 +706,17 @@ impl JsonLdExpansionConverter {
                                     });
                                     results.push(JsonLdEvent::StartList);
                                 } else {
-                                    // We don't have an active property, we skip the list
-                                    self.state
-                                        .push(JsonLdExpansionState::Skip { is_array: false });
+                                    // 13.4.11.1) Skip the free-floating list and resume the object.
+                                    self.state.push(
+                                        JsonLdExpansionState::ObjectOrContainerStartStreaming {
+                                            active_property,
+                                            active_context,
+                                            container,
+                                            reverse,
+                                            in_included,
+                                            extra_node,
+                                        },
+                                    );
                                     self.state
                                         .push(JsonLdExpansionState::Skip { is_array: false });
                                 }
@@ -818,7 +806,6 @@ impl JsonLdExpansionConverter {
                         buffer.push(to_owned_event(event));
                         depth += 1;
                     }
-                    JsonEvent::Eof => unreachable!(),
                 }
                 if depth == 0 {
                     active_context = self.new_context(&active_context, buffer, errors);
@@ -896,7 +883,6 @@ impl JsonLdExpansionConverter {
                         buffer.push(to_owned_event(event));
                         depth += 1;
                     }
-                    JsonEvent::Eof => unreachable!(),
                 }
                 if depth == 0 && is_single_id_or_value.is_none() {
                     is_single_id_or_value = Some(seen_id);
@@ -904,21 +890,21 @@ impl JsonLdExpansionConverter {
                 if let Some(is_single_id_or_value) = is_single_id_or_value {
                     // 3) 7) 8)
                     let active_context_for_property_scoped_context = Arc::clone(&active_context);
-                    if !is_single_id_or_value {
-                        if let Some(previous_context) = &active_context.previous_context {
-                            active_context = Arc::clone(previous_context);
-                        }
+                    if !is_single_id_or_value
+                        && let Some(previous_context) = &active_context.previous_context
+                    {
+                        active_context = Arc::clone(previous_context);
                     }
-                    if let Some(active_property) = &active_property {
-                        if let Some(property_scoped_context) = self.new_scoped_context(
+                    if let Some(active_property) = &active_property
+                        && let Some(property_scoped_context) = self.new_scoped_context(
                             &active_context_for_property_scoped_context,
                             active_property,
                             true,
                             true,
                             errors,
-                        ) {
-                            active_context = Arc::new(property_scoped_context);
-                        }
+                        )
+                    {
+                        active_context = Arc::new(property_scoped_context);
                     }
                     self.state.push(if self.streaming {
                         JsonLdExpansionState::ObjectOrContainerStartStreaming {
@@ -972,9 +958,7 @@ impl JsonLdExpansionConverter {
                 mut extra_node,
             } => match event {
                 JsonEvent::ObjectKey(key) => {
-                    if let Some(iri) =
-                        self.expand_iri(&active_context, OxString::new_owned(&key), false, true)
-                    {
+                    if let Some(iri) = self.expand_object_key(&active_context, &key) {
                         match iri.as_ref() {
                             "@index" => {
                                 self.state.push(JsonLdExpansionState::ObjectStart {
@@ -1111,12 +1095,11 @@ impl JsonLdExpansionConverter {
                                     _ => {
                                         results.push(JsonLdEvent::StartObject);
                                         let has_emitted_id = id.is_some();
-                                        if let Some(id) = id {
-                                            if let Some(id) =
+                                        if let Some(id) = id
+                                            && let Some(id) =
                                                 self.expand_iri(&active_context, id, true, false)
-                                            {
-                                                results.push(JsonLdEvent::Id(id));
-                                            }
+                                        {
+                                            results.push(JsonLdEvent::Id(id));
                                         }
                                         results.extend(types.into_iter().map(JsonLdEvent::Type));
                                         self.state.push(JsonLdExpansionState::Object {
@@ -1339,9 +1322,7 @@ impl JsonLdExpansionConverter {
                             });
                         }
                     }
-                    JsonEvent::ObjectKey(_) | JsonEvent::EndObject | JsonEvent::Eof => {
-                        unreachable!()
-                    }
+                    JsonEvent::ObjectKey(_) | JsonEvent::EndObject => unreachable!(),
                 }
             }
             JsonLdExpansionState::ObjectId {
@@ -1426,9 +1407,7 @@ impl JsonLdExpansionConverter {
                         }
                     }
                     JsonEvent::ObjectKey(key) => {
-                        if let Some(iri) =
-                            self.expand_iri(&active_context, OxString::new_owned(&key), false, true)
-                        {
+                        if let Some(iri) = self.expand_object_key(&active_context, &key) {
                             match iri.as_ref() {
                                 "@id" => {
                                     if has_emitted_id {
@@ -1660,8 +1639,7 @@ impl JsonLdExpansionConverter {
                     | JsonEvent::Boolean(_)
                     | JsonEvent::StartArray
                     | JsonEvent::EndArray
-                    | JsonEvent::StartObject
-                    | JsonEvent::Eof => unreachable!(),
+                    | JsonEvent::StartObject => unreachable!(),
                 }
             }
             JsonLdExpansionState::ReverseStart { active_context } => {
@@ -1747,8 +1725,7 @@ impl JsonLdExpansionConverter {
                     | JsonEvent::Boolean(_)
                     | JsonEvent::StartArray
                     | JsonEvent::EndArray
-                    | JsonEvent::StartObject
-                    | JsonEvent::Eof => unreachable!(),
+                    | JsonEvent::StartObject => unreachable!(),
                 }
             }
             JsonLdExpansionState::Value {
@@ -1760,9 +1737,7 @@ impl JsonLdExpansionConverter {
             } => {
                 match event {
                     JsonEvent::ObjectKey(key) => {
-                        if let Some(iri) =
-                            self.expand_iri(&active_context, OxString::new_owned(&key), false, true)
-                        {
+                        if let Some(iri) = self.expand_object_key(&active_context, &key) {
                             match iri.as_ref() {
                                 "@value" => {
                                     if value.is_empty() {
@@ -1970,14 +1945,14 @@ impl JsonLdExpansionConverter {
                                     JsonLdErrorCode::InvalidTypedValue,
                                 ));
                                 return;
-                            } else if !self.lenient {
-                                if let Err(e) = Iri::parse(r#type.as_str()) {
-                                    errors.push(JsonLdSyntaxError::msg_and_code(
-                                        format!("@type value '{type}' must be an IRI: {e}"),
-                                        JsonLdErrorCode::InvalidTypedValue,
-                                    ));
-                                    return;
-                                }
+                            } else if !self.lenient
+                                && let Err(e) = Iri::parse(r#type.as_str())
+                            {
+                                errors.push(JsonLdSyntaxError::msg_and_code(
+                                    format!("@type value '{type}' must be an IRI: {e}"),
+                                    JsonLdErrorCode::InvalidTypedValue,
+                                ));
+                                return;
                             }
                         }
                         if value.len() != 1 {
@@ -2040,7 +2015,6 @@ impl JsonLdExpansionConverter {
                         nesting -= 1;
                         value.push(JsonEvent::EndObject)
                     }
-                    JsonEvent::Eof => unreachable!(),
                 }
                 self.state.push(if nesting == 0 {
                     JsonLdExpansionState::Value {
@@ -2209,17 +2183,13 @@ impl JsonLdExpansionConverter {
                             results.extend(end_event);
                         }
                         JsonEvent::ObjectKey(key) => {
+                            let iri = self.expand_object_key(&active_context, &key);
                             self.state.push(JsonLdExpansionState::ListOrSetContainer {
                                 needs_end_object,
                                 end_event,
-                                active_context: Arc::clone(&active_context),
+                                active_context,
                             });
-                            if let Some(iri) = self.expand_iri(
-                                &active_context,
-                                OxString::new_owned(&key),
-                                false,
-                                true,
-                            ) {
+                            if let Some(iri) = iri {
                                 if iri == "@index" {
                                     self.state.push(JsonLdExpansionState::Index);
                                 } else {
@@ -2379,9 +2349,7 @@ impl JsonLdExpansionConverter {
                         },
                     )
                 }
-                JsonEvent::EndObject | JsonEvent::ObjectKey(_) | JsonEvent::Eof => {
-                    unreachable!()
-                }
+                JsonEvent::EndObject | JsonEvent::ObjectKey(_) => unreachable!(),
             },
             JsonLdExpansionState::IndexedGraphContainerElementWaitingForGraph {
                 active_property,
@@ -2595,7 +2563,7 @@ impl JsonLdExpansionConverter {
                         }
                     });
                 }
-                JsonEvent::EndObject | JsonEvent::ObjectKey(_) | JsonEvent::Eof => unreachable!(),
+                JsonEvent::EndObject | JsonEvent::ObjectKey(_) => unreachable!(),
                 JsonEvent::String(_)
                 | JsonEvent::Number(_)
                 | JsonEvent::Boolean(_)
@@ -2650,7 +2618,6 @@ impl JsonLdExpansionConverter {
                         nesting -= 1;
                         value.push(JsonEvent::EndObject)
                     }
-                    JsonEvent::Eof => unreachable!(),
                 }
                 if nesting > 0 {
                     self.state
@@ -2689,9 +2656,35 @@ impl JsonLdExpansionConverter {
                     self.state
                         .push(JsonLdExpansionState::Skip { is_array: false });
                 }
-                JsonEvent::Eof => unreachable!(),
             },
         }
+    }
+
+    fn expand_object_key(&self, active_context: &JsonLdContext, key: &str) -> Option<OxString> {
+        let iri = self.expand_iri(active_context, OxString::new_owned(key), false, true)?;
+        // 13.4.11.1) A free-floating @list can also follow @id, @type or other keys.
+        // At this point only the enclosing state tells us if there is an active property.
+        if iri == "@list"
+            && matches!(
+                self.state.last(),
+                None | Some(
+                    JsonLdExpansionState::RootGraph
+                        | JsonLdExpansionState::Graph
+                        | JsonLdExpansionState::Element {
+                            active_property: None,
+                            in_included: false,
+                            ..
+                        }
+                        | JsonLdExpansionState::ListOrSetContainer {
+                            end_event: None,
+                            ..
+                        }
+                )
+            )
+        {
+            return None;
+        }
+        Some(iri)
     }
 
     /// [IRI Expansion](https://www.w3.org/TR/json-ld-api/#iri-expansion)
@@ -2710,18 +2703,14 @@ impl JsonLdExpansionConverter {
             // 1)
             return is_keyword(&value).then_some(value);
         }
-        if let Some(term_definition) = active_context.term_definitions.get(value.as_ref()) {
-            if let Some(iri_mapping) = &term_definition.iri_mapping {
-                let iri_mapping = iri_mapping.as_ref()?;
-                // 4)
-                if is_keyword(iri_mapping) {
-                    return Some(iri_mapping.clone());
-                }
-                // 5)
-                if vocab {
-                    return Some(iri_mapping.clone());
-                }
-            }
+        // 4) and 5)
+        if let Some(iri_mapping) = active_context
+            .term_definitions
+            .get(value.as_ref())
+            .and_then(|term| term.iri_mapping.as_ref())
+            .filter(|iri_mapping| vocab || iri_mapping.as_deref().is_some_and(is_keyword))
+        {
+            return iri_mapping.clone();
         }
         // 6.1)
         if let Some((prefix, suffix)) = value.split_once(':') {
@@ -2730,12 +2719,11 @@ impl JsonLdExpansionConverter {
                 return Some(value);
             }
             // 6.4)
-            if let Some(term_definition) = active_context.term_definitions.get(prefix) {
-                if let Some(Some(iri_mapping)) = &term_definition.iri_mapping {
-                    if term_definition.prefix_flag {
-                        return Some(OxString::concat([iri_mapping, suffix]));
-                    }
-                }
+            if let Some(term_definition) = active_context.term_definitions.get(prefix)
+                && let Some(Some(iri_mapping)) = &term_definition.iri_mapping
+                && term_definition.prefix_flag
+            {
+                return Some(OxString::concat([iri_mapping, suffix]));
             }
             // 6.5)
             if Iri::parse(value.as_ref()).is_ok() {
@@ -2743,13 +2731,11 @@ impl JsonLdExpansionConverter {
             }
         }
         // 7)
-        if vocab {
-            if let Some(vocabulary_mapping) = &active_context.vocabulary_mapping {
-                return Some(OxString::concat([
-                    vocabulary_mapping.as_str(),
-                    value.as_str(),
-                ]));
-            }
+        if vocab && let Some(vocabulary_mapping) = &active_context.vocabulary_mapping {
+            return Some(OxString::concat([
+                vocabulary_mapping.as_str(),
+                value.as_str(),
+            ]));
         }
         // 8)
         if document_relative {
@@ -2763,10 +2749,10 @@ impl JsonLdExpansionConverter {
                 if iri.is_absolute() {
                     return Some(iri.into_inner());
                 }
-                if let Some(base_iri) = &active_context.base_iri {
-                    if let Ok(iri) = base_iri.resolve(&iri) {
-                        return Some(iri.into_inner().into());
-                    }
+                if let Some(base_iri) = &active_context.base_iri
+                    && let Ok(iri) = base_iri.resolve(&iri)
+                {
+                    return Some(iri.into_inner().into());
                 }
             }
         }
@@ -3068,6 +3054,5 @@ fn to_owned_event(event: JsonEvent<'_>) -> JsonEvent<'static> {
         JsonEvent::StartObject => JsonEvent::StartObject,
         JsonEvent::EndObject => JsonEvent::EndObject,
         JsonEvent::ObjectKey(k) => JsonEvent::ObjectKey(Cow::Owned(k.into())),
-        JsonEvent::Eof => JsonEvent::Eof,
     }
 }

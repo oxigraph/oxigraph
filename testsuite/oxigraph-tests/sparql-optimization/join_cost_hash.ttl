@@ -1,0 +1,7 @@
+@prefix ex: <http://example.com/> .
+
+ex:a ex:left 1, 2, 3, 4 .
+ex:b ex:left 5 .
+
+ex:a ex:right 1, 2, 3 .
+ex:b ex:right 4, 5, 6 .

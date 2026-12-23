@@ -11,7 +11,7 @@ mod parser;
 mod serializer;
 
 pub use document::{DocumentLoader, LoadedDocument};
-pub use error::{RdfParseError, RdfSyntaxError, TextPosition};
+pub use error::{RdfParseError, RdfPrefixError, RdfSyntaxError, TextPosition};
 pub use format::RdfFormat;
 pub use oxjsonld::{JsonLdProfile, JsonLdProfileSet};
 #[cfg(feature = "async-tokio")]

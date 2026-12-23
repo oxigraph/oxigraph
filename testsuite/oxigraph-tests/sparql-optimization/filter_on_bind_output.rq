@@ -1,0 +1,9 @@
+SELECT * WHERE {
+    {
+        ?a <urn:kind> ?k .
+        BIND(STR(?k) AS ?kind)
+        FILTER("belief" = ?kind)
+    }
+    LATERAL { ?a <urn:holder> ?h }
+    LATERAL { ?h <urn:name> ?n }
+}

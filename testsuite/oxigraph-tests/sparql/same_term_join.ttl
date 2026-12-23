@@ -1,0 +1,3 @@
+<urn:a> <urn:p> 10 .
+<urn:b> <urn:p> 10 .
+<urn:c> <urn:q> 10, 10.0 .

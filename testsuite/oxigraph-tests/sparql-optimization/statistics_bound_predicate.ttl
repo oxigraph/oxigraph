@@ -1,0 +1,10 @@
+@prefix ex: <http://example.com/> .
+
+ex:p1 a ex:Property ;
+    ex:label "a", "b", "c", "d", "e" .
+ex:p2 a ex:Property ;
+    ex:label "a", "b", "c", "d", "e" .
+ex:x1 ex:p1 ex:y1 .
+ex:x2 ex:p1 ex:y2 .
+ex:x3 ex:p2 ex:y3 .
+ex:x4 ex:p2 ex:y4 .

@@ -62,11 +62,11 @@ impl NTriplesParser {
         }
     }
 
-    /// Define an upper bound for the internal buffer of the parser in bytes
+    /// Sets the maximum number of bytes available to parse a token from a reader.
     ///
-    /// This limits the memory consumption of the parser and the maximum size of parsed IRIs and literals.
-    ///
-    /// The default is set conservatively, use this function to change it (e.g. to [`usize::MAX`] to not set an upper bound).
+    /// The default is 16 MiB. Some tokens, such as blank node labels, need extra
+    /// buffer space to check for a delimiter or the end of input.
+    /// Use [`usize::MAX`] to disable the limit.
     #[inline]
     pub fn with_max_buffer_size(mut self, max_buffer_size: usize) -> Self {
         self.max_buffer_size = max_buffer_size;
@@ -537,14 +537,15 @@ impl LowLevelNTriplesParser {
 /// ```
 #[derive(Default, Clone)]
 #[must_use]
-#[expect(clippy::empty_structs_with_brackets)]
-pub struct NTriplesSerializer {}
+pub struct NTriplesSerializer {
+    _private: (),
+}
 
 impl NTriplesSerializer {
     /// Builds a new [`NTriplesSerializer`].
     #[inline]
     pub fn new() -> Self {
-        Self {}
+        Self { _private: () }
     }
 
     /// Writes a N-Triples file to a [`Write`] implementation.
@@ -629,7 +630,7 @@ impl NTriplesSerializer {
     /// ```
     #[expect(clippy::unused_self)]
     pub fn low_level(self) -> LowLevelNTriplesSerializer {
-        LowLevelNTriplesSerializer {}
+        LowLevelNTriplesSerializer { _private: () }
     }
 }
 
@@ -744,8 +745,9 @@ impl<W: AsyncWrite + Unpin> TokioAsyncWriterNTriplesSerializer<W> {
 /// );
 /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
 /// ```
-#[expect(clippy::empty_structs_with_brackets)]
-pub struct LowLevelNTriplesSerializer {}
+pub struct LowLevelNTriplesSerializer {
+    _private: (),
+}
 
 impl LowLevelNTriplesSerializer {
     /// Writes an extra triple.
@@ -772,8 +774,25 @@ mod tests {
             [Triple::new(
                 NamedNode::new_unchecked("foo"),
                 NamedNode::new_unchecked("bar"),
-                Literal::new_language_tagged_literal_unchecked("baz", "toolonglangtag"),
+                Literal::new_language_tagged_unchecked("baz", "toolonglangtag"),
             )]
         )
+    }
+
+    #[cfg(feature = "rdf-12")]
+    #[test]
+    fn nested_triple_term_limit() {
+        let parse = |depth: usize| {
+            let data = format!(
+                "<http://e/s> <http://e/p> {}<http://e/o>{} .",
+                "<<( <http://e/s> <http://e/p> ".repeat(depth),
+                " )>>".repeat(depth)
+            );
+            NTriplesParser::new()
+                .for_slice(&data)
+                .collect::<Result<Vec<_>, _>>()
+        };
+        parse(128).unwrap();
+        parse(129).unwrap_err();
     }
 }

@@ -13,10 +13,17 @@
 		<#bad_lang>
 		<#language_normalization_ttl>
 		<#language_normalization_xml>
+		<#xml_empty_lang>
+		<#xml_empty_dir>
+		<#xml_relative_base>
 		<#langtag_with_numbers_nt>
 		<#langtag_with_numbers_ttl>
 		<#xml_entities>
 		<#xml_nested_entities>
+		<#xml_entity_forward_reference>
+		<#xml_entity_first_declaration>
+		<#xml_recursive_entities>
+		<#xml_single_quoted_entities>
 		<#literal_value_space>
 		<#bad_parentheses>
 		<#keyword_vs_prefix_ttl>
@@ -26,6 +33,9 @@
         <#escaped_trailing_dot_trig>
         <#string_line_jump_ttl>
         <#xml_multiple_objects>
+		<#xml_parse_type_literal_with_resource>
+		<#xml_parse_type_resource_with_node_id>
+		<#xml_parse_type_collection_with_property_attr>
 		<#xml_unclosed_description>
 		<#xml_unclosed_rdf>
         <#slightly_invalid_escape_sequence_nt>
@@ -69,6 +79,24 @@
 	mf:action <language_normalization.rdf> ;
 	mf:result <language_normalization.nt> .
 
+<#xml_empty_lang>
+	rdf:type rdft:TestXMLEval ;
+	mf:name "empty xml:lang removes the language" ;
+	mf:action <xml_empty_lang.rdf> ;
+	mf:result <xml_empty_lang.nt> .
+
+<#xml_empty_dir>
+	rdf:type rdft:TestXMLEval ;
+	mf:name "empty its:dir removes the base direction" ;
+	mf:action <xml_empty_dir.rdf> ;
+	mf:result <xml_empty_dir.nt> .
+
+<#xml_relative_base>
+	rdf:type rdft:TestXMLEval ;
+	mf:name "relative xml:base is resolved against the parent base" ;
+	mf:action <xml_relative_base.rdf> ;
+	mf:result <xml_relative_base.nt> .
+
 <#langtag_with_numbers_nt>
 	rdf:type rdft:TestNTriplesPositiveSyntax ;
 	mf:name "language tag with numbers" ;
@@ -96,6 +124,29 @@
 	mf:name "custom XML entities with nested definitions" ;
 	mf:action <xml_nested_entities.rdf> ;
 	mf:result <xml_nested_entities.nt> .
+
+<#xml_entity_forward_reference>
+	rdf:type rdft:TestXMLEval ;
+	mf:name "custom XML entity referring to an entity declared after it" ;
+	mf:action <xml_entity_forward_reference.rdf> ;
+	mf:result <xml_entity_forward_reference.nt> .
+
+<#xml_entity_first_declaration>
+	rdf:type rdft:TestXMLEval ;
+	mf:name "custom XML entity declared twice, the first declaration is binding" ;
+	mf:action <xml_entity_first_declaration.rdf> ;
+	mf:result <xml_entity_first_declaration.nt> .
+
+<#xml_recursive_entities>
+	rdf:type rdft:TestXMLNegativeSyntax ;
+	mf:name "custom XML entities referring to each other" ;
+	mf:action <xml_recursive_entities.rdf> .
+
+<#xml_single_quoted_entities>
+	rdf:type rdft:TestXMLEval ;
+	mf:name "custom XML entities with single quoted values" ;
+	mf:action <xml_single_quoted_entities.rdf> ;
+	mf:result <xml_single_quoted_entities.nt> .
 
 <#literal_value_space>
 	rdf:type rdft:TestXMLEval ;
@@ -147,6 +198,21 @@
 	rdf:type rdft:TestXMLNegativeSyntax ;
 	mf:name "both a string and a node as values of the same predicate" ;
 	mf:action <xml_multiple_objects.rdf> .
+
+<#xml_parse_type_literal_with_resource>
+	rdf:type rdft:TestXMLNegativeSyntax ;
+	mf:name "rdf:resource on a non-empty parseType=\"Literal\" property element" ;
+	mf:action <xml_parse_type_literal_with_resource.rdf> .
+
+<#xml_parse_type_resource_with_node_id>
+	rdf:type rdft:TestXMLNegativeSyntax ;
+	mf:name "rdf:nodeID on a parseType=\"Resource\" property element" ;
+	mf:action <xml_parse_type_resource_with_node_id.rdf> .
+
+<#xml_parse_type_collection_with_property_attr>
+	rdf:type rdft:TestXMLNegativeSyntax ;
+	mf:name "property attribute on a parseType=\"Collection\" property element" ;
+	mf:action <xml_parse_type_collection_with_property_attr.rdf> .
 
 <#xml_unclosed_description>
 	rdf:type rdft:TestXMLNegativeSyntax ;
