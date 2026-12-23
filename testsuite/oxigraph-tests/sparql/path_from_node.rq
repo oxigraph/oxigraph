@@ -1,0 +1,6 @@
+PREFIX ex: <http://example.org/>
+SELECT ?end WHERE {
+    VALUES ?start { ex:m ex:m }
+    ex:s ex:p ?start .
+    ?start ex:p* ?end
+}

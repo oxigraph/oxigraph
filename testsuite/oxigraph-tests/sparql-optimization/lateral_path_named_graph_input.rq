@@ -1,0 +1,4 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    GRAPH ex:g { ex:s ex:p ?m . ?m ex:q* ?o }
+}
