@@ -123,6 +123,8 @@
     :join_enumeration
     :join_enumeration_bushy
     :join_enumeration_bushy_lookup
+    :join_enumeration_intermediate
+    :join_enumeration_single_row
     :join_enumeration_bound_keys
     :join_enumeration_partial_statistics
     :join_enumeration_components
@@ -666,6 +668,16 @@
     mf:name "An outer binding can turn a bushy UNION branch into an indexed lookup" ;
     mf:action [ qt:query <join_enumeration_bushy_lookup_input.rq> ; qt:data <join_enumeration_bushy.ttl> ] ;
     mf:result <join_enumeration_bushy_lookup_output.rq> .
+
+:join_enumeration_intermediate rdf:type ox:QueryOptimizationTest ;
+    mf:name "Look up the selected subject's attributes before the hash join multiplies its rows" ;
+    mf:action [ qt:query <join_enumeration_intermediate_input.rq> ; qt:data <join_enumeration_bushy.ttl> ] ;
+    mf:result <join_enumeration_intermediate_output.rq> .
+
+:join_enumeration_single_row rdf:type ox:QueryOptimizationTest ;
+    mf:name "Keep single-row lookups in written order only when each shares a bound key" ;
+    mf:action [ qt:query <join_enumeration_single_row_input.rq> ; qt:data <join_enumeration_bushy.ttl> ] ;
+    mf:result <join_enumeration_single_row_output.rq> .
 
 :join_enumeration_bound_keys rdf:type ox:QueryOptimizationTest ;
     mf:name "Join enumeration distinguishes subject and object lookups for the same pattern" ;

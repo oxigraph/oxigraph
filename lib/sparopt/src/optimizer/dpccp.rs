@@ -1,7 +1,9 @@
-//! DPccp (Moerkotte and Neumann, VLDB 2006, §3).
-//! https://www.vldb.org/conf/2006/p930-moerkotte.pdf
+//! DPccp ([Moerkotte and Neumann, VLDB 2006, §3](https://www.vldb.org/conf/2006/p930-moerkotte.pdf)).
 
-use super::{BoundJoinEstimates, Estimate, JoinOrderSearch, JoinPlan, JoinStep, estimate};
+use super::{
+    BoundJoinEstimates, Estimate, JoinOrderSearch, JoinPlan, JoinStep, estimate,
+    has_common_variables,
+};
 use crate::algebra::QueryExpression;
 use crate::statistics::Statistics;
 use crate::type_inference::VariableTypes;
@@ -81,10 +83,17 @@ impl SubsetPlan {
         best: &mut [Option<Self>],
         left: usize,
         right: usize,
-        estimate: Estimate,
+        mut estimate: Estimate,
         use_for_loop: bool,
     ) {
-        let old = best[left | right];
+        let subset = left | right;
+        // Lookup costs already include their matches. Build and probe only
+        // count inputs, so charge for the intermediate rows a hash join
+        // produces. The final result is common to all join orders.
+        if !use_for_loop && subset != best.len() - 1 {
+            estimate.cost = estimate.cost.saturating_add(estimate.rows);
+        }
+        let old = best[subset];
         if old.is_some_and(|plan| plan.estimate.cost < estimate.cost) {
             return;
         }
@@ -97,7 +106,7 @@ impl SubsetPlan {
             (estimate.cost, order, right.count_ones())
                 < (plan.estimate.cost, plan.order, plan.right.count_ones())
         }) {
-            best[left | right] = Some(Self {
+            best[subset] = Some(Self {
                 estimate,
                 order,
                 right,
@@ -182,10 +191,47 @@ impl<'p> SubsetLookup<'p> {
     }
 }
 
+// Quad scans and lookups estimate at least one row. A plan of n quads
+// therefore costs at least 1 + 2(n - 1), with one seek and one row per
+// lookup. If written order reaches that bound it also wins all ties.
+fn single_row_lookups(
+    search: &JoinOrderSearch<'_, '_, impl Statistics + ?Sized>,
+    component: &[usize],
+) -> Option<JoinPlan> {
+    let (&first, rest) = component.split_first()?;
+    if search.estimates[first].rows != 1
+        || !component
+            .iter()
+            .all(|&id| matches!(search.operands[id], QueryExpression::QuadPattern { .. }))
+    {
+        return None;
+    }
+    let mut types = search.types[first].clone();
+    for &id in rest {
+        if !has_common_variables(&types, &search.types[id], search.input_types) {
+            return None;
+        }
+        let bound = estimate(&search.operands[id], &types, search.reorderer.statistics);
+        if !bound.is_data_based || bound.rows != 1 {
+            return None;
+        }
+        types.intersect_with(search.types[id].clone());
+    }
+    Some(JoinPlan {
+        first,
+        steps: rest.iter().copied().map(JoinStep::ForLoop).collect(),
+    })
+}
+
 pub(super) fn search(
     search: &JoinOrderSearch<'_, '_, impl Statistics + ?Sized>,
     component: &[usize],
 ) -> Option<JoinPlan> {
+    if cfg!(feature = "sep-0006")
+        && let Some(plan) = single_row_lookups(search, component)
+    {
+        return Some(plan);
+    }
     let mut providers = HashMap::new();
     for (i, &id) in component.iter().enumerate() {
         for (v, t) in search.types[id].iter() {
@@ -244,8 +290,7 @@ pub(super) fn search(
                 .count()
         };
         if !a.is_power_of_two() && !b.is_power_of_two() {
-            // Both inputs are independent subtrees. Hash cost is symmetric
-            // and does not depend on how many keys cross the cut.
+            // Build and probe give a lower bound before counting output rows.
             let cost = first
                 .estimate
                 .cost

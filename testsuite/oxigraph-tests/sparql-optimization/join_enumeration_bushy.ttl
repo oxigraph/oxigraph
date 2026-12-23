@@ -7,3 +7,7 @@ ex:c ex:left "c" ; ex:link ex:key2 .
 ex:d ex:right "d" ; ex:link ex:key2 .
 ex:e ex:link ex:key3 .
 ex:f ex:link ex:key3 .
+
+# Each selected subject has two related keys.
+ex:b ex:selected true ; ex:related ex:key, ex:key2 .
+ex:d ex:related ex:key, ex:key2 .
