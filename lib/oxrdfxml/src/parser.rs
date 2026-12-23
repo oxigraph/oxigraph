@@ -1771,17 +1771,11 @@ impl<R> InternalRdfXmlParser<R> {
                 ..
             } => {
                 if emit {
-                    let object = writer.into_inner();
-                    if object.is_empty() {
-                        return Err(RdfXmlSyntaxError::msg(format!(
-                            "No value found for rdf:XMLLiteral value of property {iri}"
-                        )));
-                    }
                     let triple = Triple::new(
                         subject,
                         iri,
                         Literal::new_typed_unchecked(
-                            String::from_utf8(object).map_err(|_| {
+                            String::from_utf8(writer.into_inner()).map_err(|_| {
                                 RdfXmlSyntaxError::msg(
                                     "The XML literal is not in valid UTF-8".to_owned(),
                                 )
