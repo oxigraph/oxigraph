@@ -115,8 +115,7 @@ impl Optimizer {
                 let inner = Self::normalize_pattern(*inner, input_types);
                 let inner_types = infer_query_expression_types(&inner, input_types.clone());
                 let expression = Self::normalize_expression(expression, &inner_types);
-                let expression_type = infer_expression_type(&expression, &inner_types);
-                if expression_type == VariableType::UNDEF {
+                if infer_expression_type(&expression, &inner_types) == VariableType::UNDEF {
                     QueryExpression::empty()
                 } else {
                     Self::rewrite_term_filters(inner, expression, &inner_types, input_types)
@@ -301,11 +300,15 @@ impl Optimizer {
             true
         };
         let mut variables = Vec::new();
+        let mut projected = Vec::new();
         if merge_variables && collect_bgp_variables(&mut inner, &mut variables) {
             remove_conjuncts(&mut expression, merge);
-            for variable in variables {
-                if let Some(target) = aliases.get(variable) {
-                    variable.clone_from(target);
+            if !aliases.is_empty() {
+                for variable in variables {
+                    projected.push(variable.clone());
+                    if let Some(target) = aliases.get(variable) {
+                        variable.clone_from(target);
+                    }
                 }
             }
         }
@@ -341,6 +344,12 @@ impl Optimizer {
         // Restore both names for projections, other filters and enclosing patterns.
         for (variable, target) in aliases {
             inner = QueryExpression::extend(inner, variable, Expression::Variable(target));
+        }
+        // Check the restored aliases against incoming bindings.
+        if !projected.is_empty() {
+            projected.sort_unstable();
+            projected.dedup();
+            inner = QueryExpression::project(inner, projected);
         }
         QueryExpression::filter(inner, expression)
     }
@@ -717,15 +726,21 @@ impl Optimizer {
                         final_filters.push(filter);
                     }
                 }
+                let inner = Self::push_filters(
+                    *inner,
+                    inner_filters,
+                    &input_types.restricted_to(&variables),
+                );
+                let inner = match inner {
+                    // The outer projection supplies and checks every binding the inner one sees.
+                    QueryExpression::Project {
+                        inner: projected_inner,
+                        variables: inner_variables,
+                    } if variables.iter().all(|v| inner_variables.contains(v)) => *projected_inner,
+                    _ => inner,
+                };
                 QueryExpression::filter(
-                    QueryExpression::project(
-                        Self::push_filters(
-                            *inner,
-                            inner_filters,
-                            &input_types.restricted_to(&variables),
-                        ),
-                        variables,
-                    ),
+                    QueryExpression::project(inner, variables),
                     Expression::and_all(final_filters),
                 )
             }
