@@ -2261,7 +2261,7 @@ mod tests {
             [Triple::new(
                 NamedNode::new_unchecked("http://e/s"),
                 NamedNode::new_unchecked("http://e/p"),
-                Literal::new_typed("<ex:a>b</ex:a>", rdf::XML_LITERAL),
+                Literal::new_typed_unchecked("<ex:a>b</ex:a>", rdf::XML_LITERAL),
             )]
         );
     }
