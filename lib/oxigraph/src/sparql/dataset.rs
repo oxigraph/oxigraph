@@ -283,10 +283,163 @@ impl StrLookup for DatasetView<'_> {
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 mod tests {
     use super::*;
-    use crate::model::Quad;
     use crate::model::vocab::rdf;
+    use crate::model::{Literal, Quad};
     use crate::storage::Storage;
     use spareval::Precision::{Absent, Exact, Inexact};
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn explicit_refresh_sees_deletions_in_a_separate_table() -> Result<(), StorageError> {
+        let dir = tempfile::tempdir()?;
+        let s = NamedNode::new_unchecked("urn:s");
+        let p = NamedNode::new_unchecked("urn:p");
+        let quad = |value: &'static str| {
+            Quad::new(
+                s.clone(),
+                p.clone(),
+                Literal::from(value),
+                GraphName::DefaultGraph,
+            )
+        };
+        {
+            let storage = Storage::open(dir.path())?;
+            let mut tx = storage.start_transaction()?;
+            tx.insert(quad("a"));
+            tx.insert(quad("b"));
+            tx.commit()?;
+            storage.flush()?;
+            let mut tx = storage.start_transaction()?;
+            tx.remove(&quad("a"));
+            tx.commit()?;
+            storage.update_statistics()?;
+            let dataset = DatasetView::new(storage.snapshot());
+            assert_eq!(
+                dataset.distinct_object_count(Some(&p), Some(&GraphName::DefaultGraph)),
+                Inexact(1)
+            );
+        }
+        let storage = Storage::open_read_only(dir.path())?;
+        let dataset = DatasetView::new(storage.snapshot());
+        assert_eq!(
+            dataset.quad_count(None, Some(&p), None, Some(&GraphName::DefaultGraph)),
+            Inexact(1)
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn statistics_follow_flush_ingestion_and_compaction() -> Result<(), StorageError> {
+        let dir = tempfile::tempdir()?;
+        let s = NamedNode::new_unchecked("urn:s");
+        let p = NamedNode::new_unchecked("urn:p");
+        let g = NamedNode::new_unchecked("urn:g");
+        let class = NamedNode::new_unchecked("urn:class");
+        let default = Some(&GraphName::DefaultGraph);
+        let first = Quad::new(
+            s.clone(),
+            p.clone(),
+            Literal::from("first"),
+            GraphName::DefaultGraph,
+        );
+        {
+            let storage = Storage::open(dir.path())?;
+            let initial = DatasetView::new(storage.snapshot());
+            assert_eq!(initial.named_graph_count(), Absent);
+            let mut tx = storage.start_transaction()?;
+            tx.insert(first.clone());
+            tx.insert_named_graph(NamedNode::new_unchecked("urn:empty").into());
+            tx.commit()?;
+            storage.flush()?;
+            let flushed = DatasetView::new(storage.snapshot());
+            assert_eq!(
+                flushed.quad_count(None, Some(&p), None, default),
+                Inexact(1)
+            );
+            assert_eq!(flushed.named_graph_count(), Inexact(1));
+
+            // Both loads share a subject, class and graph, but contain disjoint quads.
+            for (i, name) in ["second", "third"].into_iter().enumerate() {
+                let mut loader = storage.bulk_loader();
+                loader.load_batch(
+                    vec![
+                        Quad::new(
+                            s.clone(),
+                            p.clone(),
+                            Literal::from(name),
+                            GraphName::DefaultGraph,
+                        ),
+                        Quad::new(
+                            NamedNode::new_unchecked(format!("urn:{name}")),
+                            rdf::TYPE,
+                            class.clone(),
+                            g.clone(),
+                        ),
+                    ],
+                    1,
+                )?;
+                loader.commit()?;
+                let loaded = DatasetView::new(storage.snapshot());
+                assert_eq!(loaded.named_graph_count(), Inexact(2));
+                assert_eq!(
+                    loaded.quad_count(None, Some(&p), None, default),
+                    Inexact(2 + i as u64)
+                );
+                assert_eq!(loaded.distinct_subject_count(Some(&p), default), Inexact(1));
+                assert_eq!(
+                    loaded.distinct_object_count(Some(&p), default),
+                    Inexact(2 + i as u64)
+                );
+                assert_eq!(
+                    loaded.quad_count(None, Some(&rdf::TYPE), Some(&class.clone().into()), None),
+                    Inexact(1 + i as u64)
+                );
+            }
+            // Existing readers retain their estimates even for a new statistic.
+            assert_eq!(flushed.distinct_object_count(Some(&p), default), Inexact(1));
+        }
+        {
+            let storage = Storage::open_read_only(dir.path())?;
+            let dataset = DatasetView::new(storage.snapshot());
+            assert_eq!(dataset.quad_count(None, None, None, default), Inexact(3));
+            assert_eq!(dataset.quad_count(None, None, None, None), Inexact(2));
+            assert_eq!(
+                dataset.distinct_object_count(Some(&rdf::TYPE), None),
+                Inexact(1)
+            );
+        }
+        let storage = Storage::open(dir.path())?;
+        let mut tx = storage.start_transaction()?;
+        // Give the deletion an overlapping key range. With a single key
+        // RocksDB can move the files without actually merging their contents.
+        tx.remove(&first);
+        for value in ["a", "z"] {
+            tx.insert(Quad::new(
+                s.clone(),
+                p.clone(),
+                Literal::from(value),
+                GraphName::DefaultGraph,
+            ));
+        }
+        tx.commit()?;
+        storage.flush()?;
+        // A tombstone must not be counted as an additional quad.
+        let deleted = DatasetView::new(storage.snapshot());
+        assert!(matches!(
+            deleted.quad_count(None, None, None, default),
+            Inexact(4 | 5)
+        ));
+        drop(deleted);
+        storage.compact()?;
+        let compacted = DatasetView::new(storage.snapshot());
+        assert_eq!(compacted.quad_count(None, None, None, default), Inexact(4));
+        assert_eq!(
+            compacted.distinct_object_count(Some(&p), default),
+            Inexact(4)
+        );
+        Ok(())
+    }
 
     #[test]
     #[expect(clippy::panic_in_result_fn)]

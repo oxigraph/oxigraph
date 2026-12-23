@@ -51,6 +51,9 @@ fn build_rocksdb_api(includes: &[PathBuf]) {
         config.flag("-EHsc").flag("-std:c++20");
     } else {
         config.flag("-std=c++20");
+        // RocksDB release builds may omit the RTTI for the collector factory's base classes.
+        #[cfg(feature = "pkg-config")]
+        config.flag("-fno-rtti");
     }
     if target.contains("armv5te") || target.contains("riscv64gc") {
         println!("cargo:rustc-link-lib=atomic");

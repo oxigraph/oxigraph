@@ -1,9 +1,12 @@
 #include "c.h"
 
 #include <rocksdb/db.h>
+#include <rocksdb/table_properties.h>
 #include <rocksdb/utilities/write_batch_with_index.h>
 
 #include <cstring>
+#include <memory>
+#include <new>
 #include <vector>
 
 using ROCKSDB_NAMESPACE::ColumnFamilyHandle;
@@ -14,6 +17,9 @@ using ROCKSDB_NAMESPACE::PinnableSlice;
 using ROCKSDB_NAMESPACE::ReadOptions;
 using ROCKSDB_NAMESPACE::Slice;
 using ROCKSDB_NAMESPACE::Status;
+using ROCKSDB_NAMESPACE::TablePropertiesCollector;
+using ROCKSDB_NAMESPACE::TablePropertiesCollectorFactory;
+using ROCKSDB_NAMESPACE::UserCollectedProperties;
 using ROCKSDB_NAMESPACE::WriteBatch;
 using ROCKSDB_NAMESPACE::WriteBatchWithIndex;
 using std::vector;
@@ -22,6 +28,10 @@ using std::vector;
 extern "C" {
 struct rocksdb_t {
   DB* rep;
+};
+
+struct rocksdb_options_t {
+  ROCKSDB_NAMESPACE::Options rep;
 };
 
 struct rocksdb_iterator_t {
@@ -55,7 +65,90 @@ static void SaveError(char** errptr, const Status& source) {
   }
 }
 
+namespace {
+constexpr char kStatistics[] = "oxigraph.statistics.v2";
+
+class StatisticsCollector final : public TablePropertiesCollector {
+ public:
+  explicit StatisticsCollector(oxrocksdb_statistics_collector_t callbacks)
+      : callbacks_(callbacks), state_(callbacks.create()) {}
+  ~StatisticsCollector() override { callbacks_.destroy(state_); }
+
+  Status AddUserKey(const Slice& key, const Slice&,
+                    ROCKSDB_NAMESPACE::EntryType type,
+                    ROCKSDB_NAMESPACE::SequenceNumber, uint64_t) override {
+    if (type == ROCKSDB_NAMESPACE::kEntryPut) {
+      callbacks_.add(state_, key.data(), key.size());
+    }
+    return Status::OK();
+  }
+
+  Status Finish(UserCollectedProperties* properties) override {
+    const auto value = callbacks_.finish(state_);
+    if (value.size != 0) {
+      try {
+        properties->emplace(kStatistics, std::string(value.data, value.size));
+      } catch (...) {
+        // Optional metadata must never interrupt a flush or compaction.
+        return Status::MemoryLimit();
+      }
+    }
+    return Status::OK();
+  }
+
+  UserCollectedProperties GetReadableProperties() const override { return {}; }
+  const char* Name() const override { return kStatistics; }
+
+ private:
+  oxrocksdb_statistics_collector_t callbacks_;
+  void* state_;
+};
+
+class StatisticsCollectorFactory final
+    : public TablePropertiesCollectorFactory {
+ public:
+  explicit StatisticsCollectorFactory(
+      oxrocksdb_statistics_collector_t callbacks)
+      : callbacks_(callbacks) {}
+  TablePropertiesCollector* CreateTablePropertiesCollector(Context) override {
+    return new (std::nothrow) StatisticsCollector(callbacks_);
+  }
+  const char* Name() const override { return kStatistics; }
+
+ private:
+  oxrocksdb_statistics_collector_t callbacks_;
+};
+}  // namespace
+
 extern "C" {
+
+void oxrocksdb_options_collect_statistics(
+    rocksdb_options_t* options, oxrocksdb_statistics_collector_t collector) {
+  options->rep.table_properties_collector_factories.push_back(
+      std::make_shared<StatisticsCollectorFactory>(collector));
+}
+
+unsigned char oxrocksdb_read_table_statistics(
+    rocksdb_t* db, rocksdb_column_family_handle_t* column_family,
+    unsigned char* has_deletions, void* state,
+    unsigned char (*merge)(void*, const char*, size_t)) {
+  ROCKSDB_NAMESPACE::TablePropertiesCollection tables;
+  if (!db->rep->GetPropertiesOfAllTables(column_family->rep, &tables).ok()) {
+    return 0;
+  }
+  for (const auto& [_, table] : tables) {
+    if (table->num_deletions != 0) {
+      *has_deletions = 1;
+    }
+    const auto& properties = table->user_collected_properties;
+    const auto it = properties.find(kStatistics);
+    if (it == properties.end() ||
+        !merge(state, it->second.data(), it->second.size())) {
+      return 0;
+    }
+  }
+  return 1;
+}
 
 void oxrocksdb_ingest_external_files(
     rocksdb_t* db, const rocksdb_ingestexternalfilearg_t* list,

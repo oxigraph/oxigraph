@@ -91,8 +91,9 @@ Use `oxigraph --help` to see the possible options when starting the server.
 It is also possible to load RDF data offline using bulk loading:
 `oxigraph load --location my_data_storage_directory --file my_file.nq`
 
+Bulk loads collect statistics for the SPARQL optimizer while writing RocksDB table files.
 After the last load, you can run `oxigraph optimize --location my_data_storage_directory`
-to compact the database and refresh the statistics used by the SPARQL query optimizer.
+to compact the database and refresh estimates, including for older files without statistics.
 
 ## Using a Docker image
 
