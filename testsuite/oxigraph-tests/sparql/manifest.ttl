@@ -93,6 +93,8 @@
     :duration_date_arithmetic
     :duplicate_from_named
     :duplicate_from_named_empty
+    :path_alternative_duplicates
+    :path_negated_property_set_duplicates
     ) .
 
 :iri_in_multiplicity a mf:QueryEvaluationTest ;
@@ -524,3 +526,13 @@
     mf:name "Duration and date/time addition works in both operand orders while subtraction does not" ;
     mf:action [ qt:query <duration_date_arithmetic.rq> ] ;
     mf:result <true.srx> .
+
+:path_alternative_duplicates rdf:type mf:QueryEvaluationTest ;
+    mf:name "An alternative property path returns the solutions of both branches, duplicates included" ;
+    mf:action [ qt:query <path_alternative_duplicates.rq> ; qt:data <path_alternative_duplicates.ttl> ] ;
+    mf:result <path_alternative_duplicates.srj> .
+
+:path_negated_property_set_duplicates rdf:type mf:QueryEvaluationTest ;
+    mf:name "A negated property set returns a single solution for two nodes linked by several matching predicates" ;
+    mf:action [ qt:query <path_negated_property_set_duplicates.rq> ; qt:data <path_negated_property_set_duplicates.ttl> ] ;
+    mf:result <path_negated_property_set_duplicates.srj> .
