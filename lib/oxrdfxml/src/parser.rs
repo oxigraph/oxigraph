@@ -1245,6 +1245,28 @@ impl<R> InternalRdfXmlParser<R> {
             }
         };
 
+        let is_node_element = match &expected_production {
+            RdfXmlNextProduction::Rdf => *tag_name != *RDF_RDF,
+            RdfXmlNextProduction::NodeElt => true,
+            RdfXmlNextProduction::PropertyElt { .. } => false,
+        };
+        if is_node_element && !self.lenient {
+            let forbidden_attr = if resource_attr.is_some() {
+                Some("rdf:resource")
+            } else if datatype_attr.is_some() {
+                Some("rdf:datatype")
+            } else if parse_type != RdfXmlParseType::Default {
+                Some("rdf:parseType")
+            } else {
+                None
+            };
+            if let Some(forbidden_attr) = forbidden_attr {
+                return Err(RdfXmlSyntaxError::msg(format!(
+                    "{forbidden_attr} is not allowed on the node element {tag_name}"
+                ))
+                .into());
+            }
+        }
         let new_state = match expected_production {
             RdfXmlNextProduction::Rdf => {
                 if *tag_name == *RDF_RDF {

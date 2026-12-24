@@ -36,6 +36,9 @@
 		<#xml_parse_type_literal_with_resource>
 		<#xml_parse_type_resource_with_node_id>
 		<#xml_parse_type_collection_with_property_attr>
+		<#xml_node_element_with_resource>
+		<#xml_node_element_with_datatype>
+		<#xml_node_element_with_parse_type>
 		<#xml_unclosed_description>
 		<#xml_unclosed_rdf>
         <#slightly_invalid_escape_sequence_nt>
@@ -213,6 +216,21 @@
 	rdf:type rdft:TestXMLNegativeSyntax ;
 	mf:name "property attribute on a parseType=\"Collection\" property element" ;
 	mf:action <xml_parse_type_collection_with_property_attr.rdf> .
+
+<#xml_node_element_with_resource>
+	rdf:type rdft:TestXMLNegativeSyntax ;
+	mf:name "rdf:resource on a node element" ;
+	mf:action <xml_node_element_with_resource.rdf> .
+
+<#xml_node_element_with_datatype>
+	rdf:type rdft:TestXMLNegativeSyntax ;
+	mf:name "rdf:datatype on a node element" ;
+	mf:action <xml_node_element_with_datatype.rdf> .
+
+<#xml_node_element_with_parse_type>
+	rdf:type rdft:TestXMLNegativeSyntax ;
+	mf:name "rdf:parseType on a typed node element without rdf:RDF" ;
+	mf:action <xml_node_element_with_parse_type.rdf> .
 
 <#xml_unclosed_description>
 	rdf:type rdft:TestXMLNegativeSyntax ;
