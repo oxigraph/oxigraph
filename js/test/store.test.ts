@@ -251,7 +251,7 @@ describe("Store", () => {
             store.load("GRAPH <> { <http://example.com> <http://example.com> <> }", {
                 format: "application/trig",
                 base_iri: "http://example.com",
-                unchecked: true,
+                lenient: true,
                 no_transaction: true,
             });
             assert(store.has(dataModel.quad(ex, ex, ex, ex)));
