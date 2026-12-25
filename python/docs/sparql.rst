@@ -9,6 +9,11 @@ Variable
 .. autoclass:: Variable
     :members:
 
+Query explanations
+""""""""""""""""""
+.. autoclass:: QueryExplanation
+    :members:
+
 ``SELECT`` solutions
 """"""""""""""""""""
 .. autoclass:: QuerySolutions

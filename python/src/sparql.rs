@@ -8,9 +8,9 @@ use oxigraph::sparql::results::{
     ReaderQueryResultsParserOutput, ReaderSolutionsParser,
 };
 use oxigraph::sparql::{
-    AggregateFunctionAccumulator, PreparedSparqlQuery, QueryEvaluationError, QueryResults,
-    QuerySolution, QuerySolutionIter, QueryTripleIter, SparqlEvaluator, SparqlSyntaxError,
-    UpdateEvaluationError, Variable,
+    AggregateFunctionAccumulator, PreparedSparqlQuery, QueryEvaluationError, QueryExplanation,
+    QueryResults, QuerySolution, QuerySolutionIter, QueryTripleIter, SparqlEvaluator,
+    SparqlSyntaxError, UpdateEvaluationError, Variable,
 };
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyRuntimeError, PySyntaxError, PyValueError};
@@ -182,6 +182,27 @@ pub fn query_results_to_python<'py>(
         }
         .into_bound_py_any(py),
         QueryResults::Boolean(inner) => PyQueryBoolean { inner }.into_bound_py_any(py),
+    }
+}
+
+/// Execution plan returned by :py:meth:`Store.explain`.
+///
+/// The statistics, when enabled, are updated as the query results are consumed.
+#[pyclass(unsendable, name = "QueryExplanation", module = "pyoxigraph")]
+pub struct PyQueryExplanation {
+    pub inner: QueryExplanation,
+}
+
+#[pymethods]
+impl PyQueryExplanation {
+    /// Returns a JSON snapshot of the execution plan and any statistics collected so far.
+    /// The JSON structure may change between versions.
+    ///
+    /// :rtype: str
+    fn to_json(&self) -> PyResult<String> {
+        let mut buffer = Vec::new();
+        self.inner.write_in_json(&mut buffer)?;
+        Ok(String::from_utf8(buffer)?)
     }
 }
 
