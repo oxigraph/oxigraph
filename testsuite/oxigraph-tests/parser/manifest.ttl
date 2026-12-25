@@ -33,6 +33,7 @@
         <#escaped_trailing_dot_trig>
         <#string_line_jump_ttl>
         <#xml_multiple_objects>
+		<#xml_parse_type_literal_empty>
 		<#xml_parse_type_literal_with_resource>
 		<#xml_parse_type_resource_with_node_id>
 		<#xml_parse_type_collection_with_property_attr>
@@ -201,6 +202,12 @@
 	rdf:type rdft:TestXMLNegativeSyntax ;
 	mf:name "both a string and a node as values of the same predicate" ;
 	mf:action <xml_multiple_objects.rdf> .
+
+<#xml_parse_type_literal_empty>
+	rdf:type rdft:TestXMLEval ;
+	mf:name "empty parseType=\"Literal\" property elements" ;
+	mf:action <xml_parse_type_literal_empty.rdf> ;
+	mf:result <xml_parse_type_literal_empty.nt> .
 
 <#xml_parse_type_literal_with_resource>
 	rdf:type rdft:TestXMLNegativeSyntax ;
