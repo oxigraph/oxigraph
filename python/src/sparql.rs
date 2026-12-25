@@ -835,26 +835,17 @@ pub fn map_update_evaluation_error(error: UpdateEvaluationError) -> PyErr {
 #[expect(clippy::needless_pass_by_value)]
 pub fn map_sparql_syntax_error(error: SparqlSyntaxError) -> PyErr {
     let location = error.location();
-    // Python 3.9 does not support end line and end column
-    if python_version() >= (3, 10) {
-        let params = (
+    PySyntaxError::new_err((
+        error.to_string(),
+        (
             None::<PathBuf>,
             Some(location.start.line + 1),
             Some(location.start.column + 1),
             None::<Vec<u8>>,
             Some(location.end.line + 1),
             Some(location.end.column + 1),
-        );
-        PySyntaxError::new_err((error.to_string(), params))
-    } else {
-        let params = (
-            None::<PathBuf>,
-            Some(location.start.line + 1),
-            Some(location.start.column + 1),
-            None::<Vec<u8>>,
-        );
-        PySyntaxError::new_err((error.to_string(), params))
-    }
+        ),
+    ))
 }
 
 pub fn map_query_results_parse_error(
@@ -862,36 +853,21 @@ pub fn map_query_results_parse_error(
     file_path: Option<PathBuf>,
 ) -> PyErr {
     match error {
-        QueryResultsParseError::Syntax(error) => {
-            // Python 3.9 does not support end line and end column
-            if python_version() >= (3, 10) {
-                let params = if let Some(location) = error.location() {
-                    (
-                        file_path.map(PathBuf::into_os_string),
-                        Some(location.start.line + 1),
-                        Some(location.start.column + 1),
-                        None::<Vec<u8>>,
-                        Some(location.end.line + 1),
-                        Some(location.end.column + 1),
-                    )
-                } else {
-                    (None, None, None, None, None, None)
-                };
-                PySyntaxError::new_err((error.to_string(), params))
+        QueryResultsParseError::Syntax(error) => PySyntaxError::new_err((
+            error.to_string(),
+            if let Some(location) = error.location() {
+                (
+                    file_path.map(PathBuf::into_os_string),
+                    Some(location.start.line + 1),
+                    Some(location.start.column + 1),
+                    None::<Vec<u8>>,
+                    Some(location.end.line + 1),
+                    Some(location.end.column + 1),
+                )
             } else {
-                let params = if let Some(location) = error.location() {
-                    (
-                        file_path.map(PathBuf::into_os_string),
-                        Some(location.start.line + 1),
-                        Some(location.start.column + 1),
-                        None::<Vec<u8>>,
-                    )
-                } else {
-                    (None, None, None, None)
-                };
-                PySyntaxError::new_err((error.to_string(), params))
-            }
-        }
+                (None, None, None, None, None, None)
+            },
+        )),
         QueryResultsParseError::Io(error) => error.into(),
     }
 }

@@ -10,11 +10,12 @@
 - RocksDB: `Store::update_statistics()` refreshes persisted statistics for SPARQL join ordering. `Store::optimize()` and `oxigraph optimize` also refresh them.
 
 ### Changed
+- PyOxigraph now requires Python 3.10 or later.
 - `sparopt`: use `VALUES` joins for IRI lists in `FILTER(?v IN (<iri1>, <iri2>, ...))` when a mandatory pattern can look up `?v`.
 - `sparopt`: reorder mandatory joins across `OPTIONAL` when the join cannot change which optional matches are found.
 - `sparopt`: use a shared variable to plan joins in basic graph patterns filtered by `sameTerm(?a, ?b)` or an equivalent `?a = ?b`.
 - `sparopt`: use for-loop joins to look up projected subquery results by their keys, including whole `GROUP BY` groups. Filters on grouping keys can run before aggregation.
-- `sparopt`: connected groups of at least three operands with usable dataset estimates compare complete join orders: dynamic programming up to 10 operands, greedy searches from each operand up to 20, and a single greedy search for larger groups.
+- `sparopt`: connected groups of at least three operands with usable dataset estimates compare complete join orders: DPccp with bushy hash joins up to 10 operands, greedy searches from each operand up to 20, and a single greedy search for larger groups.
 - `sparopt`: consider more join orders across `FILTER` and `BIND` in nested groups when the join preserves the expression's inputs.
 - `sparopt`: evaluate a `BIND` and its filter before later joins when their inputs are already bound.
 - `sparopt`: estimate filtered row counts from default selectivities for comparisons, string functions and boolean conditions, with or without dataset statistics. Filtering retains the estimated cost of evaluating its input.
@@ -23,11 +24,14 @@
 - `spargeo`: import GeoSPARQL ontology IRI constants from `spargeo::vocab::geosparql`.
 - SPARQL: when input sizes and bound lookups have usable estimates, the optimizer compares the estimated work of a hash join with repeated index lookups when planning joins and `OPTIONAL` patterns. It keeps the existing join heuristics when statistics or operator selectivity estimates are missing.
 - Rust: `TextPosition::column` in `oxttl`, `oxrdfio`, `spargebra`, and `sparesults` counts UTF-8 bytes from the start of the line. This replaces code-point columns in the previous parsers.
+- Rust: syntax error `location()` methods in `oxjsonld`, `oxrdfio`, `oxttl`, `sparesults`, and `spargebra` now return `std::range::Range` in place of `std::ops::Range`.
+- `spareval` uses `std::range::RangeInclusive` for `QueryEvaluationError::UnsupportedFunctionArity::expected`.
 - Rust: Serializer builders now validate prefix mappings in `with_prefix`. The format-specific methods return `TurtlePrefixError` for Turtle and TriG, `RdfXmlPrefixError` for RDF/XML, and `JsonLdPrefixError` for JSON-LD. `RdfSerializer::with_prefix` now applies JSON-LD prefix mappings and maps format-specific errors to `RdfPrefixError`.
 - Rust: RDF canonicalization moved to `oxrdfcanon`. Use `RdfCanonicalizer` to canonicalize quads or triples and to compute blank node mappings.
 - `oxrdf`: Removed the model's `*Ref` types. Pass Rust references such as `&Quad` to dataset and graph lookups. `sparopt::Statistics` and `sparesults::QuerySolution` lookups also use ordinary references.
 
 ### Fixed
+- N-Triples and N-Quads: `RdfParser::split_slice_for_parallel_parsing` and `RdfParser::split_file_for_parallel_parsing` with `rename_blank_nodes` map a blank node to the same new blank node in all the chunks. `Store::bulk_loader` and Python `Store.bulk_load` gave each chunk its own mapping, so a blank node used in two chunks of a large file was loaded as two different blank nodes.
 - `spargeo`: `length` measures polygon boundaries, and `perimeter` returns the length of lines.
 - `spargeo`: WKT and GeoJSON literals with extra coordinate ordinates raise a SPARQL expression error.
 - `spargeo`: `spatialDimension` returns 2 for XY points and lines.

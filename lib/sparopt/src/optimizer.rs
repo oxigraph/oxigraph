@@ -12,9 +12,10 @@ use spargebra::algebra::PropertyPathExpression;
 use spargebra::term::{NamedNodePattern, TermPattern};
 use spargebra::vocab::sparql;
 use std::borrow::Cow;
-use std::cell::OnceCell;
 use std::cmp::min;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+mod dpccp;
 
 pub struct Optimizer;
 
@@ -114,8 +115,7 @@ impl Optimizer {
                 let inner = Self::normalize_pattern(*inner, input_types);
                 let inner_types = infer_query_expression_types(&inner, input_types.clone());
                 let expression = Self::normalize_expression(expression, &inner_types);
-                let expression_type = infer_expression_type(&expression, &inner_types);
-                if expression_type == VariableType::UNDEF {
+                if infer_expression_type(&expression, &inner_types) == VariableType::UNDEF {
                     QueryExpression::empty()
                 } else {
                     Self::rewrite_term_filters(inner, expression, &inner_types, input_types)
@@ -300,11 +300,15 @@ impl Optimizer {
             true
         };
         let mut variables = Vec::new();
+        let mut projected = Vec::new();
         if merge_variables && collect_bgp_variables(&mut inner, &mut variables) {
             remove_conjuncts(&mut expression, merge);
-            for variable in variables {
-                if let Some(target) = aliases.get(variable) {
-                    variable.clone_from(target);
+            if !aliases.is_empty() {
+                for variable in variables {
+                    projected.push(variable.clone());
+                    if let Some(target) = aliases.get(variable) {
+                        variable.clone_from(target);
+                    }
                 }
             }
         }
@@ -340,6 +344,12 @@ impl Optimizer {
         // Restore both names for projections, other filters and enclosing patterns.
         for (variable, target) in aliases {
             inner = QueryExpression::extend(inner, variable, Expression::Variable(target));
+        }
+        // Check the restored aliases against incoming bindings.
+        if !projected.is_empty() {
+            projected.sort_unstable();
+            projected.dedup();
+            inner = QueryExpression::project(inner, projected);
         }
         QueryExpression::filter(inner, expression)
     }
@@ -716,15 +726,21 @@ impl Optimizer {
                         final_filters.push(filter);
                     }
                 }
+                let inner = Self::push_filters(
+                    *inner,
+                    inner_filters,
+                    &input_types.restricted_to(&variables),
+                );
+                let inner = match inner {
+                    // The outer projection supplies and checks every binding the inner one sees.
+                    QueryExpression::Project {
+                        inner: projected_inner,
+                        variables: inner_variables,
+                    } if variables.iter().all(|v| inner_variables.contains(v)) => *projected_inner,
+                    _ => inner,
+                };
                 QueryExpression::filter(
-                    QueryExpression::project(
-                        Self::push_filters(
-                            *inner,
-                            inner_filters,
-                            &input_types.restricted_to(&variables),
-                        ),
-                        variables,
-                    ),
+                    QueryExpression::project(inner, variables),
                     Expression::and_all(final_filters),
                 )
             }
@@ -1181,7 +1197,14 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                                 let bound = self
                                     .for_loop_plan(
                                         &to_reorder[i],
-                                        not_reordered[i].as_ref().filter(|_| all_data_based),
+                                        // A bushy hash plan may become an indexed lookup with
+                                        // a single outer row, even if its source lacks statistics.
+                                        not_reordered[i].as_ref().filter(|_| {
+                                            all_data_based
+                                                || (self.use_cost_model
+                                                    && left_rows <= 1
+                                                    && estimates[i].is_data_based)
+                                        }),
                                         input_types,
                                         &output_types,
                                     )
@@ -1516,46 +1539,53 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
 
     fn build_join_order(
         &self,
-        plan: Vec<(usize, bool)>,
+        plan: JoinPlan,
         operands: &[QueryExpression],
         originals: &mut [Option<QueryExpression>],
         input_types: &VariableTypes,
     ) -> QueryExpression {
-        let mut order = plan.into_iter();
-        let (first, _) = order.next().unwrap();
         let mut output = self.plan_join_operand(
-            operands[first].clone(),
-            originals[first].take(),
+            operands[plan.first].clone(),
+            originals[plan.first].take(),
             input_types,
         );
-        for (id, use_for_loop) in order {
-            // A quad pattern is always a valid lookup and has no nested joins to replan.
-            #[cfg(feature = "sep-0006")]
-            if use_for_loop && matches!(operands[id], QueryExpression::QuadPattern { .. }) {
-                output = QueryExpression::lateral(output, operands[id].clone());
-                continue;
-            }
+        for step in plan.steps {
+            let right = match step {
+                JoinStep::Hash(right) => {
+                    self.build_join_order(right, operands, originals, input_types)
+                }
+                JoinStep::ForLoop(id) => {
+                    let original = originals[id].take();
+                    #[cfg(feature = "sep-0006")]
+                    {
+                        // A quad pattern is always a valid lookup and has no nested joins to replan.
+                        if matches!(operands[id], QueryExpression::QuadPattern { .. }) {
+                            output = QueryExpression::lateral(output, operands[id].clone());
+                            continue;
+                        }
+                        let left_types = infer_query_expression_types(&output, input_types.clone());
+                        if let Some(bound) = self.for_loop_plan(
+                            &operands[id],
+                            original.as_ref(),
+                            input_types,
+                            &left_types,
+                        ) {
+                            output = QueryExpression::lateral(
+                                output,
+                                self.plan_for_loop_join_right(
+                                    bound.into_owned(),
+                                    original,
+                                    input_types,
+                                    &left_types,
+                                ),
+                            );
+                            continue;
+                        }
+                    }
+                    self.plan_join_operand(operands[id].clone(), original, input_types)
+                }
+            };
             let left_types = infer_query_expression_types(&output, input_types.clone());
-            let original = originals[id].take();
-            #[cfg(feature = "sep-0006")]
-            if use_for_loop
-                && let Some(bound) =
-                    self.for_loop_plan(&operands[id], original.as_ref(), input_types, &left_types)
-            {
-                output = QueryExpression::lateral(
-                    output,
-                    self.plan_for_loop_join_right(
-                        bound.into_owned(),
-                        original,
-                        input_types,
-                        &left_types,
-                    ),
-                );
-                continue;
-            }
-            #[cfg(not(feature = "sep-0006"))]
-            let _: bool = use_for_loop;
-            let right = self.plan_join_operand(operands[id].clone(), original, input_types);
             let right_types = infer_query_expression_types(&right, input_types.clone());
             let left_rows = estimate(&output, input_types, self.statistics).rows;
             let right_rows = estimate(&right, input_types, self.statistics).rows;
@@ -1611,15 +1641,33 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
     }
 }
 
-const MAX_DP_OPERANDS: usize = 10;
+// Keep long left-deep plans iterative. Only a hash join may have a whole
+// independently planned subtree on its right.
+struct JoinPlan {
+    first: usize,
+    steps: Vec<JoinStep>,
+}
 
-// Component-local positions keep the written order for tie-breaking. Only the
-// winning order is converted back to operand ids.
-#[derive(Clone, Copy)]
-struct SubsetPlan {
-    order: [u8; MAX_DP_OPERANDS],
-    for_loops: usize,
-    estimate: Estimate,
+enum JoinStep {
+    Hash(JoinPlan),
+    ForLoop(usize),
+}
+
+impl JoinPlan {
+    fn new(first: usize) -> Self {
+        Self {
+            first,
+            steps: Vec::new(),
+        }
+    }
+
+    fn add_operand(&mut self, id: usize, use_for_loop: bool) {
+        self.steps.push(if use_for_loop {
+            JoinStep::ForLoop(id)
+        } else {
+            JoinStep::Hash(Self::new(id))
+        });
+    }
 }
 
 struct BoundJoinEstimates<'a> {
@@ -1640,14 +1688,6 @@ impl<'a> BoundJoinEstimates<'a> {
     }
 }
 
-enum SubsetLookup<'a> {
-    Quad {
-        keys: Vec<usize>,
-        estimates: Vec<Option<Estimate>>,
-    },
-    Other(BoundJoinEstimates<'a>),
-}
-
 struct JoinOrderSearch<'a, 's, S: ?Sized> {
     reorderer: &'a JoinReorderer<'s, S>,
     operands: &'a [QueryExpression],
@@ -1658,9 +1698,9 @@ struct JoinOrderSearch<'a, 's, S: ?Sized> {
 }
 
 impl<S: Statistics + ?Sized> JoinOrderSearch<'_, '_, S> {
-    fn search(&self, component: &[usize]) -> Option<Vec<(usize, bool)>> {
-        if component.len() <= MAX_DP_OPERANDS {
-            return self.search_subsets(component);
+    fn search(&self, component: &[usize]) -> Option<JoinPlan> {
+        if component.len() <= dpccp::MAX_DP_OPERANDS {
+            return dpccp::search(self, component);
         }
         // Medium components try each starting operand. Limit larger components
         // to one greedy search, starting from the smallest operand.
@@ -1679,16 +1719,16 @@ impl<S: Statistics + ?Sized> JoinOrderSearch<'_, '_, S> {
             .collect::<Vec<_>>();
         let mut best = None;
         for &start in starts {
-            let mut order = vec![(start, false)];
+            let mut order = JoinPlan::new(start);
             let mut types = self.types[start].clone();
             let mut left = self.estimates[start];
             let mut used = component.iter().map(|&id| id == start).collect::<Vec<_>>();
-            while order.len() < component.len() {
+            for step in 1..component.len() {
                 if !left.is_data_based {
                     return None;
                 }
-                let left_is_values = order.len() == 1
-                    && matches!(self.operands[start], QueryExpression::Values { .. });
+                let left_is_values =
+                    step == 1 && matches!(self.operands[start], QueryExpression::Values { .. });
                 let mut next: Option<(usize, Estimate, bool)> = None;
                 for (i, &id) in component.iter().enumerate() {
                     if used[i] {
@@ -1708,7 +1748,7 @@ impl<S: Statistics + ?Sized> JoinOrderSearch<'_, '_, S> {
                 }
                 let (i, estimate, use_for_loop) = next?;
                 used[i] = true;
-                order.push((component[i], use_for_loop));
+                order.add_operand(component[i], use_for_loop);
                 types.intersect_with(self.types[component[i]].clone());
                 left = estimate;
             }
@@ -1717,137 +1757,6 @@ impl<S: Statistics + ?Sized> JoinOrderSearch<'_, '_, S> {
             }
         }
         best.map(|(_, order)| order)
-    }
-
-    // Keep one cheapest plan per connected subset. Each extension adds an
-    // operand sharing at least one join key with the subset.
-    fn search_subsets(&self, component: &[usize]) -> Option<Vec<(usize, bool)>> {
-        let mut best = vec![None; 1 << component.len()];
-        let mut lookups = Vec::with_capacity(component.len());
-        for (i, &id) in component.iter().enumerate() {
-            let mut order = [0; MAX_DP_OPERANDS];
-            order[0] = u8::try_from(i).unwrap();
-            best[1 << i] = Some(SubsetPlan {
-                order,
-                for_loops: 0,
-                estimate: self.estimates[id],
-            });
-
-            lookups.push(self.subset_lookup(component, id));
-        }
-        for subset in 1..best.len() - 1 {
-            let Some(left) = best[subset] else {
-                continue;
-            };
-            if !left.estimate.is_data_based {
-                return None;
-            }
-            let len = subset.count_ones() as usize;
-            let first = component[usize::from(left.order[0])];
-            let left_is_values =
-                len == 1 && matches!(self.operands[first], QueryExpression::Values { .. });
-            // Only reconstruct the type map on a cache miss or for a complex operand.
-            let types = OnceCell::new();
-            let left_types = || {
-                if len == 1 {
-                    return &self.types[first];
-                }
-                types.get_or_init(|| {
-                    let mut types = self.types[first].clone();
-                    for &i in &left.order[1..len] {
-                        types.intersect_with(self.types[component[usize::from(i)]].clone());
-                    }
-                    types
-                })
-            };
-            for (i, lookup) in lookups.iter_mut().enumerate() {
-                if subset & (1 << i) != 0 {
-                    continue;
-                }
-                let id = component[i];
-                let (key_count, bound) = match lookup {
-                    SubsetLookup::Quad { keys, estimates } => {
-                        let mut mask = 0_usize;
-                        for (k, providers) in keys.iter().enumerate() {
-                            if providers & subset != 0 {
-                                mask |= 1 << k;
-                            }
-                        }
-                        if mask == 0 {
-                            continue;
-                        }
-                        let bound = cfg!(feature = "sep-0006").then(|| {
-                            *estimates[mask].get_or_insert_with(|| {
-                                estimate(
-                                    &self.operands[id],
-                                    left_types(),
-                                    self.reorderer.statistics,
-                                )
-                            })
-                        });
-                        (mask.count_ones() as usize, bound)
-                    }
-                    SubsetLookup::Other(cache) => {
-                        let key_count =
-                            join_keys(left_types(), &self.types[id], self.input_types).count();
-                        if key_count == 0 {
-                            continue;
-                        }
-                        (key_count, self.bound_estimate(id, left_types(), cache))
-                    }
-                };
-                let (estimate, use_for_loop) =
-                    left.estimate
-                        .join(self.estimates[id], key_count, bound, left_is_values)?;
-                let mut order = left.order;
-                order[len] = u8::try_from(i).unwrap();
-                let entry = &mut best[subset | (1 << i)];
-                if entry.is_none_or(|old| (estimate.cost, order) < (old.estimate.cost, old.order)) {
-                    *entry = Some(SubsetPlan {
-                        order,
-                        for_loops: left.for_loops | (usize::from(use_for_loop) << i),
-                        estimate,
-                    });
-                }
-            }
-        }
-        let plan = best.pop()??;
-        Some(
-            plan.order[..component.len()]
-                .iter()
-                .map(|&i| (component[usize::from(i)], plan.for_loops & (1 << i) != 0))
-                .collect(),
-        )
-    }
-
-    fn subset_lookup(&self, component: &[usize], id: usize) -> SubsetLookup<'_> {
-        if matches!(self.operands[id], QueryExpression::QuadPattern { .. }) {
-            // Quad estimates only depend on which variables are bound. For each
-            // key, record the subset of operands that guarantee a binding.
-            let mut keys = Vec::new();
-            for (v, t) in self.types[id].iter() {
-                if t.undef || !self.input_types.get(v).undef {
-                    continue;
-                }
-                let mut providers = 0;
-                for (j, &other) in component.iter().enumerate() {
-                    if id != other && !self.types[other].get(v).undef {
-                        providers |= 1 << j;
-                    }
-                }
-                if providers != 0 {
-                    keys.push(providers);
-                }
-            }
-            // Nested triple terms can introduce more than four variables.
-            if keys.len() <= 4 {
-                return SubsetLookup::Quad {
-                    estimates: vec![None; 1 << keys.len()],
-                    keys,
-                };
-            }
-        }
-        SubsetLookup::Other(BoundJoinEstimates::new(&self.operands[id]))
     }
 
     fn bound_estimate(

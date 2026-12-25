@@ -1443,7 +1443,7 @@ mod tests {
     }
 
     #[test]
-    fn same_term_join_respects_substitutions_in_exists() {
+    fn same_term_join_respects_substitutions() {
         let dataset = Dataset::from_iter(["urn:p", "urn:q"].map(|predicate| {
             Quad::new(
                 NamedNode::new_unchecked("urn:s"),
@@ -1452,33 +1452,63 @@ mod tests {
                 GraphName::DefaultGraph,
             )
         }));
+        let pattern = "?a <urn:p> ?x . ?b <urn:q> ?y . FILTER(sameTerm(?a, ?b))";
+        for pattern in [pattern.to_owned(), format!("FILTER EXISTS {{ {pattern} }}")] {
+            let query = SparqlParser::new()
+                .parse_query(&format!("SELECT ?a ?b WHERE {{ {pattern} }}"))
+                .unwrap();
+            for variable in ["a", "b"] {
+                for (value, expected) in [("urn:s", true), ("urn:other", false)] {
+                    let results = QueryEvaluator::new()
+                        .prepare(&query)
+                        .substitute_variable(
+                            Variable::new_unchecked(variable),
+                            NamedNode::new_unchecked(value),
+                        )
+                        .execute(&dataset)
+                        .unwrap();
+                    let QueryResults::Solutions(mut solutions) = results else {
+                        unreachable!()
+                    };
+                    assert_eq!(
+                        solutions.next().transpose().unwrap().is_some(),
+                        expected,
+                        "{pattern} with ?{variable} = <{value}>"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn variable_bind_in_exists_with_substituted_target() {
         let query = SparqlParser::new()
             .parse_query(
-                "SELECT ?a ?b WHERE {
+                "SELECT ?b WHERE {
+                    VALUES ?a { <urn:value> }
                     FILTER EXISTS {
-                        ?a <urn:p> ?x .
-                        ?b <urn:q> ?y .
-                        FILTER(sameTerm(?a, ?b))
+                        BIND(?a AS ?b)
+                        FILTER(sameTerm(?b, <urn:value>))
                     }
                 }",
             )
             .unwrap();
-        for variable in ["a", "b"] {
-            for (value, expected) in [("urn:s", true), ("urn:other", false)] {
-                let results = QueryEvaluator::new()
-                    .prepare(&query)
-                    .substitute_variable(
-                        Variable::new_unchecked(variable),
-                        NamedNode::new_unchecked(value),
-                    )
-                    .execute(&dataset)
-                    .unwrap();
-                let QueryResults::Solutions(mut solutions) = results else {
-                    unreachable!()
-                };
-                assert_eq!(solutions.next().transpose().unwrap().is_some(), expected);
-            }
-        }
+        let dataset = Dataset::new();
+        let results = QueryEvaluator::new()
+            .prepare(&query)
+            .substitute_variable(
+                Variable::new_unchecked("b"),
+                NamedNode::new_unchecked("urn:other"),
+            )
+            .execute(&dataset)
+            .unwrap();
+        let QueryResults::Solutions(mut solutions) = results else {
+            unreachable!()
+        };
+        assert_eq!(
+            solutions.next().unwrap().unwrap().get("b"),
+            Some(&NamedNode::new_unchecked("urn:other").into())
+        );
     }
 
     #[test]

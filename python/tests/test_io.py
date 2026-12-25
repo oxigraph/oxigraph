@@ -1,4 +1,3 @@
-import sys
 import unittest
 from io import BytesIO, StringIO, UnsupportedOperation
 from tempfile import NamedTemporaryFile, TemporaryFile
@@ -130,9 +129,8 @@ class TestParse(unittest.TestCase):
             self.assertEqual(ctx.exception.filename, fp.name)
             self.assertEqual(ctx.exception.lineno, 2)
             self.assertEqual(ctx.exception.offset, 7)
-            if sys.version_info >= (3, 10):
-                self.assertEqual(ctx.exception.end_lineno, 2)
-                self.assertEqual(ctx.exception.end_offset, 10)
+            self.assertEqual(ctx.exception.end_lineno, 2)
+            self.assertEqual(ctx.exception.end_offset, 10)
 
     def test_parse_without_named_graphs(self) -> None:
         with self.assertRaises(SyntaxError) as _:
@@ -256,9 +254,8 @@ class TestParseQuerySolutions(unittest.TestCase):
             self.assertEqual(ctx.exception.filename, fp.name)
             self.assertEqual(ctx.exception.lineno, 1)
             self.assertEqual(ctx.exception.offset, 2)
-            if sys.version_info >= (3, 10):
-                self.assertEqual(ctx.exception.end_lineno, 1)
-                self.assertEqual(ctx.exception.end_offset, 3)
+            self.assertEqual(ctx.exception.end_lineno, 1)
+            self.assertEqual(ctx.exception.end_offset, 3)
 
     def test_parse_syntax_error_tsv(self) -> None:
         with NamedTemporaryFile() as fp:
@@ -270,6 +267,5 @@ class TestParseQuerySolutions(unittest.TestCase):
             self.assertEqual(ctx.exception.filename, fp.name)
             self.assertEqual(ctx.exception.lineno, 2)
             self.assertEqual(ctx.exception.offset, 3)
-            if sys.version_info >= (3, 10):
-                self.assertEqual(ctx.exception.end_lineno, 2)
-                self.assertEqual(ctx.exception.end_offset, 9)
+            self.assertEqual(ctx.exception.end_lineno, 2)
+            self.assertEqual(ctx.exception.end_offset, 9)

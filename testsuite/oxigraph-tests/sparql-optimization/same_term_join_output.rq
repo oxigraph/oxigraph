@@ -1,6 +1,0 @@
-PREFIX ex: <http://example.com/>
-SELECT ?a ?b ?x ?y WHERE {
-    ?a ex:left ?x .
-    ?a ex:right ?y .
-    BIND(?a AS ?b)
-}

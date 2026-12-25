@@ -16,7 +16,6 @@ use std::fs::File;
 use std::io::{self, BufWriter, Cursor, Read, Write};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 /// Parses RDF graph and dataset serialization formats.
 ///
@@ -622,46 +621,21 @@ pub fn lookup_rdf_format(format: Option<PyRdfFormat>, path: Option<&Path>) -> Py
 
 pub fn map_parse_error(error: RdfParseError, file_path: Option<PathBuf>) -> PyErr {
     match error {
-        RdfParseError::Syntax(error) => {
-            // Python 3.9 does not support end line and end column
-            if python_version() >= (3, 10) {
-                let params = if let Some(location) = error.location() {
-                    (
-                        file_path.map(PathBuf::into_os_string),
-                        Some(location.start.line + 1),
-                        Some(location.start.column + 1),
-                        None::<Vec<u8>>,
-                        Some(location.end.line + 1),
-                        Some(location.end.column + 1),
-                    )
-                } else {
-                    (None, None, None, None, None, None)
-                };
-                PySyntaxError::new_err((error.to_string(), params))
+        RdfParseError::Syntax(error) => PySyntaxError::new_err((
+            error.to_string(),
+            if let Some(location) = error.location() {
+                (
+                    file_path.map(PathBuf::into_os_string),
+                    Some(location.start.line + 1),
+                    Some(location.start.column + 1),
+                    None::<Vec<u8>>,
+                    Some(location.end.line + 1),
+                    Some(location.end.column + 1),
+                )
             } else {
-                let params = if let Some(location) = error.location() {
-                    (
-                        file_path.map(PathBuf::into_os_string),
-                        Some(location.start.line + 1),
-                        Some(location.start.column + 1),
-                        None::<Vec<u8>>,
-                    )
-                } else {
-                    (None, None, None, None)
-                };
-                PySyntaxError::new_err((error.to_string(), params))
-            }
-        }
+                (None, None, None, None, None, None)
+            },
+        )),
         RdfParseError::Io(error) => error.into(),
     }
-}
-
-pub fn python_version() -> (u8, u8) {
-    static VERSION: OnceLock<(u8, u8)> = OnceLock::new();
-    *VERSION.get_or_init(|| {
-        Python::attach(|py| {
-            let v = py.version_info();
-            (v.major, v.minor)
-        })
-    })
 }

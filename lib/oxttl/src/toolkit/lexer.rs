@@ -2,7 +2,8 @@ use crate::toolkit::error::{TextPosition, TurtleSyntaxError};
 use memchr::{memchr2, memchr2_iter};
 use std::cmp::{max, min};
 use std::io::{self, Read};
-use std::ops::{Range, RangeInclusive};
+use std::ops;
+use std::range::Range;
 #[cfg(feature = "async-tokio")]
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -33,17 +34,17 @@ pub struct TokenRecognizerError {
     pub message: String,
 }
 
-impl<S: Into<String>> From<(Range<usize>, S)> for TokenRecognizerError {
-    fn from((location, message): (Range<usize>, S)) -> Self {
+impl<S: Into<String>> From<(ops::Range<usize>, S)> for TokenRecognizerError {
+    fn from((location, message): (ops::Range<usize>, S)) -> Self {
         Self {
-            location,
+            location: location.into(),
             message: message.into(),
         }
     }
 }
 
-impl<S: Into<String>> From<(RangeInclusive<usize>, S)> for TokenRecognizerError {
-    fn from((location, message): (RangeInclusive<usize>, S)) -> Self {
+impl<S: Into<String>> From<(ops::RangeInclusive<usize>, S)> for TokenRecognizerError {
+    fn from((location, message): (ops::RangeInclusive<usize>, S)) -> Self {
         (*location.start()..*location.end() + 1, message).into()
     }
 }
@@ -91,7 +92,10 @@ impl<R: TokenRecognizer> Lexer<R> {
                 read,
                 Some(Ok((
                     TokenOrLineJump::LineJump,
-                    self.position..self.position,
+                    Range {
+                        start: self.position,
+                        end: self.position,
+                    },
                 ))),
             );
         }
@@ -139,7 +143,10 @@ impl<R: TokenRecognizer> Lexer<R> {
                     .map(|token| {
                         (
                             TokenOrLineJump::Token(token),
-                            previous_position..self.position,
+                            Range {
+                                start: previous_position,
+                                end: self.position,
+                            },
                         )
                     })
                     .map_err(|e| {
@@ -171,14 +178,17 @@ impl<R: TokenRecognizer> Lexer<R> {
         if end_extra_line_jumps == 0 {
             end_last_line_size += previous_position.column;
         }
-        TextPosition {
-            line: previous_position.line + start_extra_line_jumps,
-            column: start_last_line_size,
-            offset: previous_position.offset + u64::try_from(offset_range.start).unwrap(),
-        }..TextPosition {
-            line: previous_position.line + end_extra_line_jumps,
-            column: end_last_line_size,
-            offset: previous_position.offset + u64::try_from(offset_range.end).unwrap(),
+        Range {
+            start: TextPosition {
+                line: previous_position.line + start_extra_line_jumps,
+                column: start_last_line_size,
+                offset: previous_position.offset + u64::try_from(offset_range.start).unwrap(),
+            },
+            end: TextPosition {
+                line: previous_position.line + end_extra_line_jumps,
+                column: end_last_line_size,
+                offset: previous_position.offset + u64::try_from(offset_range.end).unwrap(),
+            },
         }
     }
 
@@ -312,13 +322,7 @@ impl GrowableBuffer {
     }
 
     pub fn extend_from_reader(&mut self, read: &mut impl Read) -> io::Result<()> {
-        self.prepare_buffer_for_read()?;
-
-        // Read data from the reader into the buffer from the
-        // lower bound until the end
-        let bytes_read = read.read(&mut self.buffer[self.end_offset..])?;
-        // Shrink the data to the length of the data read
-        // minus any padding 0s present from the previous resize
+        let bytes_read = read.read(self.prepare_buffer_for_read()?)?;
         self.end_offset += bytes_read;
         self.is_ending = bytes_read == 0;
         Ok(())
@@ -329,22 +333,16 @@ impl GrowableBuffer {
         &mut self,
         read: &mut (impl AsyncRead + Unpin),
     ) -> io::Result<()> {
-        self.prepare_buffer_for_read()?;
-
-        // Read data from the reader into the buffer from the
-        // lower bound until the end
-        let bytes_read = read.read(&mut self.buffer[self.end_offset..]).await?;
-        // Shrink the data to the length of the data read
-        // minus any padding 0s present from the previous resize
+        let bytes_read = read.read(self.prepare_buffer_for_read()?).await?;
         self.end_offset += bytes_read;
         self.is_ending = bytes_read == 0;
         Ok(())
     }
 
-    fn prepare_buffer_for_read(&mut self) -> io::Result<()> {
+    fn prepare_buffer_for_read(&mut self) -> io::Result<&mut [u8]> {
         self.shift_buffer();
 
-        if self.buffer.len() >= self.max_buffer_size {
+        if self.end_offset >= self.max_buffer_size {
             return Err(io::Error::new(
                 io::ErrorKind::OutOfMemory,
                 format!(
@@ -354,35 +352,19 @@ impl GrowableBuffer {
             ));
         }
 
-        let upper_bound = self.resized_buffer_len();
-        // Fill the buffer until the upper bound with 0s
-        if self.buffer.len() < upper_bound {
-            self.buffer.resize(upper_bound, 0);
-
-            // We keep extending to have as much space as available without reallocation
-            if self.buffer.len() < self.buffer.capacity() {
-                self.buffer.resize(self.buffer.capacity(), 0);
-            }
+        if self.end_offset == self.buffer.len() {
+            let new_len = min(
+                self.max_buffer_size,
+                max(
+                    self.end_offset.saturating_add(self.min_buffer_size),
+                    self.end_offset.saturating_mul(2),
+                ),
+            );
+            self.buffer.reserve_exact(new_len - self.buffer.len());
+            self.buffer.resize(new_len, 0);
         }
 
-        Ok(())
-    }
-
-    // Return the new size for a buffer which exponentially grows in size
-    fn resized_buffer_len(&self) -> usize {
-        // Each one of these expressions will at least double the
-        // size of the buffer, but in such a way that will not
-        // exceed the maximum buffer size or allocate under the minimum buffer size.
-        min(
-            self.max_buffer_size,
-            // We take the max here to ensure that
-            // the buffer always has at least the size of the
-            // data plus the minimum buffer size
-            max(
-                self.end_offset + self.min_buffer_size,
-                self.end_offset.saturating_mul(2),
-            ),
-        )
+        Ok(&mut self.buffer[self.end_offset..])
     }
 
     fn shift_buffer(&mut self) {

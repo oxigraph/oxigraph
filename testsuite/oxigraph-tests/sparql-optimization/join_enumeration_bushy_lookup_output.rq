@@ -1,0 +1,12 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    { SELECT DISTINCT ?x WHERE { ?v ex:left ?x } LIMIT 1 }
+    LATERAL {
+        { ?other ex:right ?x } UNION {
+            ?a ex:left ?x .
+            ?a ex:link ?key .
+            ?b ex:link ?key .
+            ?b ex:right ?y .
+        }
+    }
+}

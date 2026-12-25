@@ -1,0 +1,11 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?s ex:selected true .
+    ?s ex:right ?label .
+    ?s ex:link ?value .
+
+    ?a ex:left "a" .
+    ?a ex:link ?key .
+    ?b ex:right "b" .
+    ?b ex:link ?key .
+}

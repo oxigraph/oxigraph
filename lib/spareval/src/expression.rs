@@ -20,7 +20,7 @@ use sparopt::algebra::{Expression, QueryExpression};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::ops::RangeInclusive;
+use std::range::RangeInclusive;
 use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -83,7 +83,7 @@ pub enum ExpressionEvaluationError<C> {
     #[error("The function {0} is not supported")]
     UnsupportedFunction(NamedNode),
     /// The given function arity is not supported
-    #[error("The function {name} requires between {} and {} arguments, but {actual} were given", .expected.start(), .expected.end())]
+    #[error("The function {name} requires between {} and {} arguments, but {actual} were given", .expected.start, .expected.last)]
     UnsupportedFunctionArity {
         name: NamedNode,
         expected: RangeInclusive<usize>,
@@ -1010,7 +1010,7 @@ where
                     _ => {
                         return Err(ExpressionEvaluationError::UnsupportedFunctionArity {
                             name: function.clone(),
-                            expected: 2..=3,
+                            expected: RangeInclusive { start: 2, last: 3 },
                             actual: parameters.len(),
                         });
                     }
@@ -1066,7 +1066,7 @@ where
                     _ => {
                         return Err(ExpressionEvaluationError::UnsupportedFunctionArity {
                             name: function.clone(),
-                            expected: 3..=4,
+                            expected: RangeInclusive { start: 3, last: 4 },
                             actual: parameters.len(),
                         });
                     }
@@ -1680,7 +1680,7 @@ where
                     _ => {
                         return Err(ExpressionEvaluationError::UnsupportedFunctionArity {
                             name: function.clone(),
-                            expected: 2..=3,
+                            expected: RangeInclusive { start: 2, last: 3 },
                             actual: parameters.len(),
                         });
                     }
@@ -2985,7 +2985,7 @@ fn extract_parameters<'a, E, const N: usize>(
         .try_into()
         .map_err(|_| ExpressionEvaluationError::UnsupportedFunctionArity {
             name: function_name.clone(),
-            expected: N..=N,
+            expected: RangeInclusive { start: N, last: N },
             actual: parameters.len(),
         })
 }

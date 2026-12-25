@@ -2,7 +2,7 @@ use crate::toolkit::error::{TurtleParseError, TurtleSyntaxError};
 use crate::toolkit::lexer::{GrowableBuffer, Lexer, TokenOrLineJump, TokenRecognizer};
 use crate::{MIN_BUFFER_SIZE, TextPosition};
 use std::io::Read;
-use std::ops::Range;
+use std::range::Range;
 #[cfg(feature = "async-tokio")]
 use tokio::io::AsyncRead;
 
@@ -143,7 +143,10 @@ impl<RR: RuleRecognizer> Parser<RR> {
                     for error in errors {
                         Self::add_syntax_error(
                             &error,
-                            self.last_location..self.last_location,
+                            Range {
+                                start: self.last_location,
+                                end: self.last_location,
+                            },
                             token_content,
                             &mut self.errors,
                         );
@@ -166,7 +169,7 @@ impl<RR: RuleRecognizer> Parser<RR> {
                         for error in errors {
                             Self::add_syntax_error(
                                 &error,
-                                token_location.clone(),
+                                token_location,
                                 token_content,
                                 &mut self.errors,
                             );

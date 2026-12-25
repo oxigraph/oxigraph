@@ -1,7 +1,7 @@
 use json_event_parser::{JsonParseError, JsonSyntaxError};
 use oxiri::IriParseError;
 use std::fmt::Formatter;
-use std::ops::Range;
+use std::range::Range;
 use std::{fmt, io};
 
 /// Error returned during JSON-LD parsing.
@@ -63,7 +63,10 @@ impl JsonLdSyntaxError {
         match &self.0 {
             SyntaxErrorKind::Json(e) => {
                 let location = e.location();
-                Some(location.start.into()..location.end.into())
+                Some(Range {
+                    start: location.start.into(),
+                    end: location.end.into(),
+                })
             }
             SyntaxErrorKind::Msg { .. } => None,
         }
