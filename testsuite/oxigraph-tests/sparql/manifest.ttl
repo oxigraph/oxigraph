@@ -37,6 +37,7 @@
     :order_numeric_values
     :order_durations
     :cast_string_whitespace
+    :hash_functions
     :nested_anonymous
     :unbound_variable_in_subquery
     :one_or_more_shared
@@ -509,6 +510,11 @@
     mf:name "Casting a string ignores leading and trailing whitespace" ;
     mf:action [ qt:query <cast_string_whitespace.rq> ] ;
     mf:result <cast_string_whitespace.srx> .
+
+:hash_functions rdf:type mf:QueryEvaluationTest ;
+    mf:name "MD5, SHA1, SHA256, SHA384 and SHA512 hash functions" ;
+    mf:action [ qt:query <hash_functions.rq> ] ;
+    mf:result <hash_functions.srx> .
 
 :count_skips_errors rdf:type mf:QueryEvaluationTest ;
     mf:name "COUNT of an expression skips the solutions where the expression is an error" ;
