@@ -1,7 +1,6 @@
 import copy
 import math
 import pickle
-import sys
 import unittest
 
 from pyoxigraph import (
@@ -25,22 +24,6 @@ RDF_LANG_STRING = NamedNode("http://www.w3.org/1999/02/22-rdf-syntax-ns#langStri
 RDF_DIR_LANG_STRING = NamedNode("http://www.w3.org/1999/02/22-rdf-syntax-ns#dirLangString")
 
 
-def match_works(test: unittest.TestCase, matched_value: str, constraint: str) -> None:
-    """Hack for Python < 3.10 compatibility"""
-    if sys.version_info < (3, 10):
-        return test.skipTest("match has been introduced by Python 3.10")
-    found = True
-    exec(  # noqa: S102
-        f"""
-match {matched_value}:
-    case {constraint}:
-        found = True
-"""
-    )
-    test.assertTrue(found)
-    return None
-
-
 class TestNamedNode(unittest.TestCase):
     def test_constructor(self) -> None:
         self.assertEqual(NamedNode("http://foo").value, "http://foo")
@@ -59,10 +42,18 @@ class TestNamedNode(unittest.TestCase):
         self.assertEqual(copy.deepcopy(node), node)
 
     def test_basic_match(self) -> None:
-        match_works(self, 'NamedNode("http://foo")', 'NamedNode("http://foo")')
+        match NamedNode("http://foo"):
+            case NamedNode("http://foo"):
+                pass
+            case _:
+                self.fail("Expected NamedNode pattern to match")
 
     def test_wildcard_match(self) -> None:
-        match_works(self, 'NamedNode("http://foo")', "NamedNode(x)")
+        match NamedNode("http://foo"):
+            case NamedNode(_):
+                pass
+            case _:
+                self.fail("Expected NamedNode pattern to match")
 
 
 class TestBlankNode(unittest.TestCase):
@@ -91,10 +82,18 @@ class TestBlankNode(unittest.TestCase):
         self.assertEqual(copy.deepcopy(auto), auto)
 
     def test_basic_match(self) -> None:
-        match_works(self, 'BlankNode("foo")', 'BlankNode("foo")')
+        match BlankNode("foo"):
+            case BlankNode("foo"):
+                pass
+            case _:
+                self.fail("Expected BlankNode pattern to match")
 
     def test_wildcard_match(self) -> None:
-        match_works(self, 'BlankNode("foo")', "BlankNode(x)")
+        match BlankNode("foo"):
+            case BlankNode(_):
+                pass
+            case _:
+                self.fail("Expected BlankNode pattern to match")
 
 
 class TestLiteral(unittest.TestCase):
@@ -171,24 +170,38 @@ class TestLiteral(unittest.TestCase):
         self.assertEqual(copy.deepcopy(number), number)
 
     def test_basic_match(self) -> None:
-        match_works(self, 'Literal("foo", language="en")', 'Literal("foo", language="en")')
-        match_works(
-            self,
-            'Literal("foo", language="en", direction=BaseDirection.RTL)',
-            'Literal("foo", language="en", direction=BaseDirection.RTL)',
-        )
-        match_works(
-            self,
-            'Literal("1", datatype=XSD_INTEGER)',
-            'Literal("1", datatype=NamedNode("http://www.w3.org/2001/XMLSchema#integer"))',
-        )
+        match Literal("foo", language="en"):
+            case Literal("foo", language="en"):
+                pass
+            case _:
+                self.fail("Expected Literal pattern to match")
+        match Literal("foo", language="en", direction=BaseDirection.RTL):
+            case Literal("foo", language="en", direction=BaseDirection.RTL):
+                pass
+            case _:
+                self.fail("Expected Literal pattern to match")
+        match Literal("1", datatype=XSD_INTEGER):
+            case Literal("1", datatype=NamedNode("http://www.w3.org/2001/XMLSchema#integer")):
+                pass
+            case _:
+                self.fail("Expected Literal pattern to match")
 
     def test_wildcard_match(self) -> None:
-        match_works(self, 'Literal("foo", language="en")', "Literal(v, language=l)")
-        match_works(
-            self, 'Literal("foo", language="en", direction=BaseDirection.RTL)', "Literal(v, language=l, direction=d)"
-        )
-        match_works(self, 'Literal("1", datatype=XSD_INTEGER)', "Literal(v, datatype=d)")
+        match Literal("foo", language="en"):
+            case Literal(_, language=_):
+                pass
+            case _:
+                self.fail("Expected Literal pattern to match")
+        match Literal("foo", language="en", direction=BaseDirection.RTL):
+            case Literal(_, language=_, direction=_):
+                pass
+            case _:
+                self.fail("Expected Literal pattern to match")
+        match Literal("1", datatype=XSD_INTEGER):
+            case Literal(_, datatype=_):
+                pass
+            case _:
+                self.fail("Expected Literal pattern to match")
 
 
 class TestBaseDirection(unittest.TestCase):
@@ -210,10 +223,18 @@ class TestBaseDirection(unittest.TestCase):
         self.assertEqual(copy.deepcopy(v), v)
 
     def test_basic_match(self) -> None:
-        match_works(self, 'BaseDirection("rtl")', 'BaseDirection("rtl")')
+        match BaseDirection("rtl"):
+            case BaseDirection("rtl"):
+                pass
+            case _:
+                self.fail("Expected BaseDirection pattern to match")
 
     def test_wildcard_match(self) -> None:
-        match_works(self, 'BaseDirection("rtl")', "BaseDirection(x)")
+        match BaseDirection("rtl"):
+            case BaseDirection(_):
+                pass
+            case _:
+                self.fail("Expected BaseDirection pattern to match")
 
 
 class TestTriple(unittest.TestCase):
@@ -322,12 +343,13 @@ class TestTriple(unittest.TestCase):
         self.assertEqual(copy.deepcopy(triple), triple)
 
     def test_match(self) -> None:
-        match_works(
-            self,
-            'Triple(NamedNode("http://example.com/s"), NamedNode("http://example.com/p"), '
-            'NamedNode("http://example.com/o"))',
-            'Triple(NamedNode("http://example.com/s"), NamedNode(p), o)',
-        )
+        match Triple(
+            NamedNode("http://example.com/s"), NamedNode("http://example.com/p"), NamedNode("http://example.com/o")
+        ):
+            case Triple(NamedNode("http://example.com/s"), NamedNode(_), _):
+                pass
+            case _:
+                self.fail("Expected Triple pattern to match")
 
 
 class TestDefaultGraph(unittest.TestCase):
@@ -341,7 +363,11 @@ class TestDefaultGraph(unittest.TestCase):
         self.assertEqual(copy.deepcopy(DefaultGraph()), DefaultGraph())
 
     def test_match(self) -> None:
-        match_works(self, "DefaultGraph()", "DefaultGraph()")
+        match DefaultGraph():
+            case DefaultGraph():
+                pass
+            case _:
+                self.fail("Expected DefaultGraph pattern to match")
 
 
 class TestQuad(unittest.TestCase):
@@ -426,12 +452,16 @@ class TestQuad(unittest.TestCase):
         self.assertEqual(copy.deepcopy(quad), quad)
 
     def test_match(self) -> None:
-        match_works(
-            self,
-            'Quad(NamedNode("http://example.com/s"), NamedNode("http://example.com/p"), '
-            'NamedNode("http://example.com/o"), NamedNode("http://example.com/g"))',
-            'Quad(NamedNode("http://example.com/s"), NamedNode(p), o, NamedNode("http://example.com/g"))',
-        )
+        match Quad(
+            NamedNode("http://example.com/s"),
+            NamedNode("http://example.com/p"),
+            NamedNode("http://example.com/o"),
+            NamedNode("http://example.com/g"),
+        ):
+            case Quad(NamedNode("http://example.com/s"), NamedNode(_), _, NamedNode("http://example.com/g")):
+                pass
+            case _:
+                self.fail("Expected Quad pattern to match")
 
 
 class TestDataset(unittest.TestCase):
@@ -474,10 +504,18 @@ class TestVariable(unittest.TestCase):
         self.assertEqual(copy.deepcopy(v), v)
 
     def test_basic_match(self) -> None:
-        match_works(self, 'Variable("foo")', 'Variable("foo")')
+        match Variable("foo"):
+            case Variable("foo"):
+                pass
+            case _:
+                self.fail("Expected Variable pattern to match")
 
     def test_wildcard_match(self) -> None:
-        match_works(self, 'Variable("foo")', "Variable(x)")
+        match Variable("foo"):
+            case Variable(_):
+                pass
+            case _:
+                self.fail("Expected Variable pattern to match")
 
 
 if __name__ == "__main__":

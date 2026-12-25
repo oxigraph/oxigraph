@@ -10,6 +10,7 @@
 - RocksDB: `Store::update_statistics()` refreshes persisted statistics for SPARQL join ordering. `Store::optimize()` and `oxigraph optimize` also refresh them.
 
 ### Changed
+- PyOxigraph now requires Python 3.10 or later.
 - `sparopt`: use `VALUES` joins for IRI lists in `FILTER(?v IN (<iri1>, <iri2>, ...))` when a mandatory pattern can look up `?v`.
 - `sparopt`: reorder mandatory joins across `OPTIONAL` when the join cannot change which optional matches are found.
 - `sparopt`: use a shared variable to plan joins in basic graph patterns filtered by `sameTerm(?a, ?b)` or an equivalent `?a = ?b`.
@@ -23,6 +24,8 @@
 - `spargeo`: import GeoSPARQL ontology IRI constants from `spargeo::vocab::geosparql`.
 - SPARQL: when input sizes and bound lookups have usable estimates, the optimizer compares the estimated work of a hash join with repeated index lookups when planning joins and `OPTIONAL` patterns. It keeps the existing join heuristics when statistics or operator selectivity estimates are missing.
 - Rust: `TextPosition::column` in `oxttl`, `oxrdfio`, `spargebra`, and `sparesults` counts UTF-8 bytes from the start of the line. This replaces code-point columns in the previous parsers.
+- Rust: syntax error `location()` methods in `oxjsonld`, `oxrdfio`, `oxttl`, `sparesults`, and `spargebra` now return `std::range::Range` in place of `std::ops::Range`.
+- `spareval` uses `std::range::RangeInclusive` for `QueryEvaluationError::UnsupportedFunctionArity::expected`.
 - Rust: Serializer builders now validate prefix mappings in `with_prefix`. The format-specific methods return `TurtlePrefixError` for Turtle and TriG, `RdfXmlPrefixError` for RDF/XML, and `JsonLdPrefixError` for JSON-LD. `RdfSerializer::with_prefix` now applies JSON-LD prefix mappings and maps format-specific errors to `RdfPrefixError`.
 - Rust: RDF canonicalization moved to `oxrdfcanon`. Use `RdfCanonicalizer` to canonicalize quads or triples and to compute blank node mappings.
 - `oxrdf`: Removed the model's `*Ref` types. Pass Rust references such as `&Quad` to dataset and graph lookups. `sparopt::Statistics` and `sparesults::QuerySolution` lookups also use ordinary references.

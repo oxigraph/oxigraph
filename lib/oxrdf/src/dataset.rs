@@ -36,7 +36,7 @@ use std::collections::{BTreeSet, HashMap, btree_set};
 use std::fmt;
 use std::hash::BuildHasher;
 use std::num::NonZeroUsize;
-use std::ops::RangeInclusive;
+use std::range::RangeInclusive;
 
 // Component numbers are S, P, O, G. Every binding mask has an index prefix.
 const ORDERS: [[usize; 4]; 6] = [
@@ -483,11 +483,11 @@ fn reorder(quad: [TermId; 4], order: usize) -> [TermId; 4] {
 }
 
 fn prefix_range(prefix: &[TermId]) -> RangeInclusive<[TermId; 4]> {
-    let mut lower = [TermId::MIN; 4];
-    let mut upper = [TermId::MAX; 4];
-    lower[..prefix.len()].copy_from_slice(prefix);
-    upper[..prefix.len()].copy_from_slice(prefix);
-    lower..=upper
+    let mut start = [TermId::MIN; 4];
+    let mut last = [TermId::MAX; 4];
+    start[..prefix.len()].copy_from_slice(prefix);
+    last[..prefix.len()].copy_from_slice(prefix);
+    RangeInclusive { start, last }
 }
 
 impl PartialEq for Dataset {

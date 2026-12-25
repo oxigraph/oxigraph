@@ -30,7 +30,7 @@ use std::borrow::Cow;
 use std::cmp::{max, min};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::take;
-use std::ops::RangeInclusive;
+use std::range::RangeInclusive;
 
 pub struct AlgebraBuilder<'a> {
     base_iri: Option<Iri<OxString>>,
@@ -1134,18 +1134,18 @@ impl<'a> AlgebraBuilder<'a> {
                 if !arity.contains(&args.len()) {
                     return Err(AlgebraBuilderError::new(
                         expression.span,
-                        if arity.start() == arity.end() {
+                        if arity.start == arity.last {
                             format!(
                                 "{name} is called with {} parameters even if it only supports between {} parameters",
                                 args.len(),
-                                arity.start(),
+                                arity.start,
                             )
                         } else {
                             format!(
                                 "{name} is called with {} parameters even if it only supports between {} and  {} parameters",
                                 args.len(),
-                                arity.start(),
-                                arity.end()
+                                arity.start,
+                                arity.last
                             )
                         },
                     ));
@@ -2668,6 +2668,7 @@ fn function_arity(name: ast::BuiltInName) -> RangeInclusive<usize> {
         #[cfg(feature = "sep-0002")]
         ast::BuiltInName::Adjust => 2..=2,
     }
+    .into()
 }
 
 fn valid_update_operation_blank_node_id_syntax_restrictions(

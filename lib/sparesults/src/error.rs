@@ -1,7 +1,7 @@
 use json_event_parser::{JsonParseError, JsonSyntaxError};
 use oxrdf::TermParseError;
 use std::io;
-use std::ops::Range;
+use std::range::Range;
 use std::sync::Arc;
 
 /// Error returned during SPARQL result formats format parsing.
@@ -112,20 +112,21 @@ impl QueryResultsSyntaxError {
         match &self.0 {
             SyntaxErrorKind::Json(e) => {
                 let location = e.location();
-                Some(
-                    TextPosition {
+                Some(Range {
+                    start: TextPosition {
                         line: location.start.line,
                         column: location.start.column,
                         offset: location.start.offset,
-                    }..TextPosition {
+                    },
+                    end: TextPosition {
                         line: location.end.line,
                         column: location.end.column,
                         offset: location.end.offset,
                     },
-                )
+                })
             }
-            SyntaxErrorKind::Term { location, .. } => Some(location.clone()),
-            SyntaxErrorKind::Msg { location, .. } => location.clone(),
+            SyntaxErrorKind::Term { location, .. } => Some(*location),
+            SyntaxErrorKind::Msg { location, .. } => *location,
             SyntaxErrorKind::Xml(_) => None,
         }
     }

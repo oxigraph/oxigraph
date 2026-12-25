@@ -1460,25 +1460,6 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         let child = child?;
 
         let position = encode_variable(encoded_variables, variable);
-        if let Expression::Variable(source) = expression {
-            let source = encode_variable(encoded_variables, source);
-            return Ok(Rc::new(move |from| {
-                Box::new(child(from).filter_map(move |tuple| {
-                    let Ok(mut tuple) = tuple else {
-                        return Some(tuple);
-                    };
-                    if let Some(value) = tuple.get(source) {
-                        // A variable restored after a sameTerm join may already have
-                        // a substitution supplied by the caller.
-                        if tuple.get(position).is_some_and(|bound| bound != value) {
-                            return None;
-                        }
-                        tuple.set(position, value.clone());
-                    }
-                    Some(Ok(tuple))
-                }))
-            }));
-        }
         if let Some(expression) =
             self.internal_expression_evaluator(expression, encoded_variables, stat_children)?
         {

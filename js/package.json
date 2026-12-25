@@ -20,7 +20,8 @@
     },
     "scripts": {
         "fmt": "biome check --write --unsafe .",
-        "test": "npm run build-debug && vitest",
+        "test": "npm run build-debug && npm run typecheck && vitest",
+        "typecheck": "tsc --ignoreConfig --noEmit --strict --target es2022 --module node16 pkg/oxigraph.d.ts",
         "build": "python build_package.py",
         "build-debug": "python build_package.py --debug",
         "release": "npm run build && npm publish --provenance --access public ./pkg",

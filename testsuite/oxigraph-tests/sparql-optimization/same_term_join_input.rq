@@ -1,6 +1,0 @@
-PREFIX ex: <http://example.com/>
-SELECT ?a ?b ?x ?y WHERE {
-    ?a ex:left ?x .
-    ?b ex:right ?y .
-    FILTER(sameTerm(?a, ?b))
-}

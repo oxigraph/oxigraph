@@ -1252,6 +1252,28 @@ impl<R> InternalRdfXmlParser<R> {
             }
         };
 
+        let is_node_element = match &expected_production {
+            RdfXmlNextProduction::Rdf => *tag_name != *RDF_RDF,
+            RdfXmlNextProduction::NodeElt => true,
+            RdfXmlNextProduction::PropertyElt { .. } => false,
+        };
+        if is_node_element && !self.lenient {
+            let forbidden_attr = if resource_attr.is_some() {
+                Some("rdf:resource")
+            } else if datatype_attr.is_some() {
+                Some("rdf:datatype")
+            } else if parse_type != RdfXmlParseType::Default {
+                Some("rdf:parseType")
+            } else {
+                None
+            };
+            if let Some(forbidden_attr) = forbidden_attr {
+                return Err(RdfXmlSyntaxError::msg(format!(
+                    "{forbidden_attr} is not allowed on the node element {tag_name}"
+                ))
+                .into());
+            }
+        }
         let new_state = match expected_production {
             RdfXmlNextProduction::Rdf => {
                 if *tag_name == *RDF_RDF {
@@ -1778,17 +1800,11 @@ impl<R> InternalRdfXmlParser<R> {
                 ..
             } => {
                 if emit {
-                    let object = writer.into_inner();
-                    if object.is_empty() {
-                        return Err(RdfXmlSyntaxError::msg(format!(
-                            "No value found for rdf:XMLLiteral value of property {iri}"
-                        )));
-                    }
                     let triple = Triple::new(
                         subject,
                         iri,
                         Literal::new_typed_unchecked(
-                            String::from_utf8(object).map_err(|_| {
+                            String::from_utf8(writer.into_inner()).map_err(|_| {
                                 RdfXmlSyntaxError::msg(
                                     "The XML literal is not in valid UTF-8".to_owned(),
                                 )
@@ -2275,10 +2291,21 @@ impl RdfVersion {
 }
 
 #[cfg(test)]
-#[cfg(feature = "rdf-12")]
 mod tests {
     use super::*;
 
+    #[cfg(not(feature = "rdf-12"))]
+    #[test]
+    fn parse_type_triple_is_ignored_without_rdf_12() {
+        let data = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://e/"><rdf:Description rdf:about="http://e/s"><ex:p rdf:parseType="Triple"><ex:a>b</ex:a></ex:p></rdf:Description></rdf:RDF>"#;
+        let triples = RdfXmlParser::new()
+            .for_slice(data)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(triples, []);
+    }
+
+    #[cfg(feature = "rdf-12")]
     #[test]
     fn nested_triple_term_limit() {
         let parse = |depth: usize, annotated: bool| {

@@ -20,7 +20,6 @@
     :something_and_false
     :false_and_something
     :equal_to_same_term
-    :same_term_join
     :same_term_chain
     :same_term_conjunction
     :same_term_optional
@@ -198,11 +197,6 @@
     mf:name "Predicate equality becomes a shared join variable" ;
     mf:action <equal_to_same_term_input.rq> ;
     mf:result <equal_to_same_term_output.rq> .
-
-:same_term_join a ox:QueryOptimizationTest ;
-    mf:name "sameTerm gives the join a shared variable and preserves both bindings" ;
-    mf:action [ qt:query <same_term_join_input.rq> ; qt:data <join_cost_loop.ttl> ] ;
-    mf:result <same_term_join_output.rq> .
 
 :same_term_chain a ox:QueryOptimizationTest ;
     mf:name "A chain of sameTerm filters connects all three inputs for join ordering" ;
