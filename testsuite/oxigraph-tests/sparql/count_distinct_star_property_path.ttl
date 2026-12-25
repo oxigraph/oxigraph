@@ -1,0 +1,2 @@
+<urn:s0> <urn:p> 0 . <urn:s1> <urn:p> 0 . <urn:s2> <urn:p> 1 .
+<urn:s0> <urn:q> <urn:end> . <urn:s1> <urn:q> <urn:end> . <urn:s2> <urn:q> <urn:end> .

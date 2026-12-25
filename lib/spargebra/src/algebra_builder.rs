@@ -355,6 +355,32 @@ impl<'a> AlgebraBuilder<'a> {
                     variables.push(variable);
                 }
             }
+            if aggregates.iter().any(|(_, aggregate)| {
+                matches!(
+                    aggregate,
+                    AggregateExpression::CountSolutions { distinct: true }
+                )
+            }) {
+                // Fresh variables introduced for blank nodes and property paths are not query variables.
+                let mut visible_variables = in_scope_variables
+                    .iter()
+                    .filter(|v| {
+                        !self
+                            .variable_allocator
+                            .allocated_variable_names
+                            .contains(v.as_str())
+                    })
+                    .chain(&variables)
+                    .cloned()
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                visible_variables.sort();
+                p = QueryExpression::Project {
+                    inner: Box::new(p),
+                    variables: visible_variables,
+                };
+            }
             // After group by the grouping variables are in scope
             in_scope_variables = variables
                 .iter()
