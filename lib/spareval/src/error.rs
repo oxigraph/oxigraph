@@ -3,7 +3,7 @@ use oxrdf::{NamedNode, Term, Variable};
 use spargebra::SparqlSyntaxError;
 use std::convert::Infallible;
 use std::error::Error;
-use std::ops::RangeInclusive;
+use std::range::RangeInclusive;
 
 /// A SPARQL evaluation error
 #[derive(Debug, thiserror::Error)]
@@ -25,7 +25,7 @@ pub enum QueryEvaluationError {
     #[error("The function {0} is not supported")]
     UnsupportedFunction(NamedNode),
     /// The given function arity is not supported
-    #[error("The function {name} requires between {} and {} arguments, but {actual} were given", .expected.start(), .expected.end())]
+    #[error("The function {name} requires between {} and {} arguments, but {actual} were given", .expected.start, .expected.last)]
     UnsupportedFunctionArity {
         name: NamedNode,
         expected: RangeInclusive<usize>,

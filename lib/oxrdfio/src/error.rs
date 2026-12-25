@@ -3,7 +3,7 @@ use oxrdf::IriParseError;
 use oxrdfxml::{RdfXmlParseError, RdfXmlPrefixError, RdfXmlSyntaxError};
 use oxttl::{TurtleParseError, TurtlePrefixError, TurtleSyntaxError};
 use std::io;
-use std::ops::Range;
+use std::range::Range;
 
 /// Error returned during RDF format parsing.
 #[derive(Debug, thiserror::Error)]
@@ -81,31 +81,33 @@ impl RdfSyntaxError {
         match &self.0 {
             SyntaxErrorKind::JsonLd(e) => {
                 let location = e.location()?;
-                Some(
-                    TextPosition {
+                Some(Range {
+                    start: TextPosition {
                         line: location.start.line,
                         column: location.start.column,
                         offset: location.start.offset,
-                    }..TextPosition {
+                    },
+                    end: TextPosition {
                         line: location.end.line,
                         column: location.end.column,
                         offset: location.end.offset,
                     },
-                )
+                })
             }
             SyntaxErrorKind::Turtle(e) => {
                 let location = e.location();
-                Some(
-                    TextPosition {
+                Some(Range {
+                    start: TextPosition {
                         line: location.start.line,
                         column: location.start.column,
                         offset: location.start.offset,
-                    }..TextPosition {
+                    },
+                    end: TextPosition {
                         line: location.end.line,
                         column: location.end.column,
                         offset: location.end.offset,
                     },
-                )
+                })
             }
             SyntaxErrorKind::RdfXml(_) | SyntaxErrorKind::Msg(_) => None,
         }
