@@ -40,6 +40,8 @@
 		<#xml_parse_type_literal_with_resource>
 		<#xml_parse_type_resource_with_node_id>
 		<#xml_parse_type_collection_with_property_attr>
+		<#xml_annotation_and_annotation_node_id>
+		<#xml_annotation_and_annotation_node_id_nested>
 		<#xml_node_element_with_resource>
 		<#xml_node_element_with_datatype>
 		<#xml_node_element_with_parse_type>
@@ -223,6 +225,7 @@
 	mf:name "a property element with an unknown rdf:parseType value and rdf:ID is ignored" ;
 	mf:action <xml_parse_type_other_with_id.rdf> ;
 	mf:result <xml_parse_type_other_with_id.nt> .
+
 <#xml_parse_type_literal_empty>
 	rdf:type rdft:TestXMLEval ;
 	mf:name "empty parseType=\"Literal\" property elements" ;
@@ -243,6 +246,16 @@
 	rdf:type rdft:TestXMLNegativeSyntax ;
 	mf:name "property attribute on a parseType=\"Collection\" property element" ;
 	mf:action <xml_parse_type_collection_with_property_attr.rdf> .
+
+<#xml_annotation_and_annotation_node_id>
+	rdf:type rdft:TestXMLNegativeSyntax ;
+	mf:name "both rdf:annotation and rdf:annotationNodeID on an empty property element" ;
+	mf:action <xml_annotation_and_annotation_node_id.rdf> .
+
+<#xml_annotation_and_annotation_node_id_nested>
+	rdf:type rdft:TestXMLNegativeSyntax ;
+	mf:name "both rdf:annotation and rdf:annotationNodeID on a property element with a node element" ;
+	mf:action <xml_annotation_and_annotation_node_id_nested.rdf> .
 
 <#xml_node_element_with_resource>
 	rdf:type rdft:TestXMLNegativeSyntax ;

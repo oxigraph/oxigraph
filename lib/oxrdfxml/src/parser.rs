@@ -1219,6 +1219,13 @@ impl<R> InternalRdfXmlParser<R> {
         } else {
             None
         };
+        #[cfg(feature = "rdf-12")]
+        if annotation_attr.is_some() && annotation_node_id_attr.is_some() {
+            return Err(RdfXmlSyntaxError::msg(
+                "Not both rdf:annotation and rdf:annotationNodeID could be set at the same time",
+            )
+            .into());
+        }
 
         let expected_production = match self.state.last() {
             Some(RdfXmlState::Doc { .. }) => RdfXmlNextProduction::Rdf,
