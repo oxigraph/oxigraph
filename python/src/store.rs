@@ -6,7 +6,7 @@ use crate::model::*;
 use crate::sparql::*;
 use oxigraph::io::{RdfParser, RdfSerializer};
 use oxigraph::model::GraphName;
-use oxigraph::sparql::QueryResults;
+use oxigraph::sparql::{QueryExplanation, QueryResults};
 use oxigraph::store::{self, LoaderError, SerializerError, StorageError, Store};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -326,35 +326,79 @@ impl PyStore {
         custom_aggregate_functions: Option<HashMap<PyNamedNode, Py<PyAny>>>,
         py: Python<'py>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        pub struct UngilQueryResults(QueryResults<'static>);
-
-        #[expect(unsafe_code)]
-        // SAFETY: To derive Ungil
-        unsafe impl Send for UngilQueryResults {}
-
-        let mut evaluator = prepare_sparql_query(
-            sparql_evaluator_from_python(
-                base_iri,
-                prefixes,
-                custom_functions,
-                custom_aggregate_functions,
-            )?,
+        run_query(
+            &self.inner,
             query,
+            base_iri,
+            prefixes,
             use_default_graph_as_union,
             default_graph,
             named_graphs,
-        )?
-        .on_store(&self.inner);
-        if let Some(substitutions) = substitutions {
-            for (variable, term) in substitutions {
-                evaluator = evaluator.substitute_variable(variable, term);
-            }
-        }
-        let results = py
-            .detach(|| Ok(UngilQueryResults(evaluator.execute()?)))
-            .map_err(map_evaluation_error)?
-            .0;
-        query_results_to_python(py, results)
+            substitutions,
+            custom_functions,
+            custom_aggregate_functions,
+            None,
+            py,
+        )
+    }
+
+    /// Executes a query and returns its results and execution plan.
+    ///
+    /// Accepts the same query options as :py:meth:`query`. Statistics are disabled by default.
+    /// For complete statistics, exhaust the results iterator before reading the explanation.
+    ///
+    /// :type query: str
+    /// :type base_iri: str or None, optional
+    /// :type prefixes: dict[str, str] or None, optional
+    /// :type use_default_graph_as_union: bool, optional
+    /// :type default_graph: NamedNode or BlankNode or DefaultGraph or list[NamedNode or BlankNode or DefaultGraph] or None, optional
+    /// :type named_graphs: list[NamedNode or BlankNode] or None, optional
+    /// :type substitutions: dict[Variable, NamedNode or BlankNode or Literal or Triple] or None, optional
+    /// :type custom_functions: dict[NamedNode, typing.Callable[[NamedNode or BlankNode or Literal or Triple, ...], NamedNode or BlankNode or Literal or Triple or None]] or None, optional
+    /// :type custom_aggregate_functions: dict[NamedNode, typing.Callable[[], AggregateFunctionAccumulator]] or None, optional
+    /// :param compute_statistics: collect execution counts and timings for plan operators.
+    /// :type compute_statistics: bool, optional
+    /// :return: the query results and their explanation.
+    /// :rtype: tuple[QuerySolutions or QueryBoolean or QueryTriples, QueryExplanation]
+    /// :raises SyntaxError: if the provided query is invalid.
+    /// :raises OSError: if an error happens while reading the store.
+    ///
+    /// >>> import json
+    /// >>> results, explanation = Store().explain("SELECT ?x WHERE { VALUES ?x { 1 2 } }", compute_statistics=True)
+    /// >>> [row["x"].value for row in results]
+    /// ['1', '2']
+    /// >>> json.loads(explanation.to_json())["plan"]["number of results"]
+    /// 2
+    #[expect(clippy::too_many_arguments, clippy::doc_link_with_quotes)]
+    #[pyo3(signature = (query, *, base_iri = None, prefixes = None, use_default_graph_as_union = false, default_graph = None, named_graphs = None, substitutions = None, custom_functions = None, custom_aggregate_functions = None, compute_statistics = false))]
+    fn explain<'py>(
+        &self,
+        query: &str,
+        base_iri: Option<&str>,
+        prefixes: Option<HashMap<String, String>>,
+        use_default_graph_as_union: bool,
+        default_graph: Option<&Bound<'_, PyAny>>,
+        named_graphs: Option<&Bound<'_, PyAny>>,
+        substitutions: Option<HashMap<PyVariable, PyTerm>>,
+        custom_functions: Option<HashMap<PyNamedNode, Py<PyAny>>>,
+        custom_aggregate_functions: Option<HashMap<PyNamedNode, Py<PyAny>>>,
+        compute_statistics: bool,
+        py: Python<'py>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        run_query(
+            &self.inner,
+            query,
+            base_iri,
+            prefixes,
+            use_default_graph_as_union,
+            default_graph,
+            named_graphs,
+            substitutions,
+            custom_functions,
+            custom_aggregate_functions,
+            Some(compute_statistics),
+            py,
+        )
     }
 
     /// Executes a `SPARQL 1.1 update <https://www.w3.org/TR/sparql11-update/>`_.
@@ -939,6 +983,70 @@ impl GraphNameIter {
             .next()
             .map(|q| Ok(q.map_err(map_storage_error)?.into()))
             .transpose()
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn run_query<'py>(
+    store: &Store,
+    query: &str,
+    base_iri: Option<&str>,
+    prefixes: Option<HashMap<String, String>>,
+    use_default_graph_as_union: bool,
+    default_graph: Option<&Bound<'_, PyAny>>,
+    named_graphs: Option<&Bound<'_, PyAny>>,
+    substitutions: Option<HashMap<PyVariable, PyTerm>>,
+    custom_functions: Option<HashMap<PyNamedNode, Py<PyAny>>>,
+    custom_aggregate_functions: Option<HashMap<PyNamedNode, Py<PyAny>>>,
+    explain_with_statistics: Option<bool>,
+    py: Python<'py>,
+) -> PyResult<Bound<'py, PyAny>> {
+    struct UngilQueryResults(QueryResults<'static>, Option<QueryExplanation>);
+
+    #[expect(unsafe_code)]
+    // SAFETY: Only used to satisfy Ungil for the return value of Python::detach.
+    // The iterator and explanation share Rc state. Both stay on this thread
+    // during detach and are wrapped in unsendable Python classes afterwards.
+    unsafe impl Send for UngilQueryResults {}
+
+    let mut evaluator = prepare_sparql_query(
+        sparql_evaluator_from_python(
+            base_iri,
+            prefixes,
+            custom_functions,
+            custom_aggregate_functions,
+        )?,
+        query,
+        use_default_graph_as_union,
+        default_graph,
+        named_graphs,
+    )?
+    .on_store(store);
+    if let Some(substitutions) = substitutions {
+        for (variable, term) in substitutions {
+            evaluator = evaluator.substitute_variable(variable, term);
+        }
+    }
+    let UngilQueryResults(results, explanation) = py
+        .detach(|| {
+            if let Some(compute_statistics) = explain_with_statistics {
+                if compute_statistics {
+                    evaluator = evaluator.compute_statistics();
+                }
+                let (results, explanation) = evaluator.explain();
+                Ok(UngilQueryResults(results?, Some(explanation)))
+            } else {
+                Ok(UngilQueryResults(evaluator.execute()?, None))
+            }
+        })
+        .map_err(map_evaluation_error)?;
+    let results = query_results_to_python(py, results)?;
+    if let Some(inner) = explanation {
+        Ok((results, PyQueryExplanation { inner })
+            .into_pyobject(py)?
+            .into_any())
+    } else {
+        Ok(results)
     }
 }
 
