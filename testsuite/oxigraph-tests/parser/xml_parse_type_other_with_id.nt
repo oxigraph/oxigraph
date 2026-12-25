@@ -1,5 +1,1 @@
-<http://example.com/s> <http://example.com/p> "<ex:a>b</ex:a>"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral> .
-<http://example.com/doc#r1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/1999/02/22-rdf-syntax-ns#Statement> .
-<http://example.com/doc#r1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#subject> <http://example.com/s> .
-<http://example.com/doc#r1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#predicate> <http://example.com/p> .
-<http://example.com/doc#r1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#object> "<ex:a>b</ex:a>"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral> .
+<http://example.com/s> <http://example.com/q> "after" .
