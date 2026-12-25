@@ -33,6 +33,9 @@
         <#escaped_trailing_dot_trig>
         <#string_line_jump_ttl>
         <#xml_multiple_objects>
+		<#xml_parse_type_other>
+		<#xml_parse_type_other_empty>
+		<#xml_parse_type_other_with_id>
 		<#xml_parse_type_literal_empty>
 		<#xml_parse_type_literal_with_resource>
 		<#xml_parse_type_resource_with_node_id>
@@ -203,6 +206,23 @@
 	mf:name "both a string and a node as values of the same predicate" ;
 	mf:action <xml_multiple_objects.rdf> .
 
+<#xml_parse_type_other>
+	rdf:type rdft:TestXMLEval ;
+	mf:name "a property element with an unknown rdf:parseType value is ignored" ;
+	mf:action <xml_parse_type_other.rdf> ;
+	mf:result <xml_parse_type_other.nt> .
+
+<#xml_parse_type_other_empty>
+	rdf:type rdft:TestXMLEval ;
+	mf:name "an empty property element with an unknown rdf:parseType value is ignored" ;
+	mf:action <xml_parse_type_other_empty.rdf> ;
+	mf:result <xml_parse_type_other_empty.nt> .
+
+<#xml_parse_type_other_with_id>
+	rdf:type rdft:TestXMLEval ;
+	mf:name "a property element with an unknown rdf:parseType value and rdf:ID is ignored" ;
+	mf:action <xml_parse_type_other_with_id.rdf> ;
+	mf:result <xml_parse_type_other_with_id.nt> .
 <#xml_parse_type_literal_empty>
 	rdf:type rdft:TestXMLEval ;
 	mf:name "empty parseType=\"Literal\" property elements" ;
