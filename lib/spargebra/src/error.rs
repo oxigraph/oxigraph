@@ -1,7 +1,7 @@
 use chumsky::error::Rich;
 use chumsky::span::{SimpleSpan, Span};
 use std::fmt;
-use std::ops::Range;
+use std::range::Range;
 
 /// Error returned during SPARQL parsing.
 #[derive(Debug, thiserror::Error)]
@@ -34,7 +34,7 @@ impl SparqlSyntaxError {
     /// The location of the error in the input.
     #[inline]
     pub fn location(&self) -> Range<TextPosition> {
-        self.location.clone()
+        self.location
     }
 
     /// The error message.
@@ -91,7 +91,10 @@ pub struct TextPosition {
 
 impl TextPosition {
     fn from_text_span(text: &str, span: SimpleSpan) -> Range<TextPosition> {
-        Self::from_text_position(text, span.start)..Self::from_text_position(text, span.end)
+        Range {
+            start: Self::from_text_position(text, span.start),
+            end: Self::from_text_position(text, span.end),
+        }
     }
 
     fn from_text_position(text: &str, position: usize) -> TextPosition {

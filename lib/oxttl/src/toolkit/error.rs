@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::range::Range;
 use std::{fmt, io};
 
 /// A zero-based position in the input.
@@ -32,7 +32,7 @@ impl TurtleSyntaxError {
     /// The location of the error inside of the file.
     #[inline]
     pub fn location(&self) -> Range<TextPosition> {
-        self.location.clone()
+        self.location
     }
 
     /// The error message.

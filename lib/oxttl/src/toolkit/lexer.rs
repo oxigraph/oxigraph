@@ -2,7 +2,8 @@ use crate::toolkit::error::{TextPosition, TurtleSyntaxError};
 use memchr::{memchr2, memchr2_iter};
 use std::cmp::{max, min};
 use std::io::{self, Read};
-use std::ops::{Range, RangeInclusive};
+use std::ops;
+use std::range::Range;
 #[cfg(feature = "async-tokio")]
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -33,17 +34,17 @@ pub struct TokenRecognizerError {
     pub message: String,
 }
 
-impl<S: Into<String>> From<(Range<usize>, S)> for TokenRecognizerError {
-    fn from((location, message): (Range<usize>, S)) -> Self {
+impl<S: Into<String>> From<(ops::Range<usize>, S)> for TokenRecognizerError {
+    fn from((location, message): (ops::Range<usize>, S)) -> Self {
         Self {
-            location,
+            location: location.into(),
             message: message.into(),
         }
     }
 }
 
-impl<S: Into<String>> From<(RangeInclusive<usize>, S)> for TokenRecognizerError {
-    fn from((location, message): (RangeInclusive<usize>, S)) -> Self {
+impl<S: Into<String>> From<(ops::RangeInclusive<usize>, S)> for TokenRecognizerError {
+    fn from((location, message): (ops::RangeInclusive<usize>, S)) -> Self {
         (*location.start()..*location.end() + 1, message).into()
     }
 }
@@ -91,7 +92,10 @@ impl<R: TokenRecognizer> Lexer<R> {
                 read,
                 Some(Ok((
                     TokenOrLineJump::LineJump,
-                    self.position..self.position,
+                    Range {
+                        start: self.position,
+                        end: self.position,
+                    },
                 ))),
             );
         }
@@ -139,7 +143,10 @@ impl<R: TokenRecognizer> Lexer<R> {
                     .map(|token| {
                         (
                             TokenOrLineJump::Token(token),
-                            previous_position..self.position,
+                            Range {
+                                start: previous_position,
+                                end: self.position,
+                            },
                         )
                     })
                     .map_err(|e| {
@@ -171,14 +178,17 @@ impl<R: TokenRecognizer> Lexer<R> {
         if end_extra_line_jumps == 0 {
             end_last_line_size += previous_position.column;
         }
-        TextPosition {
-            line: previous_position.line + start_extra_line_jumps,
-            column: start_last_line_size,
-            offset: previous_position.offset + u64::try_from(offset_range.start).unwrap(),
-        }..TextPosition {
-            line: previous_position.line + end_extra_line_jumps,
-            column: end_last_line_size,
-            offset: previous_position.offset + u64::try_from(offset_range.end).unwrap(),
+        Range {
+            start: TextPosition {
+                line: previous_position.line + start_extra_line_jumps,
+                column: start_last_line_size,
+                offset: previous_position.offset + u64::try_from(offset_range.start).unwrap(),
+            },
+            end: TextPosition {
+                line: previous_position.line + end_extra_line_jumps,
+                column: end_last_line_size,
+                offset: previous_position.offset + u64::try_from(offset_range.end).unwrap(),
+            },
         }
     }
 
