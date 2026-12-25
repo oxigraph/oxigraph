@@ -1,0 +1,15 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    { SELECT (COUNT(*) AS ?open) WHERE { ?s !ex:r ?o } }
+    { SELECT (COUNT(*) AS ?from) WHERE { ex:a !ex:r ?o } }
+    { SELECT (COUNT(*) AS ?to) WHERE { ?s !ex:r ex:b } }
+    { SELECT (COUNT(*) AS ?closed) WHERE { ex:a !ex:r ex:b } }
+    { SELECT (COUNT(*) AS ?excluded) WHERE { ex:a !(ex:p|ex:q) ex:b } }
+
+    # The alternative adds the solutions of its branches
+    { SELECT (COUNT(*) AS ?altOpen) WHERE { ?s (!ex:r|ex:p) ?o } }
+    { SELECT (COUNT(*) AS ?altFrom) WHERE { ex:a (!ex:r|ex:p) ?o } }
+    { SELECT (COUNT(*) AS ?altTo) WHERE { ?s (!ex:r|ex:p) ex:b } }
+    { SELECT (COUNT(*) AS ?altClosed) WHERE { ex:a (!ex:r|ex:p) ex:b } }
+}
