@@ -2,7 +2,7 @@
 //! and a serializer implemented by [`TriGSerializer`].
 
 use crate::DEFAULT_MAX_BUFFER_SIZE;
-use crate::lexer::N3Lexer;
+use crate::lexer::{N3Lexer, can_be_escaped_in_local_name};
 use crate::terse::TriGRecognizer;
 #[cfg(feature = "async-tokio")]
 use crate::toolkit::TokioAsyncReaderIterator;
@@ -1128,63 +1128,33 @@ impl LowLevelTriGSerializer {
                 )?;
             }
         }
-        if *graph_name == self.current_graph_name {
-            if let Some((current_subject, current_predicate)) =
-                self.current_subject_predicate.take()
-            {
-                if *subject == current_subject {
-                    if *predicate == current_predicate {
-                        self.current_subject_predicate = Some((current_subject, current_predicate));
-                        write!(writer, " , {}", self.object(object))
-                    } else {
-                        self.current_subject_predicate = Some((current_subject, predicate.clone()));
-                        writeln!(writer, " ;")?;
-                        if !self.current_graph_name.is_default_graph() {
-                            write!(writer, "\t")?;
-                        }
-                        write!(
-                            writer,
-                            "\t{} {}",
-                            self.predicate(predicate),
-                            self.object(object)
-                        )
-                    }
-                } else {
-                    self.current_subject_predicate = Some((subject.clone(), predicate.clone()));
-                    writeln!(writer, " .")?;
-                    if !self.current_graph_name.is_default_graph() {
-                        write!(writer, "\t")?;
-                    }
-                    write!(
-                        writer,
-                        "{} {} {}",
-                        self.subject(subject),
-                        self.predicate(predicate),
-                        self.object(object)
-                    )
-                }
-            } else {
-                self.current_subject_predicate = Some((subject.clone(), predicate.clone()));
-                if !self.current_graph_name.is_default_graph() {
-                    write!(writer, "\t")?;
-                }
-                write!(
-                    writer,
-                    "{} {} {}",
-                    self.subject(subject),
-                    self.predicate(predicate),
-                    self.object(object)
-                )
-            }
-        } else {
-            if self.current_subject_predicate.is_some() {
-                writeln!(writer, " .")?;
-            }
-            if !self.current_graph_name.is_default_graph() {
-                writeln!(writer, "}}")?;
-            }
+        let graph_changed = *graph_name != self.current_graph_name;
+        let had_subject = self.current_subject_predicate.is_some();
+        if graph_changed {
+            self.finish(&mut writer)?;
             self.current_graph_name = graph_name.clone();
-            self.current_subject_predicate = Some((subject.clone(), predicate.clone()));
+        } else if let Some((current_subject, current_predicate)) =
+            &mut self.current_subject_predicate
+            && *subject == *current_subject
+        {
+            if *predicate == *current_predicate {
+                return write!(writer, " , {}", self.object(object));
+            }
+            *current_predicate = predicate.clone();
+            writeln!(writer, " ;")?;
+            if !self.current_graph_name.is_default_graph() {
+                write!(writer, "\t")?;
+            }
+            return write!(
+                writer,
+                "\t{} {}",
+                self.predicate(predicate),
+                self.object(object)
+            );
+        }
+
+        self.current_subject_predicate = Some((subject.clone(), predicate.clone()));
+        if graph_changed {
             match &self.current_graph_name {
                 GraphName::NamedNode(g) => {
                     writeln!(
@@ -1196,23 +1166,23 @@ impl LowLevelTriGSerializer {
                             base_iri: &self.base_iri,
                         }
                     )?;
-                    write!(writer, "\t")?;
                 }
-                GraphName::BlankNode(g) => {
-                    writeln!(writer, "{g} {{")?;
-                    write!(writer, "\t")?;
-                }
+                GraphName::BlankNode(g) => writeln!(writer, "{g} {{")?,
                 GraphName::DefaultGraph => (),
             }
-
-            write!(
-                writer,
-                "{} {} {}",
-                self.subject(subject),
-                self.predicate(predicate),
-                self.object(object)
-            )
+        } else if had_subject {
+            writeln!(writer, " .")?;
         }
+        if !self.current_graph_name.is_default_graph() {
+            write!(writer, "\t")?;
+        }
+        write!(
+            writer,
+            "{} {} {}",
+            self.subject(subject),
+            self.predicate(predicate),
+            self.object(object)
+        )
     }
 
     fn subject<'a>(&'a self, node: &'a NamedOrBlankNode) -> TurtleNamedOrBlankNode<'a> {
@@ -1285,12 +1255,10 @@ struct TurtleNamedNode<'a> {
 impl fmt::Display for TurtleNamedNode<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (prefix_name, prefix_iri) in self.prefixes {
-            if let Some(local_name) = self.node.as_str().strip_prefix(prefix_iri) {
-                if local_name.is_empty() {
-                    return write!(f, "{prefix_name}:");
-                } else if let Some(escaped_local_name) = escape_local_name(local_name) {
-                    return write!(f, "{prefix_name}:{escaped_local_name}");
-                }
+            if let Some(local_name) = self.node.as_str().strip_prefix(prefix_iri)
+                && let Some(local_name) = escape_local_name(local_name)
+            {
+                return write!(f, "{prefix_name}:{local_name}");
             }
         }
         write!(f, "<{}>", relative_iri(self.node.as_str(), self.base_iri))
@@ -1371,26 +1339,23 @@ impl fmt::Display for TurtleTerm<'_> {
                 };
                 if is_plain {
                     write!(f, "{v}")
+                } else if *datatype == xsd::BOOLEAN && is_turtle_boolean(value)
+                    || *datatype == xsd::INTEGER && is_turtle_integer(value)
+                    || *datatype == xsd::DECIMAL && is_turtle_decimal(value)
+                    || *datatype == xsd::DOUBLE && is_turtle_double(value)
+                {
+                    f.write_str(value)
                 } else {
-                    let datatype = v.datatype();
-                    if *datatype == xsd::BOOLEAN && is_turtle_boolean(value)
-                        || *datatype == xsd::INTEGER && is_turtle_integer(value)
-                        || *datatype == xsd::DECIMAL && is_turtle_decimal(value)
-                        || *datatype == xsd::DOUBLE && is_turtle_double(value)
-                    {
-                        f.write_str(value)
-                    } else {
-                        write!(
-                            f,
-                            "{}^^{}",
-                            Literal::from(v.clone().into_value()),
-                            TurtleNamedNode {
-                                node: v.datatype(),
-                                prefixes: self.prefixes,
-                                base_iri: self.base_iri,
-                            }
-                        )
-                    }
+                    write!(
+                        f,
+                        "{}^^{}",
+                        Literal::from(v.clone().into_value()),
+                        TurtleNamedNode {
+                            node: datatype,
+                            prefixes: self.prefixes,
+                            base_iri: self.base_iri,
+                        }
+                    )
                 }
             }
             #[cfg(feature = "rdf-12")]
@@ -1497,59 +1462,32 @@ fn is_turtle_double(value: &str) -> bool {
     (with_before || with_after) && !value.is_empty() && value.iter().all(u8::is_ascii_digit)
 }
 
-fn escape_local_name(value: &str) -> Option<String> {
-    // TODO: PLX
-    // [168s] 	PN_LOCAL 	::= 	(PN_CHARS_U | ':' | [0-9] | PLX) ((PN_CHARS | '.' | ':' | PLX)* (PN_CHARS | ':' | PLX))?
-    let mut output = String::with_capacity(value.len());
-    let mut chars = value.chars();
-    let first = chars.next()?;
-    if N3Lexer::is_possible_pn_chars_u(first) || first == ':' || first.is_ascii_digit() {
-        output.push(first);
-    } else if can_be_escaped_in_local_name(first) {
-        output.push('\\');
-        output.push(first);
-    } else {
-        return None;
-    }
-
-    while let Some(c) = chars.next() {
-        if N3Lexer::is_possible_pn_chars(c) || c == ':' || (c == '.' && !chars.as_str().is_empty())
-        {
-            output.push(c);
-        } else if can_be_escaped_in_local_name(c) {
-            output.push('\\');
-            output.push(c);
+fn escape_local_name(value: &str) -> Option<Cow<'_, str>> {
+    // [168s] PN_LOCAL ::= (PN_CHARS_U | ':' | [0-9] | PLX) ((PN_CHARS | '.' | ':' | PLX)* (PN_CHARS | ':' | PLX))?
+    let mut output = None;
+    let mut segment_start = 0;
+    for (index, c) in value.char_indices() {
+        let allowed = if index == 0 {
+            N3Lexer::is_possible_pn_local_start(c)
         } else {
-            return None;
+            N3Lexer::is_possible_pn_chars(c) || c == ':' || (c == '.' && index + 1 < value.len())
+        };
+        if !allowed {
+            if !can_be_escaped_in_local_name(c) {
+                return None;
+            }
+            let output = output.get_or_insert_with(|| String::with_capacity(value.len()));
+            output.push_str(&value[segment_start..index]);
+            output.push('\\');
+            segment_start = index;
         }
     }
-
-    Some(output)
-}
-
-fn can_be_escaped_in_local_name(c: char) -> bool {
-    matches!(
-        c,
-        '_' | '~'
-            | '.'
-            | '-'
-            | '!'
-            | '$'
-            | '&'
-            | '\''
-            | '('
-            | ')'
-            | '*'
-            | '+'
-            | ','
-            | ';'
-            | '='
-            | '/'
-            | '?'
-            | '#'
-            | '@'
-            | '%'
-    )
+    if let Some(mut output) = output {
+        output.push_str(&value[segment_start..]);
+        Some(Cow::Owned(output))
+    } else {
+        Some(Cow::Borrowed(value))
+    }
 }
 
 #[cfg(test)]

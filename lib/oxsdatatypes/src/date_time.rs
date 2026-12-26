@@ -1,5 +1,6 @@
 #![expect(clippy::expect_used)]
 
+use crate::decimal::decimal_prefix;
 use crate::{DayTimeDuration, Decimal, Duration, YearMonthDuration};
 use std::cmp::{Ordering, min};
 use std::fmt;
@@ -119,10 +120,11 @@ impl DateTime {
 
     #[inline]
     fn properties(self) -> DateTimeSevenPropertyModel {
+        let (year, month, day) = self.timestamp.year_month_day();
         DateTimeSevenPropertyModel {
-            year: Some(self.year()),
-            month: Some(self.month()),
-            day: Some(self.day()),
+            year: Some(year),
+            month: Some(month),
+            day: Some(day),
             hour: Some(self.hour()),
             minute: Some(self.minute()),
             second: Some(self.second()),
@@ -256,10 +258,11 @@ impl TryFrom<Date> for DateTime {
 
     #[inline]
     fn try_from(date: Date) -> Result<Self, Self::Error> {
+        let (year, month, day) = date.timestamp.year_month_day();
         Self::new(
-            date.year(),
-            date.month(),
-            date.day(),
+            year,
+            month,
+            day,
             0,
             0,
             Decimal::default(),
@@ -279,7 +282,7 @@ impl FromStr for DateTime {
 impl fmt::Display for DateTime {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let year = self.year();
+        let (year, month, day) = self.timestamp.year_month_day();
         if year < 0 {
             f.write_str("-")?;
         }
@@ -288,8 +291,8 @@ impl fmt::Display for DateTime {
             f,
             "{:04}-{:02}-{:02}T{:02}:{:02}:{}{}",
             year.abs(),
-            self.month(),
-            self.day(),
+            month,
+            day,
             self.hour(),
             self.minute(),
             if Decimal::from(-10) < second && second < Decimal::from(10) {
@@ -435,18 +438,10 @@ impl Time {
     #[must_use]
     pub fn checked_add_duration(self, rhs: impl Into<Duration>) -> Option<Self> {
         Some(
-            DateTime::new(
-                1972,
-                12,
-                31,
-                self.hour(),
-                self.minute(),
-                self.second(),
-                self.timezone_offset(),
-            )
-            .ok()?
-            .checked_add_duration(rhs)?
-            .into(),
+            self.with_reference_date()
+                .ok()?
+                .checked_add_duration(rhs)?
+                .into(),
         )
     }
 
@@ -466,18 +461,10 @@ impl Time {
     #[must_use]
     pub fn checked_sub_duration(self, rhs: impl Into<Duration>) -> Option<Self> {
         Some(
-            DateTime::new(
-                1972,
-                12,
-                31,
-                self.hour(),
-                self.minute(),
-                self.second(),
-                self.timezone_offset(),
-            )
-            .ok()?
-            .checked_sub_duration(rhs)?
-            .into(),
+            self.with_reference_date()
+                .ok()?
+                .checked_sub_duration(rhs)?
+                .into(),
         )
     }
 
@@ -486,18 +473,23 @@ impl Time {
     #[must_use]
     pub fn adjust(self, timezone_offset: Option<TimezoneOffset>) -> Option<Self> {
         Some(
-            DateTime::new(
-                1972,
-                12,
-                31,
-                self.hour(),
-                self.minute(),
-                self.second(),
-                self.timezone_offset(),
-            )
-            .ok()?
-            .adjust(timezone_offset)?
-            .into(),
+            self.with_reference_date()
+                .ok()?
+                .adjust(timezone_offset)?
+                .into(),
+        )
+    }
+
+    #[inline]
+    fn with_reference_date(self) -> Result<DateTime, DateTimeOverflowError> {
+        DateTime::new(
+            1972,
+            12,
+            31,
+            self.hour(),
+            self.minute(),
+            self.second(),
+            self.timezone_offset(),
         )
     }
 
@@ -732,19 +724,11 @@ impl Date {
     #[inline]
     #[must_use]
     pub fn adjust(self, timezone_offset: Option<TimezoneOffset>) -> Option<Self> {
-        DateTime::new(
-            self.year(),
-            self.month(),
-            self.day(),
-            0,
-            0,
-            Decimal::default(),
-            self.timezone_offset(),
-        )
-        .ok()?
-        .adjust(timezone_offset)?
-        .try_into()
-        .ok()
+        DateTime::try_from(self)
+            .ok()?
+            .adjust(timezone_offset)?
+            .try_into()
+            .ok()
     }
 
     /// Checks if the two values are [identical](https://www.w3.org/TR/xmlschema11-2/#identity).
@@ -761,12 +745,8 @@ impl TryFrom<DateTime> for Date {
 
     #[inline]
     fn try_from(date_time: DateTime) -> Result<Self, Self::Error> {
-        Self::new(
-            date_time.year(),
-            date_time.month(),
-            date_time.day(),
-            date_time.timezone_offset(),
-        )
+        let (year, month, day) = date_time.timestamp.year_month_day();
+        Self::new(year, month, day, date_time.timezone_offset())
     }
 }
 
@@ -781,11 +761,11 @@ impl FromStr for Date {
 impl fmt::Display for Date {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let year = self.year();
+        let (year, month, day) = self.timestamp.year_month_day();
         if year < 0 {
             f.write_str("-")?;
         }
-        write!(f, "{:04}-{:02}-{:02}", year.abs(), self.month(), self.day())?;
+        write!(f, "{:04}-{month:02}-{day:02}", year.abs())?;
         if let Some(timezone_offset) = self.timezone_offset() {
             write!(f, "{timezone_offset}")?;
         }
@@ -895,11 +875,8 @@ impl TryFrom<DateTime> for GYearMonth {
 
     #[inline]
     fn try_from(date_time: DateTime) -> Result<Self, Self::Error> {
-        Self::new(
-            date_time.year(),
-            date_time.month(),
-            date_time.timezone_offset(),
-        )
+        let (year, month, _) = date_time.timestamp.year_month_day();
+        Self::new(year, month, date_time.timezone_offset())
     }
 }
 
@@ -907,7 +884,8 @@ impl TryFrom<DateTime> for GYearMonth {
 impl From<Date> for GYearMonth {
     #[inline]
     fn from(date: Date) -> Self {
-        Self::new(date.year(), date.month(), date.timezone_offset())
+        let (year, month, _) = date.timestamp.year_month_day();
+        Self::new(year, month, date.timezone_offset())
             .expect("Casting from xsd:date to xsd:gYearMonth can't fail")
     }
 }
@@ -923,11 +901,11 @@ impl FromStr for GYearMonth {
 impl fmt::Display for GYearMonth {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let year = self.year();
+        let (year, month, _) = self.timestamp.year_month_day();
         if year < 0 {
             f.write_str("-")?;
         }
-        write!(f, "{:04}-{:02}", year.abs(), self.month())?;
+        write!(f, "{:04}-{month:02}", year.abs())?;
         if let Some(timezone_offset) = self.timezone_offset() {
             write!(f, "{timezone_offset}")?;
         }
@@ -1163,12 +1141,9 @@ impl GMonthDay {
 impl From<DateTime> for GMonthDay {
     #[inline]
     fn from(date_time: DateTime) -> Self {
-        Self::new(
-            date_time.month(),
-            date_time.day(),
-            date_time.timezone_offset(),
-        )
-        .expect("Casting from xsd:dateTime to xsd:gMonthDay can't fail")
+        let (_, month, day) = date_time.timestamp.year_month_day();
+        Self::new(month, day, date_time.timezone_offset())
+            .expect("Casting from xsd:dateTime to xsd:gMonthDay can't fail")
     }
 }
 
@@ -1176,7 +1151,8 @@ impl From<DateTime> for GMonthDay {
 impl From<Date> for GMonthDay {
     #[inline]
     fn from(date: Date) -> Self {
-        Self::new(date.month(), date.day(), date.timezone_offset())
+        let (_, month, day) = date.timestamp.year_month_day();
+        Self::new(month, day, date.timezone_offset())
             .expect("Casting from xsd:date to xsd:gMonthDay can't fail")
     }
 }
@@ -1192,7 +1168,8 @@ impl FromStr for GMonthDay {
 impl fmt::Display for GMonthDay {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "--{:02}-{:02}", self.month(), self.day())?;
+        let (_, month, day) = self.timestamp.year_month_day();
+        write!(f, "--{month:02}-{day:02}")?;
         if let Some(timezone_offset) = self.timezone_offset() {
             write!(f, "{timezone_offset}")?;
         }
@@ -1755,11 +1732,7 @@ impl Timestamp {
     #[inline]
     #[must_use]
     fn second(&self) -> Decimal {
-        self.value
-            .checked_rem_euclid(60)
-            .unwrap()
-            .checked_abs()
-            .unwrap()
+        self.value.checked_rem_euclid(60).unwrap()
     }
 
     #[inline]
@@ -1800,30 +1773,15 @@ impl Timestamp {
     #[inline]
     #[must_use]
     fn adjust(&self, timezone_offset: Option<TimezoneOffset>) -> Option<Self> {
-        Some(if let Some(from_timezone) = self.timezone_offset {
-            if let Some(to_timezone) = timezone_offset {
-                Self {
-                    value: self.value, // We keep the timestamp
-                    timezone_offset: Some(to_timezone),
-                }
-            } else {
-                Self {
-                    value: self
-                        .value
-                        .checked_add(i64::from(from_timezone.offset) * 60)?, /* We keep the literal value */
-                    timezone_offset: None,
-                }
-            }
-        } else if let Some(to_timezone) = timezone_offset {
-            Self {
-                value: self.value.checked_sub(i64::from(to_timezone.offset) * 60)?, /* We keep the literal value */
-                timezone_offset: Some(to_timezone),
-            }
-        } else {
-            Self {
-                value: self.value,
-                timezone_offset: None,
-            }
+        // Keep the local time when adding or removing a timezone.
+        let value = match (self.timezone_offset, timezone_offset) {
+            (Some(from), None) => self.value.checked_add(i64::from(from.offset) * 60)?,
+            (None, Some(to)) => self.value.checked_sub(i64::from(to.offset) * 60)?,
+            _ => self.value,
+        };
+        Some(Self {
+            value,
+            timezone_offset,
         })
     }
 
@@ -2057,22 +2015,8 @@ fn date_time_lexical_rep(input: &str) -> Result<(DateTime, &str), ParseDateTimeE
     let input = expect_char(input, '-', "The month and day must be separated by '-'")?;
     let (day, input) = day_frag(input)?;
     let input = expect_char(input, 'T', "The date and time must be separated by 'T'")?;
-    let (hour, input) = hour_frag(input)?;
-    let input = expect_char(input, ':', "The hours and minutes must be separated by ':'")?;
-    let (minute, input) = minute_frag(input)?;
-    let input = expect_char(
-        input,
-        ':',
-        "The minutes and seconds must be separated by ':'",
-    )?;
-    let (second, input) = second_frag(input)?;
-    // We validate 24:00:00
-    if hour == 24 && (minute != 0 || second != Decimal::from(0)) {
-        return Err(ParseDateTimeError::msg(
-            "Times are not allowed to be after 24:00:00",
-        ));
-    }
-    let (timezone_offset, input) = optional_end(input, timezone_frag)?;
+    let ((hour, minute, second), input) = clock_frag(input)?;
+    let (timezone_offset, input) = optional_timezone(input)?;
     validate_day_of_month(Some(year), month, day)?;
     Ok((
         DateTime::new(year, month, day, hour, minute, second, timezone_offset)?,
@@ -2082,6 +2026,12 @@ fn date_time_lexical_rep(input: &str) -> Result<(DateTime, &str), ParseDateTimeE
 
 // [17]   timeLexicalRep ::= ((hourFrag ':' minuteFrag ':' secondFrag) | endOfDayFrag) timezoneFrag?
 fn time_lexical_rep(input: &str) -> Result<(Time, &str), ParseDateTimeError> {
+    let ((hour, minute, second), input) = clock_frag(input)?;
+    let (timezone_offset, input) = optional_timezone(input)?;
+    Ok((Time::new(hour, minute, second, timezone_offset)?, input))
+}
+
+fn clock_frag(input: &str) -> Result<((u8, u8, Decimal), &str), ParseDateTimeError> {
     let (hour, input) = hour_frag(input)?;
     let input = expect_char(input, ':', "The hours and minutes must be separated by ':'")?;
     let (minute, input) = minute_frag(input)?;
@@ -2091,14 +2041,12 @@ fn time_lexical_rep(input: &str) -> Result<(Time, &str), ParseDateTimeError> {
         "The minutes and seconds must be separated by ':'",
     )?;
     let (second, input) = second_frag(input)?;
-    // We validate 24:00:00
     if hour == 24 && (minute != 0 || second != Decimal::from(0)) {
         return Err(ParseDateTimeError::msg(
             "Times are not allowed to be after 24:00:00",
         ));
     }
-    let (timezone_offset, input) = optional_end(input, timezone_frag)?;
-    Ok((Time::new(hour, minute, second, timezone_offset)?, input))
+    Ok(((hour, minute, second), input))
 }
 
 // [18]   dateLexicalRep ::= yearFrag '-' monthFrag '-' dayFrag timezoneFrag?   Constraint:  Day-of-month Representations
@@ -2108,7 +2056,7 @@ fn date_lexical_rep(input: &str) -> Result<(Date, &str), ParseDateTimeError> {
     let (month, input) = month_frag(input)?;
     let input = expect_char(input, '-', "The month and day must be separated by '-'")?;
     let (day, input) = day_frag(input)?;
-    let (timezone_offset, input) = optional_end(input, timezone_frag)?;
+    let (timezone_offset, input) = optional_timezone(input)?;
     validate_day_of_month(Some(year), month, day)?;
     Ok((Date::new(year, month, day, timezone_offset)?, input))
 }
@@ -2118,14 +2066,14 @@ fn g_year_month_lexical_rep(input: &str) -> Result<(GYearMonth, &str), ParseDate
     let (year, input) = year_frag(input)?;
     let input = expect_char(input, '-', "The year and month must be separated by '-'")?;
     let (month, input) = month_frag(input)?;
-    let (timezone_offset, input) = optional_end(input, timezone_frag)?;
+    let (timezone_offset, input) = optional_timezone(input)?;
     Ok((GYearMonth::new(year, month, timezone_offset)?, input))
 }
 
 // [20]   gYearLexicalRep ::= yearFrag timezoneFrag?
 fn g_year_lexical_rep(input: &str) -> Result<(GYear, &str), ParseDateTimeError> {
     let (year, input) = year_frag(input)?;
-    let (timezone_offset, input) = optional_end(input, timezone_frag)?;
+    let (timezone_offset, input) = optional_timezone(input)?;
     Ok((GYear::new(year, timezone_offset)?, input))
 }
 
@@ -2136,7 +2084,7 @@ fn g_month_day_lexical_rep(input: &str) -> Result<(GMonthDay, &str), ParseDateTi
     let (month, input) = month_frag(input)?;
     let input = expect_char(input, '-', "The month and day must be separated by '-'")?;
     let (day, input) = day_frag(input)?;
-    let (timezone_offset, input) = optional_end(input, timezone_frag)?;
+    let (timezone_offset, input) = optional_timezone(input)?;
     validate_day_of_month(None, month, day)?;
     Ok((GMonthDay::new(month, day, timezone_offset)?, input))
 }
@@ -2147,7 +2095,7 @@ fn g_day_lexical_rep(input: &str) -> Result<(GDay, &str), ParseDateTimeError> {
     let input = expect_char(input, '-', "gDay values must start with '---'")?;
     let input = expect_char(input, '-', "gDay values must start with '---'")?;
     let (day, input) = day_frag(input)?;
-    let (timezone_offset, input) = optional_end(input, timezone_frag)?;
+    let (timezone_offset, input) = optional_timezone(input)?;
     Ok((GDay::new(day, timezone_offset)?, input))
 }
 
@@ -2156,7 +2104,7 @@ fn g_month_lexical_rep(input: &str) -> Result<(GMonth, &str), ParseDateTimeError
     let input = expect_char(input, '-', "gMonth values must start with '--'")?;
     let input = expect_char(input, '-', "gMonth values must start with '--'")?;
     let (month, input) = month_frag(input)?;
-    let (timezone_offset, input) = optional_end(input, timezone_frag)?;
+    let (timezone_offset, input) = optional_timezone(input)?;
     Ok((GMonth::new(month, timezone_offset)?, input))
 }
 
@@ -2185,14 +2133,7 @@ fn year_frag(input: &str) -> Result<(i64, &str), ParseDateTimeError> {
 
 // [57]   monthFrag ::= ('0' [1-9]) | ('1' [0-2])
 fn month_frag(input: &str) -> Result<(u8, &str), ParseDateTimeError> {
-    let (number_str, input) = integer_prefix(input);
-    if number_str.len() != 2 {
-        return Err(ParseDateTimeError::msg(
-            "Month must be encoded with two digits",
-        ));
-    }
-    let number =
-        u8::from_str(number_str).map_err(|_| ParseDateTimeError::msg("Integer overflow"))?;
+    let (number, input) = two_digit_number(input, "Month must be encoded with two digits")?;
     if !(1..=12).contains(&number) {
         return Err(ParseDateTimeError::msg("Month must be between 01 and 12"));
     }
@@ -2201,14 +2142,7 @@ fn month_frag(input: &str) -> Result<(u8, &str), ParseDateTimeError> {
 
 // [58]   dayFrag ::= ('0' [1-9]) | ([12] digit) | ('3' [01])
 fn day_frag(input: &str) -> Result<(u8, &str), ParseDateTimeError> {
-    let (number_str, input) = integer_prefix(input);
-    if number_str.len() != 2 {
-        return Err(ParseDateTimeError::msg(
-            "Day must be encoded with two digits",
-        ));
-    }
-    let number =
-        u8::from_str(number_str).map_err(|_| ParseDateTimeError::msg("Integer overflow"))?;
+    let (number, input) = two_digit_number(input, "Day must be encoded with two digits")?;
     if !(1..=31).contains(&number) {
         return Err(ParseDateTimeError::msg("Day must be between 01 and 31"));
     }
@@ -2218,14 +2152,7 @@ fn day_frag(input: &str) -> Result<(u8, &str), ParseDateTimeError> {
 // [59]   hourFrag ::= ([01] digit) | ('2' [0-3])
 // We also allow 24 for ease of parsing
 fn hour_frag(input: &str) -> Result<(u8, &str), ParseDateTimeError> {
-    let (number_str, input) = integer_prefix(input);
-    if number_str.len() != 2 {
-        return Err(ParseDateTimeError::msg(
-            "Hours must be encoded with two digits",
-        ));
-    }
-    let number =
-        u8::from_str(number_str).map_err(|_| ParseDateTimeError::msg("Integer overflow"))?;
+    let (number, input) = two_digit_number(input, "Hours must be encoded with two digits")?;
     if !(0..=24).contains(&number) {
         return Err(ParseDateTimeError::msg("Hours must be between 00 and 24"));
     }
@@ -2234,14 +2161,7 @@ fn hour_frag(input: &str) -> Result<(u8, &str), ParseDateTimeError> {
 
 // [60]   minuteFrag ::= [0-5] digit
 fn minute_frag(input: &str) -> Result<(u8, &str), ParseDateTimeError> {
-    let (number_str, input) = integer_prefix(input);
-    if number_str.len() != 2 {
-        return Err(ParseDateTimeError::msg(
-            "Minutes must be encoded with two digits",
-        ));
-    }
-    let number =
-        u8::from_str(number_str).map_err(|_| ParseDateTimeError::msg("Integer overflow"))?;
+    let (number, input) = two_digit_number(input, "Minutes must be encoded with two digits")?;
     if !(0..=59).contains(&number) {
         return Err(ParseDateTimeError::msg("Minutes must be between 00 and 59"));
     }
@@ -2283,13 +2203,8 @@ fn timezone_frag(input: &str) -> Result<(TimezoneOffset, &str), ParseDateTimeErr
         (1, input)
     };
 
-    let (hour_str, input) = integer_prefix(input);
-    if hour_str.len() != 2 {
-        return Err(ParseDateTimeError::msg(
-            "The timezone hours must be encoded with two digits",
-        ));
-    }
-    let hours = i16::from_str(hour_str).map_err(|_| ParseDateTimeError::msg("Integer overflow"))?;
+    let (hours, input) =
+        two_digit_number(input, "The timezone hours must be encoded with two digits")?;
 
     let input = expect_char(
         input,
@@ -2305,7 +2220,7 @@ fn timezone_frag(input: &str) -> Result<(TimezoneOffset, &str), ParseDateTimeErr
     }
 
     Ok((
-        TimezoneOffset::new(sign * (hours * 60 + i16::from(minutes)))
+        TimezoneOffset::new(sign * (i16::from(hours) * 60 + i16::from(minutes)))
             .map_err(|e| ParseDateTimeError(ParseDateTimeErrorKind::InvalidTimezone(e)))?,
         input,
     ))
@@ -2345,32 +2260,23 @@ fn integer_prefix(input: &str) -> (&str, &str) {
     input.split_at(end)
 }
 
-fn decimal_prefix(input: &str) -> (&str, &str) {
-    let mut end = input.len();
-    let mut dot_seen = false;
-    for (i, c) in input.char_indices() {
-        if c.is_ascii_digit() {
-            // Ok
-        } else if c == '.' && !dot_seen {
-            dot_seen = true;
-        } else {
-            end = i;
-            break;
-        }
-    }
-    input.split_at(end)
+fn two_digit_number<'a>(
+    input: &'a str,
+    width_error: &'static str,
+) -> Result<(u8, &'a str), ParseDateTimeError> {
+    let (digits, input) = integer_prefix(input);
+    let [tens, ones] = digits.as_bytes() else {
+        return Err(ParseDateTimeError::msg(width_error));
+    };
+    Ok(((tens - b'0') * 10 + (ones - b'0'), input))
 }
 
-fn optional_end<T>(
-    input: &str,
-    parse: impl FnOnce(&str) -> Result<(T, &str), ParseDateTimeError>,
-) -> Result<(Option<T>, &str), ParseDateTimeError> {
-    Ok(if input.is_empty() {
-        (None, input)
-    } else {
-        let (result, input) = parse(input)?;
-        (Some(result), input)
-    })
+fn optional_timezone(input: &str) -> Result<(Option<TimezoneOffset>, &str), ParseDateTimeError> {
+    if input.is_empty() {
+        return Ok((None, input));
+    }
+    let (timezone_offset, input) = timezone_frag(input)?;
+    Ok((Some(timezone_offset), input))
 }
 
 fn validate_day_of_month(year: Option<i64>, month: u8, day: u8) -> Result<(), ParseDateTimeError> {

@@ -48,6 +48,9 @@ const ORDERS: [[usize; 4]; 6] = [
     [2, 0, 1, 3],
 ];
 
+const SPOG_INDEX: usize = 3;
+const SECONDARY_INDEXES: [usize; ORDERS.len() - 1] = [0, 1, 2, 4, 5];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 struct TermId(u32);
 
@@ -86,7 +89,7 @@ impl TermId {
 #[derive(Clone, Debug, Default)]
 pub struct Dataset {
     dictionary: Dictionary,
-    indexes: [BTreeSet<[TermId; 4]>; 6],
+    indexes: [BTreeSet<[TermId; 4]>; ORDERS.len()],
 }
 
 impl Dataset {
@@ -156,7 +159,7 @@ impl Dataset {
     pub fn iter(&self) -> Iter<'_> {
         Iter {
             dictionary: &self.dictionary,
-            inner: self.indexes[3].iter(),
+            inner: self.indexes[SPOG_INDEX].iter(),
         }
     }
 
@@ -198,12 +201,11 @@ impl Dataset {
     }
 
     fn matching_ids(&self, ids: Option<[Option<TermId>; 4]>) -> Matches<'_> {
-        let mut result = Matches {
-            order: 3,
-            inner: btree_set::Range::default(),
-        };
         let Some(ids) = ids else {
-            return result;
+            return Matches {
+                order: SPOG_INDEX,
+                inner: btree_set::Range::default(),
+            };
         };
         let bound = ids.iter().filter(|id| id.is_some()).count();
         let order = ORDERS
@@ -215,27 +217,28 @@ impl Dataset {
             })
             .unwrap();
         let prefix = ORDERS[order].map(|component| ids[component].unwrap_or(TermId::MIN));
-        result.order = order;
-        result.inner = self.indexes[order].range(prefix_range(&prefix[..bound]));
-        result
+        Matches {
+            order,
+            inner: self.indexes[order].range(prefix_range(&prefix[..bound])),
+        }
     }
 
     /// Checks if the dataset contains the given quad
     pub fn contains(&self, quad: &Quad) -> bool {
         self.encode_quad(quad.as_triple(), &quad.graph_name)
-            .is_some_and(|q| self.indexes[3].contains(&q))
+            .is_some_and(|q| self.indexes[SPOG_INDEX].contains(&q))
     }
 
     /// Returns the number of quads in this dataset.
     #[inline]
     pub fn len(&self) -> usize {
-        self.indexes[3].len()
+        self.indexes[SPOG_INDEX].len()
     }
 
     /// Checks if this dataset contains a quad.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.indexes[3].is_empty()
+        self.indexes[SPOG_INDEX].is_empty()
     }
 
     /// Adds a quad to the dataset.
@@ -253,14 +256,14 @@ impl Dataset {
                 GraphName::BlankNode(n) => self.dictionary.acquire(n.into()),
             },
         ];
-        if !self.indexes[3].insert(ids) {
+        if !self.indexes[SPOG_INDEX].insert(ids) {
             for id in ids {
                 self.dictionary.release(id);
             }
             return false;
         }
-        for (order, index) in self.indexes.iter_mut().enumerate() {
-            index.insert(reorder(ids, order));
+        for order in SECONDARY_INDEXES {
+            self.indexes[order].insert(reorder(ids, order));
         }
         true
     }
@@ -274,10 +277,10 @@ impl Dataset {
     }
 
     fn remove_ids(&mut self, ids: [TermId; 4]) -> bool {
-        if !self.indexes[3].remove(&ids) {
+        if !self.indexes[SPOG_INDEX].remove(&ids) {
             return false;
         }
-        for order in [0, 1, 2, 4, 5] {
+        for order in SECONDARY_INDEXES {
             self.indexes[order].remove(&reorder(ids, order));
         }
         // Only recycle IDs after every index has stopped referring to them.
@@ -461,7 +464,7 @@ impl Dictionary {
             entry.references = references;
             return;
         }
-        // We have 0 referenvces, we GC
+        // We have 0 references, we GC
         let entry = slot.take().unwrap();
         let hash = self.hash(&entry.term);
         let bucket = self.by_hash.get_mut(&hash).unwrap();
@@ -1080,7 +1083,7 @@ mod tests {
         assert_eq!(dataset.len(), expected.len());
         assert_eq!(dataset.iter().collect::<HashSet<_>>(), *expected);
         let mut references = HashMap::new();
-        for ids in &dataset.indexes[3] {
+        for ids in &dataset.indexes[SPOG_INDEX] {
             for id in ids {
                 if *id != TermId::MIN {
                     *references.entry(*id).or_insert(0) += 1;
@@ -1107,7 +1110,7 @@ mod tests {
         }
         for order in 0..6 {
             assert_eq!(dataset.indexes[order].len(), expected.len());
-            let expected_ids: BTreeSet<_> = dataset.indexes[3]
+            let expected_ids: BTreeSet<_> = dataset.indexes[SPOG_INDEX]
                 .iter()
                 .map(|ids| reorder(*ids, order))
                 .collect();

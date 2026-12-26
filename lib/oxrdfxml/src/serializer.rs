@@ -49,10 +49,7 @@ impl RdfXmlSerializer {
     /// Builds a new [`RdfXmlSerializer`].
     #[inline]
     pub fn new() -> Self {
-        Self {
-            prefixes: BTreeMap::new(),
-            base_iri: None,
-        }
+        Self::default()
     }
 
     /// Adds a namespace prefix. Use an empty name to declare the default namespace.
@@ -204,7 +201,6 @@ impl RdfXmlSerializer {
         prefixes.insert("http://www.w3.org/2005/11/its".into(), "its".into());
         InnerRdfXmlWriter {
             current_subject: None,
-            current_resource_tag: None,
             custom_default_prefix,
             prefixes_by_iri: prefixes,
             base_iri: self.base_iri,
@@ -249,19 +245,19 @@ impl<W: Write> WriterRdfXmlSerializer<W> {
     pub fn serialize_triple(&mut self, t: &Triple) -> io::Result<()> {
         let mut buffer = Vec::new();
         self.inner.serialize_triple(t, &mut buffer)?;
-        self.flush_buffer(&mut buffer)
+        self.flush_buffer(buffer)
     }
 
     /// Ends the write process and returns the underlying [`Write`].
     pub fn finish(mut self) -> io::Result<W> {
         let mut buffer = Vec::new();
         self.inner.finish(&mut buffer);
-        self.flush_buffer(&mut buffer)?;
+        self.flush_buffer(buffer)?;
         Ok(self.writer.into_inner())
     }
 
-    fn flush_buffer(&mut self, buffer: &mut Vec<Event<'_>>) -> io::Result<()> {
-        for event in buffer.drain(0..) {
+    fn flush_buffer(&mut self, buffer: Vec<Event<'_>>) -> io::Result<()> {
+        for event in buffer {
             self.writer.write_event(event)?;
         }
         Ok(())
@@ -310,19 +306,19 @@ impl<W: AsyncWrite + Unpin> TokioAsyncWriterRdfXmlSerializer<W> {
     pub async fn serialize_triple(&mut self, t: &Triple) -> io::Result<()> {
         let mut buffer = Vec::new();
         self.inner.serialize_triple(t, &mut buffer)?;
-        self.flush_buffer(&mut buffer).await
+        self.flush_buffer(buffer).await
     }
 
     /// Ends the write process and returns the underlying [`Write`].
     pub async fn finish(mut self) -> io::Result<W> {
         let mut buffer = Vec::new();
         self.inner.finish(&mut buffer);
-        self.flush_buffer(&mut buffer).await?;
+        self.flush_buffer(buffer).await?;
         Ok(self.writer.into_inner())
     }
 
-    async fn flush_buffer(&mut self, buffer: &mut Vec<Event<'_>>) -> io::Result<()> {
-        for event in buffer.drain(0..) {
+    async fn flush_buffer(&mut self, buffer: Vec<Event<'_>>) -> io::Result<()> {
+        for event in buffer {
             self.writer.write_event_async(event).await?;
         }
         Ok(())
@@ -341,9 +337,8 @@ const RESERVED_SYNTAX_TERMS: [&str; 9] = [
     "http://www.w3.org/1999/02/22-rdf-syntax-ns#datatype",
 ];
 
-pub struct InnerRdfXmlWriter {
-    current_subject: Option<NamedOrBlankNode>,
-    current_resource_tag: Option<String>,
+struct InnerRdfXmlWriter {
+    current_subject: Option<(NamedOrBlankNode, Cow<'static, str>)>,
     custom_default_prefix: bool,
     prefixes_by_iri: BTreeMap<String, String>,
     base_iri: Option<Iri<String>>,
@@ -359,48 +354,42 @@ impl InnerRdfXmlWriter {
             self.write_start(output);
         }
 
-        // We open a new rdf:Description if useful
-        if self.current_subject.as_ref() != Some(&triple.subject) {
-            if self.current_subject.is_some() {
-                output.push(Event::End(
-                    self.current_resource_tag
-                        .take()
-                        .map_or_else(|| BytesEnd::new("rdf:Description"), BytesEnd::new),
-                ));
+        if self.current_subject.as_ref().map(|(subject, _)| subject) != Some(&triple.subject) {
+            if let Some((_, tag)) = self.current_subject.take() {
+                output.push(Event::End(BytesEnd::new(tag)));
             }
-            self.current_subject = Some(triple.subject.clone());
 
-            let (mut description_start, with_type_tag) = if triple.predicate == rdf::TYPE {
-                if let Term::NamedNode(t) = &triple.object {
-                    if RESERVED_SYNTAX_TERMS.contains(&t.as_str())
-                        || self.splits_inside_local_name(t)
-                    {
-                        (BytesStart::new("rdf:Description"), false)
-                    } else if let Some((prop_qname, prop_xmlns)) = self.uri_to_qname_and_xmlns(t) {
-                        let mut description_start = BytesStart::new(prop_qname.clone());
-                        if let Some(prop_xmlns) = prop_xmlns {
-                            description_start.push_attribute(prop_xmlns);
-                        }
-                        self.current_resource_tag = Some(prop_qname.into_owned());
-                        (description_start, true)
-                    } else {
-                        (BytesStart::new("rdf:Description"), false)
-                    }
+            let type_tag = if triple.predicate == rdf::TYPE
+                && let Term::NamedNode(iri) = &triple.object
+                && !RESERVED_SYNTAX_TERMS.contains(&iri.as_str())
+            {
+                let (namespace, local_name) = split_iri(iri.as_str());
+                // Avoid adding an undeclared namespace that ends inside the last IRI segment.
+                if namespace.ends_with(|c| is_name_char(c) && c != ':')
+                    && !self.prefixes_by_iri.contains_key(namespace)
+                {
+                    None
                 } else {
-                    (BytesStart::new("rdf:Description"), false)
+                    self.qname_and_xmlns(namespace, local_name)
                 }
             } else {
-                (BytesStart::new("rdf:Description"), false)
+                None
             };
-            description_start.push_attribute(match &triple.subject {
-                NamedOrBlankNode::NamedNode(node) => {
-                    ("rdf:about", relative_iri(node.as_str(), &self.base_iri))
-                }
-                NamedOrBlankNode::BlankNode(node) => ("rdf:nodeID", node.as_str().into()),
-            });
-            output.push(Event::Start(description_start));
+            let with_type_tag = type_tag.is_some();
+            let (tag, xmlns) = if let Some((tag, xmlns)) = type_tag {
+                (Cow::Owned(tag.into_owned()), xmlns)
+            } else {
+                (Cow::Borrowed("rdf:Description"), None)
+            };
+            let mut description_start = BytesStart::new(tag.as_ref());
+            if let Some(xmlns) = xmlns {
+                description_start.push_attribute(xmlns);
+            }
+            description_start.push_attribute(self.subject_attribute(&triple.subject));
+            output.push(Event::Start(description_start.into_owned()));
+            self.current_subject = Some((triple.subject.clone(), tag));
             if with_type_tag {
-                return Ok(()); // No need for a value
+                return Ok(());
             }
         }
         self.write_predicate_object(&triple.predicate, &triple.object, output)
@@ -419,7 +408,8 @@ impl InnerRdfXmlWriter {
             ));
         }
 
-        let Some((prop_qname, prop_xmlns)) = self.uri_to_qname_and_xmlns(predicate) else {
+        let (namespace, local_name) = split_iri(predicate.as_str());
+        let Some((prop_qname, prop_xmlns)) = self.qname_and_xmlns(namespace, local_name) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
@@ -473,12 +463,7 @@ impl InnerRdfXmlWriter {
                 property_open.push_attribute(("rdf:parseType", "Triple"));
                 output.push(Event::Start(property_open));
                 let mut subject_start = BytesStart::new("rdf:Description");
-                subject_start.push_attribute(match &triple.subject {
-                    NamedOrBlankNode::NamedNode(node) => {
-                        ("rdf:about", relative_iri(node.as_str(), &self.base_iri))
-                    }
-                    NamedOrBlankNode::BlankNode(node) => ("rdf:nodeID", node.as_str().into()),
-                });
+                subject_start.push_attribute(self.subject_attribute(&triple.subject));
                 output.push(Event::Start(subject_start));
                 self.write_predicate_object(&triple.predicate, &triple.object, output)?;
                 output.push(Event::End(BytesEnd::new("rdf:Description")));
@@ -509,73 +494,61 @@ impl InnerRdfXmlWriter {
     }
 
     fn finish(&mut self, output: &mut Vec<Event<'static>>) {
-        if self.current_subject.is_some() {
-            output.push(Event::End(
-                self.current_resource_tag
-                    .take()
-                    .map_or_else(|| BytesEnd::new("rdf:Description"), BytesEnd::new),
-            ));
+        if let Some((_, tag)) = self.current_subject.take() {
+            output.push(Event::End(BytesEnd::new(tag)));
         } else {
             self.write_start(output);
         }
         output.push(Event::End(BytesEnd::new("rdf:RDF")));
     }
 
-    /// Whether the IRI QName needs an undeclared namespace cut inside the last IRI segment,
-    /// like `http://example.org/1` for `http://example.org/1Class`.
-    fn splits_inside_local_name(&self, uri: &NamedNode) -> bool {
-        let (namespace, _) = split_iri(uri.as_str());
-        namespace.ends_with(|c| is_name_char(c) && c != ':')
-            && !self.prefixes_by_iri.contains_key(namespace)
+    fn subject_attribute<'a>(&self, subject: &'a NamedOrBlankNode) -> (&'static str, Cow<'a, str>) {
+        match subject {
+            NamedOrBlankNode::NamedNode(node) => {
+                ("rdf:about", relative_iri(node.as_str(), &self.base_iri))
+            }
+            NamedOrBlankNode::BlankNode(node) => ("rdf:nodeID", node.as_str().into()),
+        }
     }
 
-    fn uri_to_qname_and_xmlns<'a>(
+    fn qname_and_xmlns<'a>(
         &self,
-        uri: &'a NamedNode,
+        namespace: &'a str,
+        local_name: &'a str,
     ) -> Option<(Cow<'a, str>, Option<(&'a str, &'a str)>)> {
-        let (prop_prefix, prop_value) = split_iri(uri.as_str());
-        if prop_value.is_empty() {
+        if local_name.is_empty() {
             return None;
         }
-        Some(
-            if let Some(prop_prefix) = self.prefixes_by_iri.get(prop_prefix) {
-                (
-                    if prop_prefix.is_empty() {
-                        Cow::Borrowed(prop_value)
-                    } else {
-                        Cow::Owned(format!("{prop_prefix}:{prop_value}"))
-                    },
-                    None,
-                )
-            } else if prop_prefix == "http://www.w3.org/2000/xmlns/" {
-                (Cow::Owned(format!("xmlns:{prop_value}")), None)
-            } else if !self.custom_default_prefix {
-                (Cow::Borrowed(prop_value), Some(("xmlns", prop_prefix)))
-            } else {
-                // TODO: does not work on recursive elements
-                (
-                    Cow::Owned(format!("oxprefix:{prop_value}")),
-                    Some(("xmlns:oxprefix", prop_prefix)),
-                )
-            },
-        )
+        Some(if let Some(prefix) = self.prefixes_by_iri.get(namespace) {
+            (
+                if prefix.is_empty() {
+                    Cow::Borrowed(local_name)
+                } else {
+                    Cow::Owned(format!("{prefix}:{local_name}"))
+                },
+                None,
+            )
+        } else if namespace == "http://www.w3.org/2000/xmlns/" {
+            (Cow::Owned(format!("xmlns:{local_name}")), None)
+        } else if !self.custom_default_prefix {
+            (Cow::Borrowed(local_name), Some(("xmlns", namespace)))
+        } else {
+            // TODO: does not work on recursive elements
+            (
+                Cow::Owned(format!("oxprefix:{local_name}")),
+                Some(("xmlns:oxprefix", namespace)),
+            )
+        })
     }
 }
 
 fn split_iri(iri: &str) -> (&str, &str) {
-    if let Some(position_base) = iri.rfind(|c| !is_name_char(c) || c == ':') {
-        if let Some(position_add) = iri[position_base..].find(|c| is_name_start_char(c) && c != ':')
-        {
-            (
-                &iri[..position_base + position_add],
-                &iri[position_base + position_add..],
-            )
-        } else {
-            (iri, "")
-        }
-    } else {
-        (iri, "")
+    if let Some(position_base) = iri.rfind(|c| !is_name_char(c) || c == ':')
+        && let Some(position_add) = iri[position_base..].find(|c| is_name_start_char(c) && c != ':')
+    {
+        return iri.split_at(position_base + position_add);
     }
+    (iri, "")
 }
 
 fn relative_iri<'a>(iri: &'a str, base_iri: &Option<Iri<String>>) -> Cow<'a, str> {
