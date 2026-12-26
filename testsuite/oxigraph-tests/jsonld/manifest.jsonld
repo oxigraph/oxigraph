@@ -26,6 +26,13 @@
       "expect": "free_floating_list.nq"
     },
     {
+      "@id": "#nested_remote_context_load_failure",
+      "@type": ["jld:NegativeEvaluationTest", "jld:ToRDFTest"],
+      "name": "Report a nested remote context load failure",
+      "input": "nested_remote_context_load_failure.jsonld",
+      "expectErrorCode": "loading remote context failed"
+    },
+    {
       "@id": "#null_prefix_relative_ids",
       "@type": ["jld:PositiveEvaluationTest", "jld:ToRDFTest"],
       "name": "Resolve document-relative identifiers that match a null prefix",

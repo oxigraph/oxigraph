@@ -61,7 +61,6 @@ enum JsonLdExpansionState {
     ObjectOrContainerStart {
         buffer: Vec<(OxString, Vec<JsonEvent<'static>>)>,
         depth: usize,
-        current_key: Option<OxString>,
         active_property: Option<OxString>,
         active_context: Arc<JsonLdContext>,
         container: &'static [&'static str],
@@ -234,7 +233,6 @@ enum JsonLdExpansionState {
 pub struct JsonLdExpansionConverter {
     state: Vec<JsonLdExpansionState>,
     streaming: bool,
-    lenient: bool,
     base_url: Option<Iri<OxString>>,
     context_processor: JsonLdContextProcessor,
     root_context: Arc<JsonLdContext>,
@@ -260,7 +258,6 @@ impl JsonLdExpansionConverter {
                 extra_node: None,
             }],
             streaming,
-            lenient,
             base_url,
             context_processor: JsonLdContextProcessor {
                 processing_mode,
@@ -322,42 +319,19 @@ impl JsonLdExpansionConverter {
                             });
                         }
                     }
-                    JsonEvent::String(value) => self.on_literal_value(
-                        JsonEvent::String(value.into_owned().into()),
-                        active_context,
-                        active_property,
-                        is_array,
-                        container,
-                        reverse,
-                        in_included,
-                        extra_node,
-                        results,
-                        errors,
-                    ),
-                    JsonEvent::Number(value) => self.on_literal_value(
-                        JsonEvent::Number(value.into_owned().into()),
-                        active_context,
-                        active_property,
-                        is_array,
-                        container,
-                        reverse,
-                        in_included,
-                        extra_node,
-                        results,
-                        errors,
-                    ),
-                    JsonEvent::Boolean(value) => self.on_literal_value(
-                        JsonEvent::Boolean(value),
-                        active_context,
-                        active_property,
-                        is_array,
-                        container,
-                        reverse,
-                        in_included,
-                        extra_node,
-                        results,
-                        errors,
-                    ),
+                    JsonEvent::String(_) | JsonEvent::Number(_) | JsonEvent::Boolean(_) => self
+                        .on_literal_value(
+                            to_owned_event(event),
+                            active_context,
+                            active_property,
+                            is_array,
+                            container,
+                            reverse,
+                            in_included,
+                            extra_node,
+                            results,
+                            errors,
+                        ),
                     JsonEvent::StartArray => {
                         // 5)
                         if is_array {
@@ -491,7 +465,6 @@ impl JsonLdExpansionConverter {
                                 JsonLdExpansionState::ObjectOrContainerStart {
                                     buffer: Vec::new(),
                                     depth: 1,
-                                    current_key: None,
                                     active_property,
                                     active_context,
                                     container: if is_array { &[] } else { container },
@@ -508,7 +481,6 @@ impl JsonLdExpansionConverter {
             JsonLdExpansionState::ObjectOrContainerStart {
                 mut buffer,
                 mut depth,
-                mut current_key,
                 active_property,
                 mut active_context,
                 container,
@@ -526,9 +498,7 @@ impl JsonLdExpansionConverter {
                     }
                     JsonEvent::ObjectKey(key) => {
                         if depth == 1 {
-                            let key = OxStr::from(key).into_owned();
-                            buffer.push((key.clone(), Vec::new()));
-                            current_key = Some(key);
+                            buffer.push((OxStr::from(key).into_owned(), Vec::new()));
                         } else {
                             buffer
                                 .last_mut()
@@ -625,7 +595,6 @@ impl JsonLdExpansionConverter {
                         .push(JsonLdExpansionState::ObjectOrContainerStart {
                             buffer,
                             depth,
-                            current_key,
                             active_property,
                             active_context,
                             container,
@@ -919,7 +888,6 @@ impl JsonLdExpansionConverter {
                         JsonLdExpansionState::ObjectOrContainerStart {
                             buffer: Vec::new(),
                             depth: 1,
-                            current_key: None,
                             active_property,
                             active_context,
                             container: if is_array { &[] } else { container },
@@ -974,7 +942,7 @@ impl JsonLdExpansionConverter {
                                 self.state.push(JsonLdExpansionState::Index);
                             }
                             "@type" => {
-                                if seen_id && !self.lenient {
+                                if seen_id && !self.context_processor.lenient {
                                     errors.push(JsonLdSyntaxError::msg_and_code(
                                         "@type must be the first key of an object or right after @context",
                                         JsonLdErrorCode::InvalidStreamingKeyOrder,
@@ -1819,7 +1787,7 @@ impl JsonLdExpansionConverter {
                                     }
                                 }
                                 "@type" => {
-                                    if !self.lenient {
+                                    if !self.context_processor.lenient {
                                         errors.push(JsonLdSyntaxError::msg_and_code(
                                             "@type must be the first key of an object or right after @context",
                                             JsonLdErrorCode::InvalidStreamingKeyOrder,
@@ -1945,7 +1913,7 @@ impl JsonLdExpansionConverter {
                                     JsonLdErrorCode::InvalidTypedValue,
                                 ));
                                 return;
-                            } else if !self.lenient
+                            } else if !self.context_processor.lenient
                                 && let Err(e) = Iri::parse(r#type.as_str())
                             {
                                 errors.push(JsonLdSyntaxError::msg_and_code(
@@ -1992,30 +1960,11 @@ impl JsonLdExpansionConverter {
                 mut nesting,
             } => {
                 match event {
-                    JsonEvent::Null => value.push(JsonEvent::Null),
-                    JsonEvent::Number(v) => value.push(JsonEvent::Number(v.into_owned().into())),
-                    JsonEvent::Boolean(v) => value.push(JsonEvent::Boolean(v)),
-                    JsonEvent::String(v) => value.push(JsonEvent::String(v.into_owned().into())),
-                    JsonEvent::ObjectKey(v) => {
-                        value.push(JsonEvent::ObjectKey(v.into_owned().into()))
-                    }
-                    JsonEvent::StartArray => {
-                        nesting += 1;
-                        value.push(JsonEvent::StartArray)
-                    }
-                    JsonEvent::StartObject => {
-                        nesting += 1;
-                        value.push(JsonEvent::StartObject)
-                    }
-                    JsonEvent::EndArray => {
-                        nesting -= 1;
-                        value.push(JsonEvent::EndArray)
-                    }
-                    JsonEvent::EndObject => {
-                        nesting -= 1;
-                        value.push(JsonEvent::EndObject)
-                    }
+                    JsonEvent::StartArray | JsonEvent::StartObject => nesting += 1,
+                    JsonEvent::EndArray | JsonEvent::EndObject => nesting -= 1,
+                    _ => (),
                 }
+                value.push(to_owned_event(event));
                 self.state.push(if nesting == 0 {
                     JsonLdExpansionState::Value {
                         active_context,
@@ -2236,35 +2185,25 @@ impl JsonLdExpansionConverter {
                     {
                         map_context = Arc::new(scoped_context);
                     }
-                    let extra_node = if self
+                    let index_key = if self
                         .expand_iri(&active_context, OxString::new_owned(&key), false, true)
                         .is_none_or(|k| k != "@none")
                     {
                         if container.contains(&"@id") {
-                            Some((
-                                "@id".into(),
-                                JsonEvent::String(key.clone().into_owned().into()),
-                            ))
+                            Some("@id".into())
                         } else if container.contains(&"@type") {
-                            Some((
-                                "@type".into(),
-                                JsonEvent::String(key.clone().into_owned().into()),
-                            ))
+                            Some("@type".into())
                         } else {
                             active_property
                                 .as_ref()
                                 .and_then(|p| active_context.term_definitions.get(p))
-                                .and_then(|d| d.index_mapping.as_ref())
-                                .map(|index_key| {
-                                    (
-                                        index_key.clone(),
-                                        JsonEvent::String(key.clone().into_owned().into()),
-                                    )
-                                })
+                                .and_then(|d| d.index_mapping.clone())
                         }
                     } else {
                         None
                     };
+                    let extra_node = index_key
+                        .map(|index_key| (index_key, JsonEvent::String(key.into_owned().into())));
                     self.state.push(JsonLdExpansionState::IndexContainer {
                         active_context,
                         active_property: active_property.clone(),
@@ -2393,7 +2332,6 @@ impl JsonLdExpansionConverter {
                         JsonLdExpansionState::ObjectOrContainerStart {
                             buffer: Vec::new(),
                             depth: 1,
-                            current_key: None,
                             active_property,
                             active_context,
                             container: &[],
@@ -2595,30 +2533,11 @@ impl JsonLdExpansionConverter {
                 mut nesting,
             } => {
                 match event {
-                    JsonEvent::Null => value.push(JsonEvent::Null),
-                    JsonEvent::Number(v) => value.push(JsonEvent::Number(v.into_owned().into())),
-                    JsonEvent::Boolean(v) => value.push(JsonEvent::Boolean(v)),
-                    JsonEvent::String(v) => value.push(JsonEvent::String(v.into_owned().into())),
-                    JsonEvent::ObjectKey(v) => {
-                        value.push(JsonEvent::ObjectKey(v.into_owned().into()))
-                    }
-                    JsonEvent::StartArray => {
-                        nesting += 1;
-                        value.push(JsonEvent::StartArray)
-                    }
-                    JsonEvent::StartObject => {
-                        nesting += 1;
-                        value.push(JsonEvent::StartObject)
-                    }
-                    JsonEvent::EndArray => {
-                        nesting -= 1;
-                        value.push(JsonEvent::EndArray)
-                    }
-                    JsonEvent::EndObject => {
-                        nesting -= 1;
-                        value.push(JsonEvent::EndObject)
-                    }
+                    JsonEvent::StartArray | JsonEvent::StartObject => nesting += 1,
+                    JsonEvent::EndArray | JsonEvent::EndObject => nesting -= 1,
+                    _ => (),
                 }
+                value.push(to_owned_event(event));
                 if nesting > 0 {
                     self.state
                         .push(JsonLdExpansionState::Json { value, nesting });
@@ -2739,7 +2658,7 @@ impl JsonLdExpansionConverter {
         }
         // 8)
         if document_relative {
-            if self.lenient {
+            if self.context_processor.lenient {
                 let Some(base_iri) = &active_context.base_iri else {
                     return Some(value);
                 };
@@ -2778,10 +2697,7 @@ impl JsonLdExpansionConverter {
                     active_context = Arc::new(scoped_context);
                 }
                 // 13.4.4.4)
-                Some(
-                    self.expand_iri(&typed_scoped_context, value.clone(), true, true)?
-                        .to_owned(),
-                )
+                self.expand_iri(&typed_scoped_context, value, true, true)
             })
             .collect();
         (active_context, types_to_emit)
@@ -2892,14 +2808,12 @@ impl JsonLdExpansionConverter {
                         if let JsonEvent::String(value) = value {
                             self.state.push(JsonLdExpansionState::ObjectStart {
                                 types: Vec::new(),
-                                id: self
-                                    .expand_iri(
-                                        &active_context,
-                                        OxStr::from(value).into_owned(),
-                                        true,
-                                        true,
-                                    )
-                                    .map(|v| v.to_owned()),
+                                id: self.expand_iri(
+                                    &active_context,
+                                    OxStr::from(value).into_owned(),
+                                    true,
+                                    true,
+                                ),
                                 seen_id: false,
                                 active_property: Some(active_property),
                                 active_context: active_context
@@ -2931,12 +2845,8 @@ impl JsonLdExpansionConverter {
                     .unwrap_or(active_context.default_direction);
             }
         } else if matches!(value, JsonEvent::String(_)) {
-            if language.is_none() {
-                language.clone_from(&active_context.default_language);
-            }
-            if direction.is_none() {
-                direction.clone_from(&active_context.default_direction);
-            }
+            language.clone_from(&active_context.default_language);
+            direction.clone_from(&active_context.default_direction);
         }
         if reverse {
             errors.push(JsonLdSyntaxError::msg_and_code(

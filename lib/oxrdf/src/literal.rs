@@ -99,13 +99,9 @@ impl Literal {
         value: impl Into<OxString>,
         language: impl Into<OxString>,
     ) -> Result<Self, LanguageTagParseError> {
-        let mut language = language.into();
-        if !language.bytes().all(|b| b.is_ascii_lowercase()) {
-            language.make_mut().make_ascii_lowercase();
-        }
         Ok(Self::new_language_tagged_unchecked(
             value,
-            LanguageTag::parse(language)?.into_inner(),
+            parse_language_tag(language.into())?,
         ))
     }
 
@@ -135,13 +131,9 @@ impl Literal {
         language: impl Into<OxString>,
         direction: impl Into<BaseDirection>,
     ) -> Result<Self, LanguageTagParseError> {
-        let mut language = language.into();
-        if !language.bytes().all(|b| b.is_ascii_lowercase()) {
-            language.make_mut().make_ascii_lowercase();
-        }
         Ok(Self::new_directional_language_tagged_unchecked(
             value,
-            LanguageTag::parse(language)?.into_inner(),
+            parse_language_tag(language.into())?,
             direction,
         ))
     }
@@ -327,26 +319,20 @@ impl Literal {
 impl fmt::Display for Literal {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        print_quoted_str(self.value(), f)?;
         match &self.0 {
-            LiteralContent::String(value) => print_quoted_str(value, f),
-            LiteralContent::LanguageTaggedString { value, language } => {
-                print_quoted_str(value, f)?;
+            LiteralContent::String(_) => Ok(()),
+            LiteralContent::LanguageTaggedString { language, .. } => {
                 f.write_char('@')?;
                 f.write_str(language)
             }
             #[cfg(feature = "rdf-12")]
             LiteralContent::DirectionalLanguageTaggedString {
-                value,
                 language,
                 direction,
-            } => {
-                print_quoted_str(value, f)?;
-                write!(f, "@{language}--{direction}")
-            }
-            LiteralContent::TypedLiteral { value, datatype } => {
-                print_quoted_str(value, f)?;
-                write!(f, "^^{datatype}")
-            }
+                ..
+            } => write!(f, "@{language}--{direction}"),
+            LiteralContent::TypedLiteral { datatype, .. } => write!(f, "^^{datatype}"),
         }
     }
 }
@@ -431,46 +417,42 @@ impl From<u16> for Literal {
 impl From<f32> for Literal {
     #[inline]
     fn from(value: f32) -> Self {
-        Literal::new_typed_unchecked(
-            {
-                #[cfg(feature = "oxsdatatypes")]
-                {
-                    oxformat!("{}", Float::from(value))
-                }
-                #[cfg(not(feature = "oxsdatatypes"))]
-                if value == f32::INFINITY {
-                    OxString::new("INF")
-                } else if value == f32::NEG_INFINITY {
-                    OxString::new("-INF")
-                } else {
-                    oxformat!("{value}")
-                }
-            },
-            xsd::FLOAT,
-        )
+        #[cfg(feature = "oxsdatatypes")]
+        {
+            Float::from(value).into()
+        }
+        #[cfg(not(feature = "oxsdatatypes"))]
+        {
+            let value = if value == f32::INFINITY {
+                OxString::new("INF")
+            } else if value == f32::NEG_INFINITY {
+                OxString::new("-INF")
+            } else {
+                oxformat!("{value}")
+            };
+            Self::new_typed_unchecked(value, xsd::FLOAT)
+        }
     }
 }
 
 impl From<f64> for Literal {
     #[inline]
     fn from(value: f64) -> Self {
-        Literal::new_typed_unchecked(
-            {
-                #[cfg(feature = "oxsdatatypes")]
-                {
-                    oxformat!("{}", Double::from(value))
-                }
-                #[cfg(not(feature = "oxsdatatypes"))]
-                if value == f64::INFINITY {
-                    OxString::new("INF")
-                } else if value == f64::NEG_INFINITY {
-                    OxString::new("-INF")
-                } else {
-                    oxformat!("{value}")
-                }
-            },
-            xsd::DOUBLE,
-        )
+        #[cfg(feature = "oxsdatatypes")]
+        {
+            Double::from(value).into()
+        }
+        #[cfg(not(feature = "oxsdatatypes"))]
+        {
+            let value = if value == f64::INFINITY {
+                OxString::new("INF")
+            } else if value == f64::NEG_INFINITY {
+                OxString::new("-INF")
+            } else {
+                oxformat!("{value}")
+            };
+            Self::new_typed_unchecked(value, xsd::DOUBLE)
+        }
     }
 }
 
@@ -602,8 +584,15 @@ impl From<DayTimeDuration> for Literal {
     }
 }
 
+fn parse_language_tag(mut language: OxString) -> Result<OxString, LanguageTagParseError> {
+    if language.bytes().any(|b| b.is_ascii_uppercase()) {
+        language.make_mut().make_ascii_lowercase();
+    }
+    Ok(LanguageTag::parse(language)?.into_inner())
+}
+
 #[inline]
-pub fn print_quoted_str(string: &str, f: &mut impl Write) -> fmt::Result {
+fn print_quoted_str(string: &str, f: &mut impl Write) -> fmt::Result {
     f.write_char('"')?;
     for c in string.chars() {
         match c {

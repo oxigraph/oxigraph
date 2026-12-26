@@ -79,20 +79,16 @@ impl RuleRecognizer for NQuadsRecognizer {
                         self.stack.push(NQuadsState::ExpectPredicate);
                     }
                     _ => self.error(
-                        context,
-                        results,
                         errors,
-                        TokenOrLineJump::Token(token),
+                        &TokenOrLineJump::Token(token),
                         "The subject of a triple must be an IRI or a blank node",
                     ),
                 },
                 TokenOrLineJump::LineJump => {
                     if !self.stack.is_empty() {
                         self.error(
-                            context,
-                            results,
                             errors,
-                            token,
+                            &token,
                             "line jumps are not allowed inside of quoted triples",
                         )
                     }
@@ -104,10 +100,8 @@ impl RuleRecognizer for NQuadsRecognizer {
                     self.stack.push(NQuadsState::ExpectLineJump);
                 }
                 _ => self.error(
-                    context,
-                    results,
                     errors,
-                    token,
+                    &token,
                     "The VERSION keyword should be followed by a double quoted string like \"1.2\"",
                 ),
             },
@@ -118,18 +112,14 @@ impl RuleRecognizer for NQuadsRecognizer {
                         self.stack.push(NQuadsState::ExpectedObject);
                     }
                     _ => self.error(
-                        context,
-                        results,
                         errors,
-                        TokenOrLineJump::Token(token),
+                        &TokenOrLineJump::Token(token),
                         "The predicate of a triple must be an IRI",
                     ),
                 },
                 TokenOrLineJump::LineJump => self.error(
-                    context,
-                    results,
                     errors,
-                    token,
+                    &token,
                     "line jumps are not allowed in the middle of triples",
                 ),
             },
@@ -152,18 +142,11 @@ impl RuleRecognizer for NQuadsRecognizer {
                     }
                     #[cfg(feature = "rdf-12")]
                     N3Token::Punctuation("<<(") => {
-                        if self
-                            .stack
-                            .iter()
-                            .filter(|s| matches!(s, NQuadsState::AfterQuotedTriple))
-                            .count()
-                            >= MAX_NUMBER_OF_NESTED_TRIPLES
-                        {
+                        // The remaining states are all AfterQuotedTriple continuations.
+                        if self.stack.len() >= MAX_NUMBER_OF_NESTED_TRIPLES {
                             self.error(
-                                context,
-                                results,
                                 errors,
-                                TokenOrLineJump::Token(token),
+                                &TokenOrLineJump::Token(token),
                                 "Too many nested triple terms. The parser fails here to avoid a stack overflow.",
                             )
                         } else {
@@ -172,18 +155,14 @@ impl RuleRecognizer for NQuadsRecognizer {
                         }
                     }
                     _ => self.error(
-                        context,
-                        results,
                         errors,
-                        TokenOrLineJump::Token(token),
+                        &TokenOrLineJump::Token(token),
                         "The object of a triple must be an IRI, a blank node or a literal",
                     ),
                 },
                 TokenOrLineJump::LineJump => self.error(
-                    context,
-                    results,
                     errors,
-                    token,
+                    &token,
                     "line jumps are not allowed in the middle of triples",
                 ),
             },
@@ -249,18 +228,14 @@ impl RuleRecognizer for NQuadsRecognizer {
                             .push(NQuadsState::ExpectPossibleGraphOrEndOfQuotedTriple);
                     }
                     _ => self.error(
-                        context,
-                        results,
                         errors,
-                        TokenOrLineJump::Token(token),
+                        &TokenOrLineJump::Token(token),
                         "A literal datatype must be an IRI",
                     ),
                 },
                 TokenOrLineJump::LineJump => self.error(
-                    context,
-                    results,
                     errors,
-                    token,
+                    &token,
                     "line jumps are not allowed in the middle of triples",
                 ),
             },
@@ -287,13 +262,7 @@ impl RuleRecognizer for NQuadsRecognizer {
                         }
                     }
                 } else if token != TokenOrLineJump::Token(N3Token::Punctuation(")>>")) {
-                    self.error(
-                        context,
-                        results,
-                        errors,
-                        token,
-                        "Expecting the end of a quoted triple ')>>'",
-                    )
+                    self.error(errors, &token, "Expecting the end of a quoted triple ')>>'")
                 }
             }
             NQuadsState::ExpectDot => match token {
@@ -306,14 +275,7 @@ impl RuleRecognizer for NQuadsRecognizer {
                     }
                 }
                 TokenOrLineJump::LineJump => {
-                    self.error(
-                        context,
-                        results,
-                        errors,
-                        token,
-                        "Quads must be followed by a dot",
-                    );
-                    self.recognize_next(TokenOrLineJump::LineJump, context, results, errors);
+                    self.error(errors, &token, "Quads must be followed by a dot");
                 }
             },
             NQuadsState::ExpectLineJump => match token {
@@ -355,7 +317,7 @@ impl RuleRecognizer for NQuadsRecognizer {
         errors: &mut Vec<RuleRecognizerError>,
     ) {
         match &*self.stack {
-            [NQuadsState::ExpectSubject | NQuadsState::ExpectLineJump] | [] => {}
+            [NQuadsState::ExpectLineJump] | [] => {}
             [NQuadsState::ExpectDot] => errors.push("Triples must be followed by a dot".into()),
             [NQuadsState::ExpectPossibleGraphOrEndOfQuotedTriple] => {
                 self.emit_quad(results, GraphName::DefaultGraph);
@@ -378,9 +340,9 @@ impl RuleRecognizer for NQuadsRecognizer {
 impl NQuadsRecognizer {
     pub fn new_parser(with_graph_name: bool, lenient: bool) -> Parser<Self> {
         Parser::new(
-            Lexer::new(N3Lexer::new(N3LexerMode::NTriples, lenient), Some(b"#")),
+            Lexer::new(N3Lexer::new(N3LexerMode::NTriples, lenient)),
             Self {
-                stack: vec![NQuadsState::ExpectSubject],
+                stack: Vec::new(),
                 subjects: Vec::new(),
                 predicates: Vec::new(),
                 objects: Vec::new(),
@@ -395,17 +357,14 @@ impl NQuadsRecognizer {
 
     fn error(
         &mut self,
-        context: &mut NQuadsRecognizerContext,
-        results: &mut Vec<Quad>,
         errors: &mut Vec<RuleRecognizerError>,
-        token: TokenOrLineJump<N3Token<'_>>,
+        token: &TokenOrLineJump<N3Token<'_>>,
         msg: impl Into<RuleRecognizerError>,
     ) {
         errors.push(msg.into());
         self.set_error_recovery_state();
-        match token {
-            TokenOrLineJump::Token(_) => (),
-            TokenOrLineJump::LineJump => self.recognize_next(token, context, results, errors), /* We immediately recover */
+        if *token == TokenOrLineJump::LineJump {
+            self.stack.clear();
         }
     }
 

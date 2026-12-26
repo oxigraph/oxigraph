@@ -1,3 +1,4 @@
+use crate::decimal::decimal_prefix;
 use crate::{DateTime, Decimal};
 use std::cmp::Ordering;
 use std::fmt;
@@ -185,7 +186,7 @@ impl FromStr for Duration {
     type Err = ParseDurationError;
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        let parts = ensure_complete(input, duration_parts)?;
+        let parts = duration_parts(input)?;
         if parts.year_month.is_none() && parts.day_time.is_none() {
             return Err(Self::Err::msg("Empty duration"));
         }
@@ -197,65 +198,49 @@ impl FromStr for Duration {
 }
 
 impl fmt::Display for Duration {
-    #[expect(clippy::many_single_char_names)]
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let ym = self.year_month.months;
-        let ss = self.day_time.seconds;
+        let months = self.all_months();
+        let seconds = self.all_seconds();
 
-        if (ym < 0 && ss > 0.into()) || (ym > 0 && ss < 0.into()) {
-            return Err(fmt::Error); // Not able to format with only a part of the duration that is negative
+        if (months < 0 && seconds.is_positive()) || (months > 0 && seconds.is_negative()) {
+            return Err(fmt::Error); // The components must share a sign.
         }
-        if ym < 0 || ss < 0.into() {
+        if months < 0 || seconds.is_negative() {
             f.write_str("-")?;
         }
         f.write_str("P")?;
 
-        if ym == 0 && ss == 0.into() {
+        if months == 0 && seconds == Decimal::default() {
             return f.write_str("T0S");
         }
 
-        {
-            let y = ym / 12;
-            let m = ym % 12;
-
-            if y != 0 {
-                if m == 0 {
-                    write!(f, "{}Y", y.abs())?;
-                } else {
-                    write!(f, "{}Y{}M", y.abs(), m.abs())?;
-                }
-            } else if m != 0 || ss == 0.into() {
-                write!(f, "{}M", m.abs())?;
-            }
+        let years = self.years();
+        let months = self.months();
+        let days = self.days();
+        if years != 0 {
+            write!(f, "{}Y", years.abs())?;
+        }
+        if months != 0 {
+            write!(f, "{}M", months.abs())?;
+        }
+        if days != 0 {
+            write!(f, "{}D", days.abs())?;
         }
 
-        {
-            let s_int = ss.as_i128();
-            let d = s_int / 86400;
-            let h = (s_int % 86400) / 3600;
-            let m = (s_int % 3600) / 60;
-            let s = ss
-                .checked_sub(
-                    Decimal::try_from(d * 86400 + h * 3600 + m * 60).map_err(|_| fmt::Error)?,
-                )
-                .ok_or(fmt::Error)?;
-
-            if d != 0 {
-                write!(f, "{}D", d.abs())?;
+        let hours = self.hours();
+        let minutes = self.minutes();
+        let seconds = self.seconds();
+        if hours != 0 || minutes != 0 || seconds != Decimal::default() {
+            f.write_str("T")?;
+            if hours != 0 {
+                write!(f, "{}H", hours.abs())?;
             }
-
-            if h != 0 || m != 0 || s != 0.into() {
-                f.write_str("T")?;
-                if h != 0 {
-                    write!(f, "{}H", h.abs())?;
-                }
-                if m != 0 {
-                    write!(f, "{}M", m.abs())?;
-                }
-                if s != 0.into() {
-                    write!(f, "{}S", s.checked_abs().ok_or(fmt::Error)?)?;
-                }
+            if minutes != 0 {
+                write!(f, "{}M", minutes.abs())?;
+            }
+            if seconds != Decimal::default() {
+                write!(f, "{}S", seconds.checked_abs().ok_or(fmt::Error)?)?;
             }
         }
         Ok(())
@@ -265,30 +250,18 @@ impl fmt::Display for Duration {
 impl PartialOrd for Duration {
     #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        let first = DateTime::new(1969, 9, 1, 0, 0, 0.into(), None).ok()?;
-        let first_result = first
-            .checked_add_duration(*self)?
-            .partial_cmp(&first.checked_add_duration(*other)?);
-        let second = DateTime::new(1697, 2, 1, 0, 0, 0.into(), None).ok()?;
-        let second_result = second
-            .checked_add_duration(*self)?
-            .partial_cmp(&second.checked_add_duration(*other)?);
-        let third = DateTime::new(1903, 3, 1, 0, 0, 0.into(), None).ok()?;
-        let third_result = third
-            .checked_add_duration(*self)?
-            .partial_cmp(&third.checked_add_duration(*other)?);
-        let fourth = DateTime::new(1903, 7, 1, 0, 0, 0.into(), None).ok()?;
-        let fourth_result = fourth
-            .checked_add_duration(*self)?
-            .partial_cmp(&fourth.checked_add_duration(*other)?);
-        if first_result == second_result
-            && second_result == third_result
-            && third_result == fourth_result
-        {
-            first_result
-        } else {
-            None
+        let mut result = None;
+        for (year, month) in [(1969, 9), (1697, 2), (1903, 3), (1903, 7)] {
+            let date = DateTime::new(year, month, 1, 0, 0, 0.into(), None).ok()?;
+            let ordering = date
+                .checked_add_duration(*self)?
+                .partial_cmp(&date.checked_add_duration(*other)?)?;
+            if result.is_some_and(|previous| previous != ordering) {
+                return None;
+            }
+            result = Some(ordering);
         }
+        result
     }
 }
 
@@ -406,7 +379,7 @@ impl FromStr for YearMonthDuration {
     type Err = ParseDurationError;
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        let parts = ensure_complete(input, duration_parts)?;
+        let parts = duration_parts(input)?;
         if parts.day_time.is_some() {
             return Err(Self::Err::msg(
                 "There must not be any day or time component in a yearMonthDuration",
@@ -637,7 +610,7 @@ impl FromStr for DayTimeDuration {
     type Err = ParseDurationError;
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        let parts = ensure_complete(input, duration_parts)?;
+        let parts = duration_parts(input)?;
         if parts.year_month.is_some() {
             return Err(Self::Err::msg(
                 "There must not be any year or month component in a dayTimeDuration",
@@ -729,7 +702,7 @@ struct DurationParts {
     day_time: Option<Decimal>,
 }
 
-fn duration_parts(input: &str) -> Result<(DurationParts, &str), ParseDurationError> {
+fn duration_parts(input: &str) -> Result<DurationParts, ParseDurationError> {
     // States
     const START: u32 = 0;
     const AFTER_YEAR: u32 = 1;
@@ -745,7 +718,9 @@ fn duration_parts(input: &str) -> Result<(DurationParts, &str), ParseDurationErr
     } else {
         (false, input)
     };
-    let mut input = expect_char(input, 'P', "Durations must start with 'P'")?;
+    let mut input = input
+        .strip_prefix('P')
+        .ok_or(ParseDurationError::msg("Durations must start with 'P'"))?;
     let mut state = START;
     let mut year_month: Option<i64> = None;
     let mut day_time: Option<Decimal> = None;
@@ -872,14 +847,13 @@ fn duration_parts(input: &str) -> Result<(DurationParts, &str), ParseDurationErr
             input = &left[1..];
         }
     }
-
-    Ok((
-        DurationParts {
-            year_month,
-            day_time,
-        },
-        input,
-    ))
+    if state == AFTER_T {
+        return Err(ParseDurationError::msg("A time component must follow 'T'"));
+    }
+    Ok(DurationParts {
+        year_month,
+        day_time,
+    })
 }
 
 fn apply_i64_neg(value: i64, is_negative: bool) -> Result<i64, ParseDurationError> {
@@ -896,45 +870,6 @@ fn apply_decimal_neg(value: Decimal, is_negative: bool) -> Result<Decimal, Parse
     } else {
         Ok(value)
     }
-}
-
-fn ensure_complete<T>(
-    input: &str,
-    parse: impl FnOnce(&str) -> Result<(T, &str), ParseDurationError>,
-) -> Result<T, ParseDurationError> {
-    let (result, left) = parse(input)?;
-    if !left.is_empty() {
-        return Err(ParseDurationError::msg("Unrecognized value suffix"));
-    }
-    Ok(result)
-}
-
-fn expect_char<'a>(
-    input: &'a str,
-    constant: char,
-    error_message: &'static str,
-) -> Result<&'a str, ParseDurationError> {
-    if let Some(left) = input.strip_prefix(constant) {
-        Ok(left)
-    } else {
-        Err(ParseDurationError::msg(error_message))
-    }
-}
-
-fn decimal_prefix(input: &str) -> (&str, &str) {
-    let mut end = input.len();
-    let mut dot_seen = false;
-    for (i, c) in input.char_indices() {
-        if c.is_ascii_digit() {
-            // Ok
-        } else if c == '.' && !dot_seen {
-            dot_seen = true;
-        } else {
-            end = i;
-            break;
-        }
-    }
-    input.split_at(end)
 }
 
 /// A parsing error
@@ -1020,6 +955,10 @@ mod tests {
         assert_eq!(Duration::from_str("-PT0H")?.to_string(), "PT0S");
         assert_eq!(YearMonthDuration::from_str("P0Y")?.to_string(), "P0M");
         assert_eq!(DayTimeDuration::from_str("PT0H")?.to_string(), "PT0S");
+        Duration::from_str("P1DT").unwrap_err();
+        Duration::from_str("P1YT").unwrap_err();
+        DayTimeDuration::from_str("P1DT").unwrap_err();
+        YearMonthDuration::from_str("P1YT").unwrap_err();
         Ok(())
     }
 

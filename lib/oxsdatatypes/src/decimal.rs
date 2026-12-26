@@ -276,81 +276,63 @@ impl Decimal {
 impl From<bool> for Decimal {
     #[inline]
     fn from(value: bool) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<i8> for Decimal {
     #[inline]
     fn from(value: i8) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<i16> for Decimal {
     #[inline]
     fn from(value: i16) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<i32> for Decimal {
     #[inline]
     fn from(value: i32) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<i64> for Decimal {
     #[inline]
     fn from(value: i64) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<u8> for Decimal {
     #[inline]
     fn from(value: u8) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<u16> for Decimal {
     #[inline]
     fn from(value: u16) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<u32> for Decimal {
     #[inline]
     fn from(value: u32) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<u64> for Decimal {
     #[inline]
     fn from(value: u64) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
@@ -379,12 +361,9 @@ impl TryFrom<u128> for Decimal {
 
     #[inline]
     fn try_from(value: u128) -> Result<Self, Self::Error> {
-        Ok(Self {
-            value: i128::try_from(value)
-                .map_err(|_| TooLargeForDecimalError)?
-                .checked_mul(DECIMAL_PART_POW)
-                .ok_or(TooLargeForDecimalError)?,
-        })
+        i128::try_from(value)
+            .map_err(|_| TooLargeForDecimalError)?
+            .try_into()
     }
 }
 
@@ -473,15 +452,24 @@ impl TryFrom<Decimal> for Integer {
 
     #[inline]
     fn try_from(value: Decimal) -> Result<Self, Self::Error> {
-        Ok(i64::try_from(
-            value
-                .value
-                .checked_div(DECIMAL_PART_POW)
-                .ok_or(TooLargeForIntegerError)?,
-        )
-        .map_err(|_| TooLargeForIntegerError)?
-        .into())
+        Ok(i64::try_from(value.as_i128())
+            .map_err(|_| TooLargeForIntegerError)?
+            .into())
     }
+}
+
+pub(super) fn decimal_prefix(input: &str) -> (&str, &str) {
+    let mut dot_seen = false;
+    for (index, byte) in input.bytes().enumerate() {
+        if byte.is_ascii_digit() {
+            continue;
+        }
+        if byte != b'.' || dot_seen {
+            return input.split_at(index);
+        }
+        dot_seen = true;
+    }
+    (input, "")
 }
 
 impl FromStr for Decimal {

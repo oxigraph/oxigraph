@@ -1,15 +1,9 @@
-pub fn is_name(name: &str) -> bool {
-    // NameStartChar (NameChar)*
-    let mut c = name.chars();
-    if !c.next().is_some_and(is_name_start_char) {
-        return false;
-    }
-    c.all(is_name_char)
-}
-
 pub fn is_nc_name(name: &str) -> bool {
-    // Name - (Char* ':' Char*)
-    is_name(name) && !name.contains(':')
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c != ':' && is_name_start_char(c))
+        && chars.all(|c| c != ':' && is_name_char(c))
 }
 
 pub fn is_name_start_char(c: char) -> bool {

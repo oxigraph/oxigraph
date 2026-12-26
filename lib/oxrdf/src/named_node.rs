@@ -25,12 +25,7 @@ pub struct NamedNode {
 impl NamedNode {
     /// Builds and validate an RDF [IRI](https://www.w3.org/TR/rdf11-concepts/#dfn-iri).
     pub fn new(iri: impl Into<OxString>) -> Result<Self, IriParseError> {
-        Ok(Self::new_from_iri(Iri::parse(iri.into())?))
-    }
-
-    #[inline]
-    pub(crate) fn new_from_iri(iri: Iri<OxString>) -> Self {
-        Self::new_unchecked(iri.into_inner())
+        Iri::parse(iri.into()).map(Self::from)
     }
 
     /// Builds an RDF [IRI](https://www.w3.org/TR/rdf11-concepts/#dfn-iri) from a string.
