@@ -143,15 +143,7 @@ impl SelectQuery {
         if let Some(base_iri) = &self.base_iri {
             write!(f, "(base <{base_iri}> ")?;
         }
-        if let Some(dataset) = &self.dataset {
-            f.write_str("(dataset ")?;
-            dataset.fmt_sse(f)?;
-            f.write_str(" ")?;
-        }
-        self.expression.fmt_sse(f)?;
-        if self.dataset.is_some() {
-            f.write_str(")")?;
-        }
+        fmt_sse_query_expression(&self.expression, self.dataset.as_ref(), f)?;
         if self.base_iri.is_some() {
             f.write_str(")")?;
         }
@@ -164,7 +156,7 @@ impl fmt::Display for SelectQuery {
         if let Some(base_iri) = &self.base_iri {
             writeln!(f, "BASE <{base_iri}>")?;
         }
-        SparqlRootQueryExpression::new(&self.expression, self.dataset.as_ref())?.fmt(f)
+        SparqlRootQueryExpression::new(&self.expression, self.dataset.as_ref()).fmt(f)
     }
 }
 
@@ -209,15 +201,7 @@ impl ConstructQuery {
             t.fmt_sse(f)?;
         }
         f.write_str(") ")?;
-        if let Some(dataset) = &self.dataset {
-            f.write_str("(dataset ")?;
-            dataset.fmt_sse(f)?;
-            f.write_str(" ")?;
-        }
-        self.expression.fmt_sse(f)?;
-        if self.dataset.is_some() {
-            f.write_str(")")?;
-        }
+        fmt_sse_query_expression(&self.expression, self.dataset.as_ref(), f)?;
         f.write_str(")")?;
         if self.base_iri.is_some() {
             f.write_str(")")?;
@@ -275,15 +259,7 @@ impl DescribeQuery {
             write!(f, "(base <{base_iri}> ")?;
         }
         f.write_str("(describe ")?;
-        if let Some(dataset) = &self.dataset {
-            f.write_str("(dataset ")?;
-            dataset.fmt_sse(f)?;
-            f.write_str(" ")?;
-        }
-        self.pattern.fmt_sse(f)?;
-        if self.dataset.is_some() {
-            f.write_str(")")?;
-        }
+        fmt_sse_query_expression(&self.pattern, self.dataset.as_ref(), f)?;
         f.write_str(")")?;
         if self.base_iri.is_some() {
             f.write_str(")")?;
@@ -387,15 +363,7 @@ impl AskQuery {
             write!(f, "(base <{base_iri}> ")?;
         }
         f.write_str("(ask ")?;
-        if let Some(dataset) = &self.dataset {
-            f.write_str("(dataset ")?;
-            dataset.fmt_sse(f)?;
-            f.write_str(" ")?;
-        }
-        self.expression.fmt_sse(f)?;
-        if self.dataset.is_some() {
-            f.write_str(")")?;
-        }
+        fmt_sse_query_expression(&self.expression, self.dataset.as_ref(), f)?;
         f.write_str(")")?;
         if self.base_iri.is_some() {
             f.write_str(")")?;
@@ -414,6 +382,22 @@ impl fmt::Display for AskQuery {
             write!(f, " {dataset}")?;
         }
         fmt_where_with_modifiers(&self.expression, f)
+    }
+}
+
+fn fmt_sse_query_expression(
+    expression: &QueryExpression,
+    dataset: Option<&QueryDatasetSpecification>,
+    f: &mut impl fmt::Write,
+) -> fmt::Result {
+    if let Some(dataset) = dataset {
+        f.write_str("(dataset ")?;
+        dataset.fmt_sse(f)?;
+        f.write_str(" ")?;
+        expression.fmt_sse(f)?;
+        f.write_str(")")
+    } else {
+        expression.fmt_sse(f)
     }
 }
 

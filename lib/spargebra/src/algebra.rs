@@ -682,7 +682,7 @@ impl fmt::Display for QueryExpression {
                 }
                 f.write_str(" }")
             }
-            p => write!(f, "{{ {} }}", SparqlRootQueryExpression::new(p, None)?),
+            p => write!(f, "{{ {} }}", SparqlRootQueryExpression::new(p, None)),
         }
     }
 }
@@ -1120,7 +1120,7 @@ impl<'a> SparqlRootQueryExpression<'a> {
     pub fn new(
         mut expression: &'a QueryExpression,
         dataset: Option<&'a QueryDatasetSpecification>,
-    ) -> Result<Self, fmt::Error> {
+    ) -> Self {
         let mut option = SelectionOption::Default;
         let mut offset = 0;
         let mut limit = None;
@@ -1161,30 +1161,27 @@ impl<'a> SparqlRootQueryExpression<'a> {
                 variable,
             } = expression
             {
-                if !project.iter().any(|(v, _)| *v == variable)
-                    || project.iter().any(|(_, expr)| {
-                        expr.as_ref().is_some_and(|expr| {
-                            let mut found = false;
-                            match expr {
-                                ExpressionOrAggregate::Expression(expr) => {
-                                    expr.lookup_used_variables(&mut |v| found |= v == variable)
-                                }
-                                ExpressionOrAggregate::Aggregate(expr) => {
-                                    expr.lookup_used_variables(&mut |v| found |= v == variable)
-                                }
+                // Inline the extension only if it is projected and no other projection uses it.
+                let Some(index) = project.iter().position(|(v, _)| *v == variable) else {
+                    break;
+                };
+                if project.iter().any(|(_, expr)| {
+                    expr.as_ref().is_some_and(|expr| {
+                        let mut found = false;
+                        match expr {
+                            ExpressionOrAggregate::Expression(expr) => {
+                                expr.lookup_used_variables(&mut |v| found |= v == variable)
                             }
-                            found
-                        })
+                            ExpressionOrAggregate::Aggregate(expr) => {
+                                expr.lookup_used_variables(&mut |v| found |= v == variable)
+                            }
+                        }
+                        found
                     })
-                {
-                    // This simplification only works if the extended variable is in the projection and not used in another expression of the projection.
+                }) {
                     break;
                 }
-                project
-                    .iter_mut()
-                    .find(|(v, _)| *v == variable)
-                    .ok_or(fmt::Error)?
-                    .1 = Some(ExpressionOrAggregate::Expression(extend_expression));
+                project[index].1 = Some(ExpressionOrAggregate::Expression(extend_expression));
                 expression = inner
             }
 
@@ -1263,7 +1260,7 @@ impl<'a> SparqlRootQueryExpression<'a> {
         } else {
             (None, [].as_slice())
         };
-        Ok(Self {
+        Self {
             option,
             project,
             expression,
@@ -1272,7 +1269,7 @@ impl<'a> SparqlRootQueryExpression<'a> {
             order,
             offset,
             limit,
-        })
+        }
     }
 }
 

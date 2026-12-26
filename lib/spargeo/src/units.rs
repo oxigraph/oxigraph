@@ -12,7 +12,6 @@
 //! Base units used by this crate:
 //!
 //! * length base is the metre (see [`length_iri_to_meter_factor`]).
-//! * angle base is the radian (see [`angle_iri_to_radian_factor`]).
 //! * area base is the square metre (see [`area_iri_to_square_meter_factor`]).
 //!
 //! Each conversion function accepts both the canonical OGC British spellings
@@ -35,23 +34,6 @@ pub fn length_iri_to_meter_factor(iri: &str) -> Option<f64> {
     match local {
         "metre" | "meter" => Some(1.0),
         "kilometre" | "kilometer" => Some(1000.0),
-        _ => None,
-    }
-}
-
-/// Convert an angle units of measure IRI into the number of radians it
-/// represents.
-///
-/// Returns `None` for any IRI that is not a recognised OGC angle unit.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Reserved for future angle measuring functions")
-)]
-pub fn angle_iri_to_radian_factor(iri: &str) -> Option<f64> {
-    let local = iri.strip_prefix(OGC_UOM_PREFIX)?;
-    match local {
-        "radian" => Some(1.0),
-        "degree" => Some(std::f64::consts::PI / 180.0),
         _ => None,
     }
 }
@@ -119,20 +101,6 @@ mod tests {
         let kilometer =
             length_iri_to_meter_factor("http://www.opengis.net/def/uom/OGC/1.0/kilometer").unwrap();
         assert_eq!(kilometre, kilometer);
-    }
-
-    #[test]
-    fn radian_is_base_angle() {
-        let factor = angle_iri_to_radian_factor("http://www.opengis.net/def/uom/OGC/1.0/radian")
-            .expect("known angle unit");
-        assert_eq!(factor, 1.0);
-    }
-
-    #[test]
-    fn degree_is_pi_over_one_eighty() {
-        let factor = angle_iri_to_radian_factor("http://www.opengis.net/def/uom/OGC/1.0/degree")
-            .expect("known angle unit");
-        assert!((factor - std::f64::consts::PI / 180.0).abs() < 1e-15);
     }
 
     #[test]

@@ -1,9 +1,4 @@
-//! Parsing and serialization helpers for GeoSPARQL literals.
-//!
-//! This module contains the shared plumbing used by every GeoSPARQL
-//! extension function in this crate. Parsing accepts `wktLiteral` and
-//! `geoJSONLiteral` inputs restricted to the CRS84 reference system.
-//! Serialization always produces CRS84 `wktLiteral` output.
+//! Parsing and serialization of CRS84 WKT and GeoJSON literals.
 
 use crate::vocab::geosparql;
 use geo::Geometry;
@@ -38,7 +33,7 @@ pub fn extract_argument(term: &Term) -> Option<Geometry> {
 ///
 /// Only the CRS84 reference system is accepted. Literals with any other
 /// reference system URI return `None`.
-pub fn parse_wkt_literal(value: &str) -> Option<Geometry> {
+fn parse_wkt_literal(value: &str) -> Option<Geometry> {
     let mut value = value.trim_start();
     if let Some(val) = value.strip_prefix('<') {
         let (system, val) = val.split_once('>')?;
@@ -65,7 +60,7 @@ fn wkt_is_xy(geometry: &Wkt) -> bool {
 }
 
 /// Parse a GeoJSON literal value into a geometry.
-pub fn parse_geo_json_literal(value: &str) -> Option<Geometry> {
+fn parse_geo_json_literal(value: &str) -> Option<Geometry> {
     let geometry = value.parse().ok()?;
     if !geojson_is_xy(&geometry) {
         return None;
@@ -104,12 +99,28 @@ fn geojson_geometry_is_xy(geometry: &GeoJsonGeometry) -> bool {
     }
 }
 
+/// Serialize a geometry using the datatype of the source literal.
+pub(super) fn geometry_to_term(geom: &Geometry, source: &Term) -> Option<Term> {
+    let Term::Literal(source) = source else {
+        return None;
+    };
+    let datatype = source.datatype();
+    let literal = if *datatype == geosparql::WKT_LITERAL {
+        result_to_wkt_literal(geom)
+    } else if *datatype == geosparql::GEO_JSON_LITERAL {
+        result_to_geojson_literal(geom)
+    } else {
+        return None;
+    };
+    Some(literal.into())
+}
+
 /// Serialize a geometry as a CRS84 `wktLiteral`.
 ///
 /// The produced value is prefixed with the CRS84 reference system URI so
 /// that downstream consumers can round trip the literal through
 /// [`parse_wkt_literal`] without loss of the coordinate reference system.
-pub fn result_to_wkt_literal(geom: &Geometry) -> Literal {
+fn result_to_wkt_literal(geom: &Geometry) -> Literal {
     let wkt_body = geom.wkt_string();
     let value = oxformat!("<{CRS84_URI}> {wkt_body}");
     Literal::new_typed_unchecked(value, geosparql::WKT_LITERAL)
