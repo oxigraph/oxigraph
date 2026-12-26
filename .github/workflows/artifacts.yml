@@ -28,11 +28,8 @@ jobs:
       - uses: $/.github/actions/setup-rust
       - uses: astral-sh/setup-uv@v10.4.0
         with:
-          python-version: "3.14"
+          python-version: "3.15"
           enable-cache: false
-      - run: uv run --locked python generate_stubs.py pyoxigraph pyoxigraph.pyi --ruff
-        working-directory: ./python
-      - run: rm -r target/wheels
       - run: uv run --locked maturin sdist
         working-directory: ./python
       - run: uvx maturin sdist
@@ -67,7 +64,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
       - uses: astral-sh/setup-uv@v10.4.0
         with:
-          python-version: "3.14"
+          python-version: "3.15"
           enable-cache: false
       - run: sed 's/%arch%/${{ matrix.arch }}/g' .github/workflows/manylinux_build.sh | sed 's/%for_each_version%/${{ github.event_name == 'release' || ''}}/g' > .github/workflows/manylinux_build_script.sh
       - run: docker run -v "$(pwd)":/workdir quay.io/pypa/manylinux_2_28_${{ matrix.arch }} /bin/bash /workdir/.github/workflows/manylinux_build_script.sh
@@ -109,7 +106,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.0
         with:
-          python-version: "3.14"
+          python-version: "3.15"
           enable-cache: false
       - uses: $/.github/actions/setup-rust
       - run: sed 's/%arch%/${{ matrix.arch }}/g' .github/workflows/musllinux_build.sh > .github/workflows/musllinux_build_script.sh
@@ -221,11 +218,13 @@ jobs:
           name: oxigraph_pypi_windows_${{ matrix.arch }}
           path: target/wheels/oxigraph-*.whl
       - run: unzip target/wheels/oxigraph-*.whl
+        shell: bash
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: oxigraph_${{ matrix.arch }}_windows
           path: oxigraph-*.data/scripts/oxigraph.exe
       - run: mv oxigraph-*.data/scripts/oxigraph.exe oxigraph_${GITHUB_REF_NAME}_${{ matrix.arch }}_windows_msvc.exe
+        shell: bash
         if: github.event_name == 'release'
       - run: gh release upload ${GITHUB_REF_NAME} oxigraph_${GITHUB_REF_NAME}_${{ matrix.arch }}_windows_msvc.exe
         env:
