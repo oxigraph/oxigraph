@@ -30,9 +30,7 @@ pub fn parse_sparql_query<'a>(
     if let Ok(query) = query::<EmptyErr>().parse(input()).into_result() {
         return Ok(query);
     }
-    query()
-        .parse(tokens.split_spanned((input_len..input_len).into()))
-        .into_result()
+    query().parse(input()).into_result()
 }
 
 pub fn parse_sparql_update<'a>(
@@ -715,11 +713,7 @@ fn insert_clause<'src, E: CParserError<'src>>() -> impl CParser<'src, QuadPatter
 
 // [46]   	UsingClause 	  ::=   	'USING' ( iri | 'NAMED' iri )
 fn using_clause<'src, E: CParserError<'src>>() -> impl CParser<'src, GraphClause<'src>, E> {
-    keyword("USING").ignore_then(
-        iri()
-            .map(GraphClause::Default)
-            .or(keyword("NAMED").ignore_then(iri()).map(GraphClause::Named)),
-    )
+    keyword("USING").ignore_then(default_graph_clause().or(named_graph_clause()))
 }
 
 // [47]   	GraphOrDefault 	  ::=   	'DEFAULT' | 'GRAPH'? iri
@@ -846,10 +840,7 @@ fn group_graph_pattern_sub<'src, E: CParserError<'src>>(
 // It is always optional, we allow it to be empty
 fn triples_block<'src, E: CParserError<'src>>()
 -> impl CParser<'src, Spanned<GraphPatternElement<'src>>, E> {
-    triples_same_subject_path()
-        .separated_by(operator("."))
-        .allow_trailing()
-        .collect::<Vec<_>>()
+    triples_template()
         .map(GraphPatternElement::Triples)
         .spanned()
         .boxed()
@@ -1508,8 +1499,7 @@ fn var_or_iri<'src, E: CParserError<'src>>() -> impl CParser<'src, VarOrIri<'src
 // [126]   	Var 	  ::=   	VAR1 | VAR2
 fn var<'src, E: CParserError<'src>>() -> impl CParser<'src, Spanned<Var<'src>>, E> {
     select! {
-        Token::Var1(v) => Var(&v[1..]),
-        Token::Var2(v) => Var(&v[1..]),
+        Token::Var(v) => Var(&v[1..]),
     }
     .labelled("a variable")
     .spanned()
