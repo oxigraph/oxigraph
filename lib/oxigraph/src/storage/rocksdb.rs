@@ -572,59 +572,30 @@ impl<'a> RocksDbStorageReader<'a> {
         object: Option<&EncodedTerm>,
         graph_name: Option<&EncodedTerm>,
     ) -> RocksDbChainedDecodingQuadIterator<'a> {
-        match subject {
-            Some(subject) => match predicate {
-                Some(predicate) => match object {
-                    Some(object) => match graph_name {
-                        Some(graph_name) => self.quads_for_subject_predicate_object_graph(
-                            subject, predicate, object, graph_name,
-                        ),
-                        None => self.quads_for_subject_predicate_object(subject, predicate, object),
-                    },
-                    None => match graph_name {
-                        Some(graph_name) => {
-                            self.quads_for_subject_predicate_graph(subject, predicate, graph_name)
-                        }
-                        None => self.quads_for_subject_predicate(subject, predicate),
-                    },
-                },
-                None => match object {
-                    Some(object) => match graph_name {
-                        Some(graph_name) => {
-                            self.quads_for_subject_object_graph(subject, object, graph_name)
-                        }
-                        None => self.quads_for_subject_object(subject, object),
-                    },
-                    None => match graph_name {
-                        Some(graph_name) => self.quads_for_subject_graph(subject, graph_name),
-                        None => self.quads_for_subject(subject),
-                    },
-                },
-            },
-            None => match predicate {
-                Some(predicate) => match object {
-                    Some(object) => match graph_name {
-                        Some(graph_name) => {
-                            self.quads_for_predicate_object_graph(predicate, object, graph_name)
-                        }
-                        None => self.quads_for_predicate_object(predicate, object),
-                    },
-                    None => match graph_name {
-                        Some(graph_name) => self.quads_for_predicate_graph(predicate, graph_name),
-                        None => self.quads_for_predicate(predicate),
-                    },
-                },
-                None => match object {
-                    Some(object) => match graph_name {
-                        Some(graph_name) => self.quads_for_object_graph(object, graph_name),
-                        None => self.quads_for_object(object),
-                    },
-                    None => match graph_name {
-                        Some(graph_name) => self.quads_for_graph(graph_name),
-                        None => self.quads(),
-                    },
-                },
-            },
+        if let Some(g) = graph_name {
+            match (subject, predicate, object) {
+                (Some(s), Some(p), Some(o)) => {
+                    self.quads_for_subject_predicate_object_graph(s, p, o, g)
+                }
+                (Some(s), Some(p), None) => self.quads_for_subject_predicate_graph(s, p, g),
+                (Some(s), None, Some(o)) => self.quads_for_subject_object_graph(s, o, g),
+                (Some(s), None, None) => self.quads_for_subject_graph(s, g),
+                (None, Some(p), Some(o)) => self.quads_for_predicate_object_graph(p, o, g),
+                (None, Some(p), None) => self.quads_for_predicate_graph(p, g),
+                (None, None, Some(o)) => self.quads_for_object_graph(o, g),
+                (None, None, None) => self.quads_for_graph(g),
+            }
+        } else {
+            match (subject, predicate, object) {
+                (Some(s), Some(p), Some(o)) => self.quads_for_subject_predicate_object(s, p, o),
+                (Some(s), Some(p), None) => self.quads_for_subject_predicate(s, p),
+                (Some(s), None, Some(o)) => self.quads_for_subject_object(s, o),
+                (Some(s), None, None) => self.quads_for_subject(s),
+                (None, Some(p), Some(o)) => self.quads_for_predicate_object(p, o),
+                (None, Some(p), None) => self.quads_for_predicate(p),
+                (None, None, Some(o)) => self.quads_for_object(o),
+                (None, None, None) => self.quads(),
+            }
         }
     }
 
@@ -680,29 +651,15 @@ impl<'a> RocksDbStorageReader<'a> {
         predicate: Option<&EncodedTerm>,
         object: Option<&EncodedTerm>,
     ) -> RocksDbDecodingQuadIterator<'a> {
-        match subject {
-            Some(subject) => match predicate {
-                Some(predicate) => match object {
-                    Some(object) => {
-                        self.spog_quads(&encode_term_triple(subject, predicate, object))
-                    }
-                    None => self.spog_quads(&encode_term_pair(subject, predicate)),
-                },
-                None => match object {
-                    Some(object) => self.ospg_quads(&encode_term_pair(object, subject)),
-                    None => self.spog_quads(&encode_term(subject)),
-                },
-            },
-            None => match predicate {
-                Some(predicate) => match object {
-                    Some(object) => self.posg_quads(&encode_term_pair(predicate, object)),
-                    None => self.posg_quads(&encode_term(predicate)),
-                },
-                None => match object {
-                    Some(object) => self.ospg_quads(&encode_term(object)),
-                    None => self.spog_quads(&[]),
-                },
-            },
+        match (subject, predicate, object) {
+            (Some(s), Some(p), Some(o)) => self.spog_quads(&encode_term_triple(s, p, o)),
+            (Some(s), Some(p), None) => self.spog_quads(&encode_term_pair(s, p)),
+            (Some(s), None, Some(o)) => self.ospg_quads(&encode_term_pair(o, s)),
+            (Some(s), None, None) => self.spog_quads(&encode_term(s)),
+            (None, Some(p), Some(o)) => self.posg_quads(&encode_term_pair(p, o)),
+            (None, Some(p), None) => self.posg_quads(&encode_term(p)),
+            (None, None, Some(o)) => self.ospg_quads(&encode_term(o)),
+            (None, None, None) => self.spog_quads(&[]),
         }
     }
 
