@@ -8,6 +8,10 @@
 - `spareval`: optional `QueryableDataset` methods that give statistics to the query optimizer: `quad_count`, `distinct_subject_count`, `distinct_object_count`, `distinct_predicate_count` and `named_graph_count`. The evaluator restricts them to the query dataset (`FROM`, `FROM NAMED`).
 - SPARQL: the in-memory store gives the query optimizer the size of its shortest index list for a pattern, when this list has at most 64 quads.
 - RocksDB: `Store::update_statistics()` refreshes persisted statistics for SPARQL join ordering. `Store::optimize()` and `oxigraph optimize` also refresh them.
+- `spareval`: `PreparedQuery::plan` and `oxigraph`: `BoundPreparedSparqlQuery::plan` to get the evaluation plan of a query without evaluating it.
+- CLI: `--explain-only` option to the `query` command to print the query plan, or write it to `--explain-file`, without evaluating the query.
+- CLI: the `query` command now also has a `--timeout-s` option (it was only available on `serve` and `serve-read-only`) to cancel the evaluation after the given number of seconds. The explanation requested with `--explain`, `--explain-file` or `--stats` is still written, with the statistics gathered so far.
+- HTTP server: non-standard `explain` parameter for SPARQL queries. `explain=plan` returns the query plan in JSON without evaluating the query, and `explain=stats` evaluates the query and returns the plan with the evaluation statistics in JSON, even if the evaluation fails, e.g. on timeout.
 
 ### Changed
 - PyOxigraph now requires Python 3.10 or later.

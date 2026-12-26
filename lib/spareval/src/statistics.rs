@@ -130,7 +130,9 @@ fn sum_graph_counts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::QueryEvaluator;
     use crate::dataset::InternalQuad;
+    use spargebra::SparqlParser;
     use std::convert::Infallible;
     use std::iter::empty;
 
@@ -205,6 +207,28 @@ mod tests {
     ) -> Precision<u64> {
         QueryDatasetStatistics::new(&GraphCounts, specification)
             .quad_count(None, None, None, graph_name)
+    }
+
+    #[test]
+    fn plan_uses_dataset_statistics() {
+        // The smaller graph comes second in the query.
+        let query = SparqlParser::new()
+            .parse_query(
+                "PREFIX ex: <http://example.com/>
+                 SELECT * WHERE {
+                     GRAPH ex:g2 { ?s ex:p ?x }
+                     GRAPH ex:g1 { ?s ex:q ?y }
+                 }",
+            )
+            .unwrap();
+        let evaluator = QueryEvaluator::new();
+        let prepared = evaluator.prepare(&query);
+        let plan = prepared.clone().plan(GraphCounts).unwrap();
+        let (_, explanation) = prepared.explain(GraphCounts);
+        assert_eq!(
+            format!("{:?}", plan.inner),
+            format!("{:?}", explanation.inner)
+        );
     }
 
     #[test]
