@@ -1,0 +1,5 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?s a ?type .
+    LATERAL { ?type ex:parent* ?ancestor }
+}

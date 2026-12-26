@@ -70,6 +70,19 @@
     :filter_exists_scope
     :lateral_optional_service
     :lateral_zero_length_path
+    :lateral_path_from_node
+    :lateral_path_to_node
+    :lateral_one_or_more_path
+    :path_join_unbound
+    :path_join_optional
+    :path_join_zero_or_more
+    :path_join_selective
+    :path_lookup_after_join
+    :lateral_path_sparse
+    :lateral_path_values
+    :lateral_path_union
+    :lateral_path_named_graph
+    :lateral_path_other_graph
     :filter_projection_scope
     :graph_minus_graph_variable
     :nested_optional_for_loop
@@ -448,6 +461,71 @@
     mf:action <lateral_zero_length_path_input.rq> ;
     mf:result <lateral_zero_length_path_output.rq> .
 
+:lateral_path_from_node rdf:type ox:QueryOptimizationTest ;
+    mf:name "A zero-or-one path starts from the object of a joined triple pattern" ;
+    mf:action <lateral_path_from_node_input.rq> ;
+    mf:result <lateral_path_from_node_output.rq> .
+
+:lateral_path_to_node rdf:type ox:QueryOptimizationTest ;
+    mf:name "A zero-or-more path can be traversed backwards from a known subject" ;
+    mf:action <lateral_path_to_node_input.rq> ;
+    mf:result <lateral_path_to_node_output.rq> .
+
+:lateral_one_or_more_path rdf:type ox:QueryOptimizationTest ;
+    mf:name "A path requiring an edge can start from VALUES" ;
+    mf:action <lateral_one_or_more_path_input.rq> ;
+    mf:result <lateral_one_or_more_path_output.rq> .
+
+:path_join_unbound rdf:type ox:QueryOptimizationTest ;
+    mf:name "Compute the transitive closure once when joining an unselective scan without statistics" ;
+    mf:action <path_join_unbound.rq> ;
+    mf:result <path_join_unbound.rq> .
+
+:path_join_optional rdf:type ox:QueryOptimizationTest ;
+    mf:name "Avoid repeated traversal of an optional path in a named graph after an unselective scan" ;
+    mf:action <path_join_optional.rq> ;
+    mf:result <path_join_optional.rq> .
+
+:path_join_zero_or_more rdf:type ox:QueryOptimizationTest ;
+    mf:name "Use known nodes for a zero-or-more path to avoid enumerating all graph nodes" ;
+    mf:action <path_join_zero_or_more_input.rq> ;
+    mf:result <path_join_zero_or_more_output.rq> .
+
+:path_join_selective rdf:type ox:QueryOptimizationTest ;
+    mf:name "Traverse a one-or-more path from a selective binding when distinct counts are available" ;
+    mf:action [ qt:query <path_join_selective_input.rq> ; qt:data <statistics_named_graph.trig> ] ;
+    mf:result <path_join_selective_output.rq> .
+
+:path_lookup_after_join rdf:type ox:QueryOptimizationTest ;
+    mf:name "Keep a reverse path lookup after a selective join without statistics" ;
+    mf:action <path_lookup_after_join_input.rq> ;
+    mf:result <path_lookup_after_join_output.rq> .
+
+:lateral_path_sparse rdf:type ox:QueryOptimizationTest ;
+    mf:name "Estimate a sparse one-or-more path using only its named graph" ;
+    mf:action [ qt:query <lateral_path_sparse_input.rq> ; qt:data <statistics_named_graph.trig> ] ;
+    mf:result <lateral_path_sparse_output.rq> .
+
+:lateral_path_values rdf:type ox:QueryOptimizationTest ;
+    mf:name "A repeated optional step can match zero edges, even under +" ;
+    mf:action <lateral_path_values_input.rq> ;
+    mf:result <lateral_path_values_input.rq> .
+
+:lateral_path_union rdf:type ox:QueryOptimizationTest ;
+    mf:name "Every UNION branch must bind a graph node for a zero-length lookup" ;
+    mf:action <lateral_path_union_input.rq> ;
+    mf:result <lateral_path_union_output.rq> .
+
+:lateral_path_named_graph rdf:type ox:QueryOptimizationTest ;
+    mf:name "A triple and a path in the same named graph can share an endpoint" ;
+    mf:action <lateral_path_named_graph_input.rq> ;
+    mf:result <lateral_path_named_graph_output.rq> .
+
+:lateral_path_other_graph rdf:type ox:QueryOptimizationTest ;
+    mf:name "A node of a different graph cannot seed a zero-length lookup" ;
+    mf:action <lateral_path_other_graph_input.rq> ;
+    mf:result <lateral_path_other_graph_input.rq> .
+
 :filter_projection_scope rdf:type ox:QueryOptimizationTest ;
     mf:name "Filter pushdown preserves subquery projection scope" ;
     mf:action <filter_projection_scope_input.rq> ;
@@ -714,7 +792,7 @@
     mf:result <join_enumeration_self_join_chain.rq> .
 
 :join_enumeration_partial_statistics rdf:type ox:QueryOptimizationTest ;
-    mf:name "A component without statistics does not block enumerating other components" ;
+    mf:name "A component with a heuristic path estimate does not block enumerating other components" ;
     mf:action [ qt:query <join_enumeration_partial_statistics_input.rq> ; qt:data <join_enumeration.ttl> ] ;
     mf:result <join_enumeration_partial_statistics_output.rq> .
 :filter_selectivity_equality rdf:type ox:QueryOptimizationTest ;
