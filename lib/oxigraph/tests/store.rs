@@ -878,3 +878,36 @@ fn test_count_quads_for_pattern_on_disk() -> Result<(), Box<dyn Error>> {
     assert_count_quads_for_pattern_matches_iteration(&store)?;
     Ok(())
 }
+
+#[test]
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+fn test_quads_for_pattern_with_trailing_ff_prefix() -> Result<(), Box<dyn Error>> {
+    let dir = TempDir::new()?;
+    let store = Store::open(&dir)?;
+
+    let literal = Term::from(Literal::new_typed_unchecked("255", xsd::INTEGER));
+    let quad1 = Quad::new(
+        NamedNode::new("http://example.com/s")?,
+        NamedNode::new("http://example.com/p")?,
+        literal.clone(),
+        GraphName::DefaultGraph,
+    );
+    let quad2 = Quad::new(
+        NamedNode::new("http://example.com/s1")?,
+        NamedNode::new("http://example.com/p1")?,
+        Literal::new_typed_unchecked("256", xsd::INTEGER),
+        GraphName::DefaultGraph,
+    );
+
+    store.insert(quad1.clone())?;
+    store.insert(quad2)?;
+
+    let quads = store
+        .quads_for_pattern(None, None, Some(&literal), Some(&GraphName::DefaultGraph))
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+
+    assert_eq!(quads, vec![quad1]);
+
+    Ok(())
+}

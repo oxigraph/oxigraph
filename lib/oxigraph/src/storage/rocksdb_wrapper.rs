@@ -843,19 +843,7 @@ impl<'a> Reader<'a> {
     }
 
     pub fn scan_prefix(&self, column_family: &ColumnFamily, prefix: &[u8]) -> Iter<'a> {
-        // We generate the upper bound
-        let upper_bound = {
-            let mut bound = prefix.to_vec();
-            let mut found = false;
-            for c in bound.iter_mut().rev() {
-                if *c < u8::MAX {
-                    *c += 1;
-                    found = true;
-                    break;
-                }
-            }
-            found.then_some(bound)
-        };
+        let upper_bound = prefix_upper_bound(prefix);
 
         unsafe {
             let options = oxrocksdb_readoptions_create_copy(self.options);
@@ -1289,6 +1277,16 @@ fn path_to_cstring(path: &Path) -> Result<CString, StorageError> {
             format!("The DB path contains null bytes: {e}"),
         )
     })?)
+}
+
+fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
+    let index = prefix.iter().rposition(|x| *x != u8::MAX)?;
+
+    let mut bound = prefix[..=index].to_vec();
+
+    bound[index] += 1;
+
+    Some(bound)
 }
 
 #[cfg(unix)]
