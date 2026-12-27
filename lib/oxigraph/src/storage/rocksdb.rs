@@ -1923,30 +1923,21 @@ impl<'a> FileBulkLoader<'a> {
 
         if !self.triples.is_empty() {
             self.fail_if_cancelled()?;
-            sst_files.push(
-                self.build_sst_for_keys(
-                    &self.storage.dspo_cf,
-                    self.triples.iter().map(|quad| {
-                        encode_term_triple(&quad.subject, &quad.predicate, &quad.object)
-                    }),
-                )?,
-            );
-            sst_files.push(
-                self.build_sst_for_keys(
-                    &self.storage.dpos_cf,
-                    self.triples.iter().map(|quad| {
-                        encode_term_triple(&quad.predicate, &quad.object, &quad.subject)
-                    }),
-                )?,
-            );
-            sst_files.push(
-                self.build_sst_for_keys(
-                    &self.storage.dosp_cf,
-                    self.triples.iter().map(|quad| {
-                        encode_term_triple(&quad.object, &quad.subject, &quad.predicate)
-                    }),
-                )?,
-            );
+            sst_files.push(self.build_sst_for_keys(
+                &self.storage.dspo_cf,
+                self.triples.iter(),
+                write_spo_quad,
+            )?);
+            sst_files.push(self.build_sst_for_keys(
+                &self.storage.dpos_cf,
+                self.triples.iter(),
+                write_pos_quad,
+            )?);
+            sst_files.push(self.build_sst_for_keys(
+                &self.storage.dosp_cf,
+                self.triples.iter(),
+                write_osp_quad,
+            )?);
             self.triples.clear();
         }
 
@@ -1954,76 +1945,41 @@ impl<'a> FileBulkLoader<'a> {
             self.fail_if_cancelled()?;
             sst_files.push(self.build_sst_for_keys(
                 &self.storage.graphs_cf,
-                self.graphs.iter().map(encode_term),
+                self.graphs.iter(),
+                write_term,
             )?);
             self.graphs.clear();
 
             sst_files.push(self.build_sst_for_keys(
                 &self.storage.gspo_cf,
-                self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.graph_name,
-                        &quad.subject,
-                        &quad.predicate,
-                        &quad.object,
-                    )
-                }),
+                self.quads.iter(),
+                write_gspo_quad,
             )?);
             sst_files.push(self.build_sst_for_keys(
                 &self.storage.gpos_cf,
-                self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.graph_name,
-                        &quad.predicate,
-                        &quad.object,
-                        &quad.subject,
-                    )
-                }),
+                self.quads.iter(),
+                write_gpos_quad,
             )?);
             sst_files.push(self.build_sst_for_keys(
                 &self.storage.gosp_cf,
-                self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.graph_name,
-                        &quad.object,
-                        &quad.subject,
-                        &quad.predicate,
-                    )
-                }),
+                self.quads.iter(),
+                write_gosp_quad,
             )?);
             self.fail_if_cancelled()?;
             sst_files.push(self.build_sst_for_keys(
                 &self.storage.spog_cf,
-                self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.subject,
-                        &quad.predicate,
-                        &quad.object,
-                        &quad.graph_name,
-                    )
-                }),
+                self.quads.iter(),
+                write_spog_quad,
             )?);
             sst_files.push(self.build_sst_for_keys(
                 &self.storage.posg_cf,
-                self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.predicate,
-                        &quad.object,
-                        &quad.subject,
-                        &quad.graph_name,
-                    )
-                }),
+                self.quads.iter(),
+                write_posg_quad,
             )?);
             sst_files.push(self.build_sst_for_keys(
                 &self.storage.ospg_cf,
-                self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.object,
-                        &quad.subject,
-                        &quad.predicate,
-                        &quad.graph_name,
-                    )
-                }),
+                self.quads.iter(),
+                write_ospg_quad,
             )?);
             self.quads.clear();
         }
@@ -2038,17 +1994,29 @@ impl<'a> FileBulkLoader<'a> {
         })
     }
 
-    fn build_sst_for_keys(
+    fn build_sst_for_keys<T>(
         &self,
         cf: &ColumnFamily,
-        values: impl Iterator<Item = Vec<u8>>,
+        items: impl ExactSizeIterator<Item = T>,
+        mut write_key: impl FnMut(&mut Vec<u8>, T),
     ) -> Result<(ColumnFamily, PathBuf), StorageError> {
-        let mut values = values.collect::<Vec<_>>();
-        values.sort_unstable();
-        let mut sst = self.storage.db.new_sst_file(cf)?;
-        for value in values {
-            sst.insert_empty(&value)?;
+        let mut arena = Vec::new();
+        let mut ranges = Vec::with_capacity(items.len());
+
+        for item in items {
+            let start = arena.len();
+            write_key(&mut arena, item);
+            ranges.push(start..arena.len());
         }
+
+        ranges.sort_unstable_by(|a, b| arena[a.clone()].cmp(&arena[b.clone()]));
+
+        let mut sst = self.storage.db.new_sst_file(cf)?;
+
+        for range in ranges {
+            sst.insert_empty(&arena[range])?;
+        }
+
         Ok((cf.clone(), sst.finish()?))
     }
 
