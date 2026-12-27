@@ -190,18 +190,15 @@ impl<'a> AlgebraBuilder<'a> {
         query: ast::AskQuery<'a>,
         values_clause: Option<ast::ValuesClause<'a>>,
     ) -> Result<AskQuery, AlgebraBuilderError> {
+        let dataset = self.build_dataset(query.dataset_clause)?;
+        find_graph_pattern_blank_node_ids_and_validate_syntax_restrictions(&query.where_clause)?;
+        let mut expression = self.build_graph_pattern(query.where_clause)?;
+        if let Some(values_clause) = values_clause {
+            expression = new_join(expression, self.build_values_clause(values_clause)?);
+        }
         Ok(AskQuery {
-            dataset: self.build_dataset(query.dataset_clause)?,
-            expression: self.build_select(
-                ast::SelectClause {
-                    option: ast::SelectionOption::Default,
-                    bindings: SimpleSpan::new((), 0..0).make_wrapped(ast::SelectVariables::Star),
-                },
-                query.where_clause,
-                query.solution_modifier,
-                values_clause,
-                false,
-            )?,
+            dataset,
+            expression,
             base_iri: self.base_iri,
         })
     }
@@ -2803,7 +2800,6 @@ trait TermVisitor<'a> {
             }
             ast::QueryQuery::Ask(query) => {
                 self.visit_graph_pattern(&query.where_clause);
-                self.visit_solution_modifier(&query.solution_modifier);
             }
         }
         if let Some(values_clause) = &query.values_clause {
