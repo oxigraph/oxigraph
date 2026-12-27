@@ -95,6 +95,7 @@
     :count_skips_errors
     :boolean_comparison
     :duration_date_arithmetic
+    :duration_scaling
     :duplicate_from_named
     :duplicate_from_named_empty
     ) .
@@ -548,3 +549,8 @@
     mf:name "Duration and date/time addition works in both operand orders while subtraction does not" ;
     mf:action [ qt:query <duration_date_arithmetic.rq> ] ;
     mf:result <true.srx> .
+
+:duration_scaling rdf:type mf:QueryEvaluationTest ;
+    mf:name "Duration multiplication, division, and subtype ratios" ;
+    mf:action [ qt:query <duration_scaling.rq> ] ;
+    mf:result <duration_scaling.srx> .

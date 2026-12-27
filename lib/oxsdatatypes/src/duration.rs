@@ -1,5 +1,5 @@
 use crate::decimal::decimal_prefix;
-use crate::{DateTime, Decimal};
+use crate::{DateTime, Decimal, Double, Integer};
 use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
@@ -148,6 +148,62 @@ impl Duration {
         Self::construct(
             self.year_month.checked_sub(rhs.year_month)?,
             self.day_time.checked_sub(rhs.day_time)?,
+        )
+        .ok()
+    }
+
+    /// [op:multiply-yearMonthDuration](https://www.w3.org/TR/xpath-functions-31/#func-multiply-yearMonthDuration) and [op:multiply-dayTimeDuration](https://www.w3.org/TR/xpath-functions-31/#func-multiply-dayTimeDuration)
+    ///
+    /// Returns `None` in case of an unrepresentable result ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)).
+    #[inline]
+    #[must_use]
+    pub fn checked_mul_decimal(self, rhs: impl Into<Decimal>) -> Option<Self> {
+        let rhs = rhs.into();
+        Self::construct(
+            self.year_month.checked_mul_decimal(rhs)?,
+            self.day_time.checked_mul_decimal(rhs)?,
+        )
+        .ok()
+    }
+
+    /// [op:multiply-yearMonthDuration](https://www.w3.org/TR/xpath-functions-31/#func-multiply-yearMonthDuration) and [op:multiply-dayTimeDuration](https://www.w3.org/TR/xpath-functions-31/#func-multiply-dayTimeDuration)
+    ///
+    /// Returns `None` in case of overflow ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)) or a NaN factor ([`FOCA0005`](https://www.w3.org/TR/xpath-functions-31/#ERRFOCA0005)).
+    #[inline]
+    #[must_use]
+    pub fn checked_mul_double(self, rhs: impl Into<Double>) -> Option<Self> {
+        let rhs = rhs.into();
+        Self::construct(
+            self.year_month.checked_mul_double(rhs)?,
+            self.day_time.checked_mul_double(rhs)?,
+        )
+        .ok()
+    }
+
+    /// [op:divide-yearMonthDuration](https://www.w3.org/TR/xpath-functions-31/#func-divide-yearMonthDuration) and [op:divide-dayTimeDuration](https://www.w3.org/TR/xpath-functions-31/#func-divide-dayTimeDuration)
+    ///
+    /// Returns `None` in case of division by zero or overflow ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)).
+    #[inline]
+    #[must_use]
+    pub fn checked_div_decimal(self, rhs: impl Into<Decimal>) -> Option<Self> {
+        let rhs = rhs.into();
+        Self::construct(
+            self.year_month.checked_div_decimal(rhs)?,
+            self.day_time.checked_div_decimal(rhs)?,
+        )
+        .ok()
+    }
+
+    /// [op:divide-yearMonthDuration](https://www.w3.org/TR/xpath-functions-31/#func-divide-yearMonthDuration) and [op:divide-dayTimeDuration](https://www.w3.org/TR/xpath-functions-31/#func-divide-dayTimeDuration)
+    ///
+    /// Returns `None` in case of division by zero or overflow ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)), or a NaN divisor ([`FOCA0005`](https://www.w3.org/TR/xpath-functions-31/#ERRFOCA0005)).
+    #[inline]
+    #[must_use]
+    pub fn checked_div_double(self, rhs: impl Into<Double>) -> Option<Self> {
+        let rhs = rhs.into();
+        Self::construct(
+            self.year_month.checked_div_double(rhs)?,
+            self.day_time.checked_div_double(rhs)?,
         )
         .ok()
     }
@@ -335,6 +391,67 @@ impl YearMonthDuration {
         })
     }
 
+    /// [op:multiply-yearMonthDuration](https://www.w3.org/TR/xpath-functions-31/#func-multiply-yearMonthDuration)
+    ///
+    /// Returns `None` in case of overflow ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)).
+    #[inline]
+    #[must_use]
+    pub fn checked_mul_decimal(self, rhs: impl Into<Decimal>) -> Option<Self> {
+        let months = Decimal::from(self.months)
+            .checked_mul(rhs)?
+            .checked_round()?;
+        i64::try_from(months.as_i128()).ok().map(Self::new)
+    }
+
+    /// [op:multiply-yearMonthDuration](https://www.w3.org/TR/xpath-functions-31/#func-multiply-yearMonthDuration)
+    ///
+    /// Returns `None` in case of overflow ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)) or a NaN factor ([`FOCA0005`](https://www.w3.org/TR/xpath-functions-31/#ERRFOCA0005)).
+    #[inline]
+    #[must_use]
+    pub fn checked_mul_double(self, rhs: impl Into<Double>) -> Option<Self> {
+        let rhs = rhs.into();
+        if let Some(rhs) = integral_decimal(rhs) {
+            return self.checked_mul_decimal(rhs);
+        }
+        let months = (Double::from(Integer::from(self.months)) * rhs).round();
+        let months = Decimal::try_from(months).ok()?;
+        i64::try_from(months.as_i128()).ok().map(Self::new)
+    }
+
+    /// [op:divide-yearMonthDuration](https://www.w3.org/TR/xpath-functions-31/#func-divide-yearMonthDuration)
+    ///
+    /// Returns `None` in case of division by zero or overflow ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)).
+    #[inline]
+    #[must_use]
+    pub fn checked_div_decimal(self, rhs: impl Into<Decimal>) -> Option<Self> {
+        let months = Decimal::from(self.months).checked_div_round(rhs.into())?;
+        i64::try_from(months).ok().map(Self::new)
+    }
+
+    /// [op:divide-yearMonthDuration](https://www.w3.org/TR/xpath-functions-31/#func-divide-yearMonthDuration)
+    ///
+    /// Returns `None` in case of division by zero or overflow ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)), or a NaN divisor ([`FOCA0005`](https://www.w3.org/TR/xpath-functions-31/#ERRFOCA0005)).
+    #[inline]
+    #[must_use]
+    pub fn checked_div_double(self, rhs: impl Into<Double>) -> Option<Self> {
+        let rhs = rhs.into();
+        if let Some(rhs) = integral_decimal(rhs) {
+            return self.checked_div_decimal(rhs);
+        }
+        let months = (Double::from(Integer::from(self.months)) / rhs).round();
+        let months = Decimal::try_from(months).ok()?;
+        i64::try_from(months.as_i128()).ok().map(Self::new)
+    }
+
+    /// [op:divide-yearMonthDuration-by-yearMonthDuration](https://www.w3.org/TR/xpath-functions-31/#func-divide-yearMonthDuration-by-yearMonthDuration)
+    ///
+    /// Returns `None` in case of division by zero ([`FOAR0001`](https://www.w3.org/TR/xpath-functions-31/#ERRFOAR0001)) or overflow ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)).
+    #[inline]
+    #[must_use]
+    pub fn checked_div_duration(self, rhs: impl Into<Self>) -> Option<Decimal> {
+        Decimal::from(self.months).checked_div(rhs.into().months)
+    }
+
     /// Unary negation.
     ///
     /// Returns `None` in case of overflow ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)).
@@ -518,6 +635,63 @@ impl DayTimeDuration {
         Some(Self {
             seconds: self.seconds.checked_sub(rhs.seconds)?,
         })
+    }
+
+    /// [op:multiply-dayTimeDuration](https://www.w3.org/TR/xpath-functions-31/#func-multiply-dayTimeDuration)
+    ///
+    /// Returns `None` in case of an unrepresentable result ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)).
+    #[inline]
+    #[must_use]
+    pub fn checked_mul_decimal(self, rhs: impl Into<Decimal>) -> Option<Self> {
+        self.seconds.checked_mul(rhs).map(Self::new)
+    }
+
+    /// [op:multiply-dayTimeDuration](https://www.w3.org/TR/xpath-functions-31/#func-multiply-dayTimeDuration)
+    ///
+    /// Returns `None` in case of overflow ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)) or a NaN factor ([`FOCA0005`](https://www.w3.org/TR/xpath-functions-31/#ERRFOCA0005)).
+    #[inline]
+    #[must_use]
+    pub fn checked_mul_double(self, rhs: impl Into<Double>) -> Option<Self> {
+        let rhs = rhs.into();
+        if let Some(rhs) = integral_decimal(rhs) {
+            return self.checked_mul_decimal(rhs);
+        }
+        Decimal::try_from(Double::from(self.seconds) * rhs)
+            .ok()
+            .map(Self::new)
+    }
+
+    /// [op:divide-dayTimeDuration](https://www.w3.org/TR/xpath-functions-31/#func-divide-dayTimeDuration)
+    ///
+    /// Returns `None` in case of division by zero or overflow ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)).
+    #[inline]
+    #[must_use]
+    pub fn checked_div_decimal(self, rhs: impl Into<Decimal>) -> Option<Self> {
+        self.seconds.checked_div(rhs).map(Self::new)
+    }
+
+    /// [op:divide-dayTimeDuration](https://www.w3.org/TR/xpath-functions-31/#func-divide-dayTimeDuration)
+    ///
+    /// Returns `None` in case of division by zero or overflow ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)), or a NaN divisor ([`FOCA0005`](https://www.w3.org/TR/xpath-functions-31/#ERRFOCA0005)).
+    #[inline]
+    #[must_use]
+    pub fn checked_div_double(self, rhs: impl Into<Double>) -> Option<Self> {
+        let rhs = rhs.into();
+        if let Some(rhs) = integral_decimal(rhs) {
+            return self.checked_div_decimal(rhs);
+        }
+        Decimal::try_from(Double::from(self.seconds) / rhs)
+            .ok()
+            .map(Self::new)
+    }
+
+    /// [op:divide-dayTimeDuration-by-dayTimeDuration](https://www.w3.org/TR/xpath-functions-31/#func-divide-dayTimeDuration-by-dayTimeDuration)
+    ///
+    /// Returns `None` in case of division by zero ([`FOAR0001`](https://www.w3.org/TR/xpath-functions-31/#ERRFOAR0001)) or overflow ([`FODT0002`](https://www.w3.org/TR/xpath-functions-31/#ERRFODT0002)).
+    #[inline]
+    #[must_use]
+    pub fn checked_div_duration(self, rhs: impl Into<Self>) -> Option<Decimal> {
+        self.seconds.checked_div(rhs.into().seconds)
     }
 
     /// Unary negation.
@@ -869,6 +1043,15 @@ fn apply_decimal_neg(value: Decimal, is_negative: bool) -> Result<Decimal, Parse
         value.checked_neg().ok_or(OVERFLOW_ERROR)
     } else {
         Ok(value)
+    }
+}
+
+// Keep the full duration precision for integral factors that fit in a decimal.
+fn integral_decimal(value: Double) -> Option<Decimal> {
+    if f64::from(value).fract() == 0. {
+        Decimal::try_from(value).ok()
+    } else {
+        None
     }
 }
 

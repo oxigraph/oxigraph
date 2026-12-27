@@ -1,0 +1,134 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+    <head>
+        <variable name="case"/>
+        <variable name="result"/>
+    </head>
+    <results>
+        <result>
+            <binding name="case"><literal>year_month_multiply</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#yearMonthDuration">P6Y9M</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>year_month_multiply_reversed</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#yearMonthDuration">-P1M</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>year_month_divide</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#yearMonthDuration">P2M</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>year_month_divide_negative</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#yearMonthDuration">-P1M</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>year_month_divide_below_negative_half</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#yearMonthDuration">-P1M</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>year_month_ratio</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#decimal">-2.5</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>year_month_multiply_zero</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#yearMonthDuration">P0M</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>day_time_multiply</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT0.3S</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>day_time_multiply_reversed</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT0.25S</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>day_time_multiply_double</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT0.375S</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>day_time_divide</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT17H40M7S</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>day_time_divide_double</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT1.5S</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>day_time_ratio</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#decimal">2.5</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>day_time_ratio_zero</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#decimal">0.0</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>day_time_ratio_large</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#decimal">0.4</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>day_time_divide_infinity</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT0S</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>duration_multiply</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#duration">P2M4DT0.5S</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>duration_multiply_reversed</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#duration">P2M1DT0.25S</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>duration_divide_negative</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#duration">-P1M1DT0.25S</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>duration_multiply_months_only</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#duration">P2M</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>duration_divide_seconds_only</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#duration">PT0.25S</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>duration_multiply_zero</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#duration">PT0S</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>duration_divide_infinity</literal></binding>
+            <binding name="result"><literal datatype="http://www.w3.org/2001/XMLSchema#duration">PT0S</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>year_month_multiply_nan</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>day_time_multiply_infinity</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>year_month_divide_zero</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>day_time_ratio_zero_divisor</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>mixed_duration_ratio</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>day_time_divide_reversed</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>duration_divide_zero</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>duration_divide_reversed</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>duration_ratio</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>duration_multiply_nan</literal></binding>
+        </result>
+        <result>
+            <binding name="case"><literal>year_month_multiply_overflow</literal></binding>
+        </result>
+    </results>
+</sparql>
