@@ -1,0 +1,5 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?s a ?type .
+    OPTIONAL { GRAPH ex:g { ?type ex:parent+ ?ancestor } }
+}

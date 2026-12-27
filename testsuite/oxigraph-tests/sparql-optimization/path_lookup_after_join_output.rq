@@ -1,0 +1,5 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?book ex:level 1 ; ex:name ?name .
+    LATERAL { ?section ex:partOf+ ?book }
+}

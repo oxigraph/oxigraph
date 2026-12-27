@@ -1,0 +1,5 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    ?root ex:name "root" .
+    LATERAL { ?child ex:broader* ?root }
+}

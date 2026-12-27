@@ -11,6 +11,7 @@
 
 ### Changed
 - PyOxigraph now requires Python 3.10 or later.
+- `sparopt`: use indexed lookups for property paths starting or ending at a known node of the active graph.
 - `sparopt`: use `VALUES` joins for IRI lists in `FILTER(?v IN (<iri1>, <iri2>, ...))` when a mandatory pattern can look up `?v`.
 - `sparopt`: reorder mandatory joins across `OPTIONAL` when the join cannot change which optional matches are found.
 - `sparopt`: use a shared variable to plan joins in basic graph patterns filtered by `sameTerm(?a, ?b)` or an equivalent `?a = ?b`.
