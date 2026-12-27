@@ -1,0 +1,10 @@
+@prefix : <http://example.org/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+:empty :binary ""^^xsd:base64Binary .
+:short :binary "00"^^xsd:hexBinary .
+:long :binary "AAA="^^xsd:base64Binary .
+:high :binary "+w=="^^xsd:base64Binary .
+:hex :value "FB"^^xsd:hexBinary .
+:lowercase :value "fb"^^xsd:hexBinary .
+:spaced :value "+ w = ="^^xsd:base64Binary .

@@ -1,0 +1,26 @@
+PREFIX : <http://example.org/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+ASK {
+    :hex :value ?hex .
+    :lowercase :value ?lowercase .
+    :high :binary ?base64 .
+    :spaced :value ?spaced .
+    :short :binary ?short .
+    :long :binary ?long .
+    :empty :binary ?empty .
+
+    FILTER(?hex = ?base64 && ?base64 = ?lowercase && ?hex = ?spaced)
+    FILTER(!sameTerm(?hex, ?lowercase) && !sameTerm(?base64, ?spaced) && !sameTerm(?hex, ?base64))
+    FILTER(STR(?lowercase) = "fb" && STR(?spaced) = "+ w = =")
+    FILTER(DATATYPE(?hex) = xsd:hexBinary && DATATYPE(?base64) = xsd:base64Binary)
+    FILTER(?empty = ""^^xsd:hexBinary && ?empty < ?short && ?short < ?long)
+    FILTER(?base64 > ?long && ?long != ?hex && ?base64 >= ?hex && ?base64 <= ?hex)
+    BIND(?hex = "+x=="^^xsd:base64Binary AS ?invalidPaddingBits)
+    BIND(?hex = "+w"^^xsd:base64Binary AS ?missingPadding)
+    BIND(?hex = " +w = = "^^xsd:base64Binary AS ?invalidWhitespace)
+    BIND(?hex = "F B"^^xsd:hexBinary AS ?invalidHex)
+    BIND(?hex = " FB "^^xsd:hexBinary AS ?invalidHexWhitespace)
+    FILTER(!BOUND(?invalidPaddingBits) && !BOUND(?missingPadding) && !BOUND(?invalidWhitespace))
+    FILTER(!BOUND(?invalidHex) && !BOUND(?invalidHexWhitespace))
+}

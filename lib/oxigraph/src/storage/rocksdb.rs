@@ -2,14 +2,16 @@
 use crate::model::Triple;
 #[cfg(feature = "rdf-12")]
 use crate::model::vocab::rdf;
+use crate::model::vocab::xsd;
 use crate::model::{GraphName, NamedOrBlankNode, Quad, Term};
 use crate::storage::binary_encoder::{
-    QuadEncoding, TYPE_DATE_LITERAL, TYPE_DATE_TIME_LITERAL, TYPE_G_DAY_LITERAL,
-    TYPE_G_MONTH_DAY_LITERAL, TYPE_G_MONTH_LITERAL, TYPE_G_YEAR_LITERAL, TYPE_G_YEAR_MONTH_LITERAL,
-    TYPE_STAR_TRIPLE, TYPE_TIME_LITERAL, TYPE_TRIPLE, TermReader, WRITTEN_TERM_MAX_SIZE,
-    decode_term, encode_term, encode_term_pair, encode_term_quad, encode_term_triple,
-    write_gosp_quad, write_gpos_quad, write_gspo_quad, write_osp_quad, write_ospg_quad,
-    write_pos_quad, write_posg_quad, write_spo_quad, write_spog_quad, write_term,
+    QuadEncoding, TYPE_BIG_TYPED_LITERAL, TYPE_DATE_LITERAL, TYPE_DATE_TIME_LITERAL,
+    TYPE_G_DAY_LITERAL, TYPE_G_MONTH_DAY_LITERAL, TYPE_G_MONTH_LITERAL, TYPE_G_YEAR_LITERAL,
+    TYPE_G_YEAR_MONTH_LITERAL, TYPE_SMALL_TYPED_LITERAL, TYPE_STAR_TRIPLE, TYPE_TIME_LITERAL,
+    TYPE_TRIPLE, TermReader, WRITTEN_TERM_MAX_SIZE, decode_term, encode_term, encode_term_pair,
+    encode_term_quad, encode_term_triple, write_gosp_quad, write_gpos_quad, write_gspo_quad,
+    write_osp_quad, write_ospg_quad, write_pos_quad, write_posg_quad, write_spo_quad,
+    write_spog_quad, write_term,
 };
 pub use crate::storage::error::{CorruptionError, StorageError};
 use crate::storage::numeric_encoder::{
@@ -42,7 +44,7 @@ use std::thread::JoinHandle;
 use std::{io, thread};
 
 const BATCH_SIZE: usize = 100_000;
-const LATEST_STORAGE_VERSION: u64 = 3;
+const LATEST_STORAGE_VERSION: u64 = 4;
 const ID2STR_CF: &str = "id2str";
 const SPOG_CF: &str = "spog";
 const POSG_CF: &str = "posg";
@@ -417,6 +419,55 @@ impl RocksDbStorage {
                 }
             }
             version = 3;
+            self.update_version(version)?;
+        }
+
+        if version == 3 {
+            fn may_contain_legacy_binary(term: &EncodedTerm, datatypes: &[StrHash; 2]) -> bool {
+                match term {
+                    EncodedTerm::SmallTypedLiteral { datatype_id, .. }
+                    | EncodedTerm::BigTypedLiteral { datatype_id, .. } => {
+                        datatypes.contains(datatype_id)
+                    }
+                    #[cfg(feature = "rdf-12")]
+                    EncodedTerm::Triple(triple) => {
+                        may_contain_legacy_binary(&triple.object, datatypes)
+                    }
+                    _ => false,
+                }
+            }
+
+            let snapshot = self.snapshot();
+            let datatypes = [
+                StrHash::new(xsd::HEX_BINARY.as_str()),
+                StrHash::new(xsd::BASE_64_BINARY.as_str()),
+            ];
+            for prefix in [
+                TYPE_SMALL_TYPED_LITERAL,
+                TYPE_BIG_TYPED_LITERAL,
+                TYPE_TRIPLE,
+            ] {
+                for quad in snapshot
+                    .ospg_quads(&[prefix])
+                    .chain(snapshot.dosp_quads(&[prefix]))
+                {
+                    let quad = quad?;
+                    if !may_contain_legacy_binary(&quad.object, &datatypes) {
+                        continue;
+                    }
+                    let decoded = snapshot.decode_quad(&quad)?;
+                    if EncodedTerm::from(&decoded.object) != quad.object {
+                        let mut transaction = self.start_transaction()?;
+                        transaction.remove_encoded(&quad);
+                        transaction.insert(decoded);
+                        transaction.commit()?;
+                    }
+                }
+            }
+            if snapshot.statistics().is_some() {
+                self.update_statistics()?;
+            }
+            version = 4;
             self.update_version(version)?;
         }
 

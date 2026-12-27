@@ -2,7 +2,7 @@ use crate::model::*;
 use crate::storage::error::{CorruptionError, StorageError};
 use crate::storage::small_string::SmallString;
 use oxsdatatypes::*;
-use oxstr::OxString;
+use oxstr::{OxString, oxformat};
 use siphasher::sip128::{Hasher128, SipHasher24};
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
@@ -142,6 +142,8 @@ pub enum EncodedTerm {
     DurationLiteral(Duration),
     YearMonthDurationLiteral(YearMonthDuration),
     DayTimeDurationLiteral(DayTimeDuration),
+    HexBinaryLiteral(HexBinary),
+    Base64BinaryLiteral(Base64Binary),
     #[cfg(feature = "rdf-12")]
     Triple(Arc<EncodedTriple>),
 }
@@ -331,6 +333,8 @@ impl PartialEq for EncodedTerm {
                 (Self::GMonthDayLiteral(a), Self::GMonthDayLiteral(b)) => a.is_identical_with(*b),
                 (Self::GMonthLiteral(a), Self::GMonthLiteral(b)) => a.is_identical_with(*b),
                 (Self::GDayLiteral(a), Self::GDayLiteral(b)) => a.is_identical_with(*b),
+                (Self::HexBinaryLiteral(a), Self::HexBinaryLiteral(b)) => a == b,
+                (Self::Base64BinaryLiteral(a), Self::Base64BinaryLiteral(b)) => a == b,
                 (Self::DurationLiteral(a), Self::DurationLiteral(b)) => a.is_identical_with(*b),
                 (Self::YearMonthDurationLiteral(a), Self::YearMonthDurationLiteral(b)) => {
                     a.is_identical_with(*b)
@@ -448,6 +452,8 @@ impl Hash for EncodedTerm {
             Self::GDayLiteral(value) => value.hash(state),
             Self::GMonthLiteral(value) => value.hash(state),
             Self::DurationLiteral(value) => value.hash(state),
+            Self::HexBinaryLiteral(value) => value.hash(state),
+            Self::Base64BinaryLiteral(value) => value.hash(state),
             Self::YearMonthDurationLiteral(value) => value.hash(state),
             Self::DayTimeDurationLiteral(value) => value.hash(state),
             #[cfg(feature = "rdf-12")]
@@ -627,6 +633,12 @@ impl From<&Literal> for EncodedTerm {
             }
             "http://www.w3.org/2001/XMLSchema#dayTimeDuration" => {
                 parse_day_time_duration_str(value)
+            }
+            "http://www.w3.org/2001/XMLSchema#hexBinary" => {
+                value.parse().ok().map(Self::HexBinaryLiteral)
+            }
+            "http://www.w3.org/2001/XMLSchema#base64Binary" => {
+                value.parse().ok().map(Self::Base64BinaryLiteral)
             }
             _ => None,
         };
@@ -879,7 +891,9 @@ pub fn insert_term<F: FnMut(&StrHash, OxString)>(
             | EncodedTerm::GMonthLiteral(..)
             | EncodedTerm::DurationLiteral(..)
             | EncodedTerm::YearMonthDurationLiteral(..)
-            | EncodedTerm::DayTimeDurationLiteral(..) => (),
+            | EncodedTerm::DayTimeDurationLiteral(..)
+            | EncodedTerm::HexBinaryLiteral(..)
+            | EncodedTerm::Base64BinaryLiteral(..) => (),
             #[cfg(feature = "rdf-12")]
             EncodedTerm::RtlSmallSmallDirLangStringLiteral { .. }
             | EncodedTerm::LtrSmallSmallDirLangStringLiteral { .. } => (),
@@ -1204,6 +1218,16 @@ impl<S: StrLookup> Decoder for S {
             EncodedTerm::DurationLiteral(value) => Ok(Literal::from(*value).into()),
             EncodedTerm::YearMonthDurationLiteral(value) => Ok(Literal::from(*value).into()),
             EncodedTerm::DayTimeDurationLiteral(value) => Ok(Literal::from(*value).into()),
+            EncodedTerm::HexBinaryLiteral(value) => Ok(Literal::new_typed_unchecked(
+                oxformat!("{value}"),
+                vocab::xsd::HEX_BINARY,
+            )
+            .into()),
+            EncodedTerm::Base64BinaryLiteral(value) => Ok(Literal::new_typed_unchecked(
+                oxformat!("{value}"),
+                vocab::xsd::BASE_64_BINARY,
+            )
+            .into()),
             #[cfg(feature = "rdf-12")]
             EncodedTerm::Triple(triple) => Ok(self.decode_triple(triple)?.into()),
         }

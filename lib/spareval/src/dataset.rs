@@ -3,6 +3,8 @@ use oxrdf::BaseDirection;
 use oxrdf::{BlankNode, Dataset, GraphName, Literal, NamedNode, Quad, Term};
 #[cfg(feature = "sparql-12")]
 use oxrdf::{NamedOrBlankNode, Triple};
+#[cfg(feature = "binary-ext")]
+use oxsdatatypes::{Base64Binary, HexBinary};
 use oxsdatatypes::{Boolean, DateTime, Decimal, Double, Float, Integer};
 #[cfg(feature = "sep-0002")]
 use oxsdatatypes::{Date, DayTimeDuration, Duration, Time, YearMonthDuration};
@@ -339,6 +341,10 @@ pub enum ExpressionTerm {
     YearMonthDurationLiteral(YearMonthDuration),
     #[cfg(feature = "sep-0002")]
     DayTimeDurationLiteral(DayTimeDuration),
+    #[cfg(feature = "binary-ext")]
+    HexBinaryLiteral(HexBinary),
+    #[cfg(feature = "binary-ext")]
+    Base64BinaryLiteral(Base64Binary),
     OtherTypedLiteral {
         value: OxString,
         datatype: NamedNode,
@@ -378,6 +384,10 @@ impl PartialEq for ExpressionTerm {
                         direction: rd,
                     },
                 ) => lv == rv && ll == rl && ld == rd,
+                #[cfg(feature = "binary-ext")]
+                (Self::HexBinaryLiteral(l), Self::HexBinaryLiteral(r)) => l == r,
+                #[cfg(feature = "binary-ext")]
+                (Self::Base64BinaryLiteral(l), Self::Base64BinaryLiteral(r)) => l == r,
                 (Self::BooleanLiteral(l), Self::BooleanLiteral(r)) => l == r,
                 (Self::IntegerLiteral(l), Self::IntegerLiteral(r)) => l == r,
                 (Self::DecimalLiteral(l), Self::DecimalLiteral(r)) => l == r,
@@ -439,6 +449,10 @@ impl Hash for ExpressionTerm {
                 direction,
             } => (value, language, direction).hash(state),
             ExpressionTerm::BooleanLiteral(v) => v.hash(state),
+            #[cfg(feature = "binary-ext")]
+            ExpressionTerm::HexBinaryLiteral(v) => v.hash(state),
+            #[cfg(feature = "binary-ext")]
+            ExpressionTerm::Base64BinaryLiteral(v) => v.hash(state),
             ExpressionTerm::IntegerLiteral(v) => v.hash(state),
             ExpressionTerm::DecimalLiteral(v) => v.hash(state),
             ExpressionTerm::FloatLiteral(v) => v.to_be_bytes().hash(state),
@@ -560,6 +574,10 @@ impl From<ExpressionTerm> for Term {
             ExpressionTerm::YearMonthDurationLiteral(value) => Literal::from(value).into(),
             #[cfg(feature = "sep-0002")]
             ExpressionTerm::DayTimeDurationLiteral(value) => Literal::from(value).into(),
+            #[cfg(feature = "binary-ext")]
+            ExpressionTerm::HexBinaryLiteral(value) => Literal::from(value).into(),
+            #[cfg(feature = "binary-ext")]
+            ExpressionTerm::Base64BinaryLiteral(value) => Literal::from(value).into(),
             ExpressionTerm::OtherTypedLiteral { value, datatype } => {
                 Literal::new_typed_unchecked(value, datatype).into()
             }
@@ -676,6 +694,14 @@ fn parse_typed_literal(value: &OxString, datatype: &str) -> Option<ExpressionTer
         #[cfg(feature = "sep-0002")]
         "http://www.w3.org/2001/XMLSchema#dayTimeDuration" => {
             ExpressionTerm::DayTimeDurationLiteral(value.parse().ok()?)
+        }
+        #[cfg(feature = "binary-ext")]
+        "http://www.w3.org/2001/XMLSchema#hexBinary" => {
+            ExpressionTerm::HexBinaryLiteral(value.parse().ok()?)
+        }
+        #[cfg(feature = "binary-ext")]
+        "http://www.w3.org/2001/XMLSchema#base64Binary" => {
+            ExpressionTerm::Base64BinaryLiteral(value.parse().ok()?)
         }
         _ => return None,
     })

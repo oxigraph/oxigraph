@@ -98,6 +98,8 @@
     :pname_local_escape
     :count_skips_errors
     :boolean_comparison
+    :binary_comparison
+    :binary_order
     :duration_date_arithmetic
     :duration_scaling
     :duplicate_from_named
@@ -578,3 +580,13 @@
     mf:name "Duration multiplication, division, and subtype ratios" ;
     mf:action [ qt:query <duration_scaling.rq> ] ;
     mf:result <duration_scaling.srx> .
+
+:binary_comparison rdf:type mf:QueryEvaluationTest ;
+    mf:name "Compare binary literals by their bytes and preserve RDF term identity" ;
+    mf:action [ qt:query <binary_comparison.rq> ; qt:data <binary_comparison.ttl> ] ;
+    mf:result <true.srx> .
+
+:binary_order rdf:type mf:QueryEvaluationTest ;
+    mf:name "Order hexBinary and base64Binary together by their bytes" ;
+    mf:action [ qt:query <binary_order.rq> ; qt:data <binary_comparison.ttl> ] ;
+    mf:result <binary_order.ttl> .

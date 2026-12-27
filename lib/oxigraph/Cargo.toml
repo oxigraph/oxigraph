@@ -43,6 +43,7 @@ spareval = { workspace = true, features = [
   "sep-0002",
   "sep-0006",
   "calendar-ext",
+  "binary-ext",
 ] }
 thiserror.workspace = true
 url.workspace = true

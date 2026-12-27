@@ -30,8 +30,8 @@ const TYPE_SMALL_SMALL_LANG_STRING_LITERAL: u8 = 20;
 const TYPE_SMALL_BIG_LANG_STRING_LITERAL: u8 = 21;
 const TYPE_BIG_SMALL_LANG_STRING_LITERAL: u8 = 22;
 const TYPE_BIG_BIG_LANG_STRING_LITERAL: u8 = 23;
-const TYPE_SMALL_TYPED_LITERAL: u8 = 24;
-const TYPE_BIG_TYPED_LITERAL: u8 = 25;
+pub(super) const TYPE_SMALL_TYPED_LITERAL: u8 = 24;
+pub(super) const TYPE_BIG_TYPED_LITERAL: u8 = 25;
 const TYPE_BOOLEAN_LITERAL_TRUE: u8 = 28;
 const TYPE_BOOLEAN_LITERAL_FALSE: u8 = 29;
 const TYPE_FLOAT_LITERAL: u8 = 30;
@@ -49,6 +49,8 @@ pub const TYPE_G_MONTH_LITERAL: u8 = 41;
 const TYPE_DURATION_LITERAL: u8 = 42;
 const TYPE_YEAR_MONTH_DURATION_LITERAL: u8 = 43;
 const TYPE_DAY_TIME_DURATION_LITERAL: u8 = 44;
+const TYPE_HEX_BINARY_LITERAL: u8 = 45;
+const TYPE_BASE64_BINARY_LITERAL: u8 = 46;
 pub const TYPE_STAR_TRIPLE: u8 = 48;
 pub const TYPE_TRIPLE: u8 = 49;
 #[cfg(feature = "rdf-12")]
@@ -220,7 +222,7 @@ pub trait TermReader {
     }
 }
 
-impl<R: Read> TermReader for R {
+impl TermReader for &[u8] {
     fn read_term(&mut self) -> Result<EncodedTerm, StorageError> {
         let mut type_buffer = [0];
         self.read_exact(&mut type_buffer)?;
@@ -515,6 +517,20 @@ impl<R: Read> TermReader for R {
                     DayTimeDuration::from_be_bytes(buffer),
                 ))
             }
+            TYPE_HEX_BINARY_LITERAL | TYPE_BASE64_BINARY_LITERAL => {
+                let mut length = [0; 8];
+                self.read_exact(&mut length)?;
+                let length =
+                    usize::try_from(u64::from_be_bytes(length)).map_err(CorruptionError::new)?;
+                let value = self
+                    .split_off(..length)
+                    .ok_or_else(|| CorruptionError::msg("truncated binary literal"))?;
+                Ok(if type_buffer[0] == TYPE_HEX_BINARY_LITERAL {
+                    EncodedTerm::HexBinaryLiteral(HexBinary::from(Box::from(value)))
+                } else {
+                    EncodedTerm::Base64BinaryLiteral(Base64Binary::from(Box::from(value)))
+                })
+            }
             #[cfg(feature = "rdf-12")]
             TYPE_TRIPLE | TYPE_STAR_TRIPLE => Ok(EncodedTerm::Triple(Arc::new(EncodedTriple {
                 subject: self.read_term()?,
@@ -803,6 +819,12 @@ pub fn write_term(sink: &mut Vec<u8>, term: &EncodedTerm) {
             sink.push(TYPE_DAY_TIME_DURATION_LITERAL);
             sink.extend_from_slice(&value.to_be_bytes())
         }
+        EncodedTerm::HexBinaryLiteral(value) => {
+            write_binary_literal(sink, TYPE_HEX_BINARY_LITERAL, value.as_ref());
+        }
+        EncodedTerm::Base64BinaryLiteral(value) => {
+            write_binary_literal(sink, TYPE_BASE64_BINARY_LITERAL, value.as_ref());
+        }
         #[cfg(feature = "rdf-12")]
         EncodedTerm::Triple(value) => {
             sink.push(TYPE_TRIPLE);
@@ -811,6 +833,12 @@ pub fn write_term(sink: &mut Vec<u8>, term: &EncodedTerm) {
             write_term(sink, &value.object);
         }
     }
+}
+
+fn write_binary_literal(sink: &mut Vec<u8>, type_id: u8, value: &[u8]) {
+    sink.push(type_id);
+    sink.extend_from_slice(&(value.len() as u64).to_be_bytes());
+    sink.extend_from_slice(value);
 }
 
 #[cfg(test)]
@@ -942,6 +970,8 @@ mod tests {
             Literal::new_typed_unchecked("PT1S", xsd::DURATION).into(),
             Literal::new_typed_unchecked("PT1S", xsd::DAY_TIME_DURATION).into(),
             Literal::new_typed_unchecked("P1Y", xsd::YEAR_MONTH_DURATION).into(),
+            Literal::new_typed_unchecked("0AFF", xsd::HEX_BINARY).into(),
+            Literal::new_typed_unchecked("Cv8=", xsd::BASE_64_BINARY).into(),
             Literal::new_typed_unchecked("-foo", NamedNode::new_unchecked("http://foo.com")).into(),
             Literal::new_typed_unchecked(
                 "-foo-thisisaverybigtypedliteralwiththefoodatatype",
@@ -964,7 +994,9 @@ mod tests {
 
             let mut buffer = Vec::new();
             write_term(&mut buffer, &encoded);
-            assert_eq!(encoded, buffer.as_slice().read_term().unwrap());
+            let mut input = buffer.as_slice();
+            assert_eq!(encoded, input.read_term().unwrap());
+            assert!(input.is_empty());
         }
     }
 }

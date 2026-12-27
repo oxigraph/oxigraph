@@ -920,6 +920,10 @@ where
                             ExpressionTerm::YearMonthDurationLiteral(_) => xsd::YEAR_MONTH_DURATION,
                             #[cfg(feature = "sep-0002")]
                             ExpressionTerm::DayTimeDurationLiteral(_) => xsd::DAY_TIME_DURATION,
+                            #[cfg(feature = "binary-ext")]
+                            ExpressionTerm::HexBinaryLiteral(_) => xsd::HEX_BINARY,
+                            #[cfg(feature = "binary-ext")]
+                            ExpressionTerm::Base64BinaryLiteral(_) => xsd::BASE_64_BINARY,
                             ExpressionTerm::OtherTypedLiteral { datatype, .. } => datatype,
                             ExpressionTerm::NamedNode(_) | ExpressionTerm::BlankNode(_) => {
                                 return Ok(None);
@@ -1872,6 +1876,14 @@ where
                             | ExpressionTerm::OtherTypedLiteral { value, .. } => value,
                             #[cfg(feature = "sparql-12")]
                             ExpressionTerm::DirLangStringLiteral { value, .. } => value,
+                            #[cfg(feature = "binary-ext")]
+                            ExpressionTerm::HexBinaryLiteral(value) => {
+                                Literal::from(value).into_value()
+                            }
+                            #[cfg(feature = "binary-ext")]
+                            ExpressionTerm::Base64BinaryLiteral(value) => {
+                                Literal::from(value).into_value()
+                            }
                             ExpressionTerm::BooleanLiteral(value) => {
                                 Literal::from(value).into_value()
                             }
@@ -2430,6 +2442,15 @@ fn compile_pattern(pattern: &str, flags: Option<&str>) -> Option<Regex> {
     regex_builder.build().ok()
 }
 
+#[cfg(feature = "binary-ext")]
+fn binary_bytes(term: &ExpressionTerm) -> Option<&[u8]> {
+    match term {
+        ExpressionTerm::HexBinaryLiteral(value) => Some(value.as_ref()),
+        ExpressionTerm::Base64BinaryLiteral(value) => Some(value.as_ref()),
+        _ => None,
+    }
+}
+
 /// Equality operator (=)
 fn equals(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<bool> {
     match a {
@@ -2454,6 +2475,14 @@ fn equals(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<bool> {
             ExpressionTerm::Triple(_) => Some(false),
             _ => None,
         },
+        #[cfg(feature = "binary-ext")]
+        ExpressionTerm::HexBinaryLiteral(_) | ExpressionTerm::Base64BinaryLiteral(_) => {
+            if matches!(b, ExpressionTerm::OtherTypedLiteral { .. }) {
+                None
+            } else {
+                Some(binary_bytes(a) == binary_bytes(b))
+            }
+        }
         ExpressionTerm::BooleanLiteral(a) => match b {
             ExpressionTerm::BooleanLiteral(b) => Some(a == b),
             ExpressionTerm::OtherTypedLiteral { .. } => None,
@@ -2582,10 +2611,8 @@ fn triple_equals(a: &ExpressionTriple, b: &ExpressionTriple) -> Option<bool> {
 ///
 /// Must be a sub order of the one used for ORDER BY
 fn partial_cmp(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Ordering> {
-    if a == b {
-        return Some(Ordering::Equal);
-    }
     match a {
+        _ if a == b => Some(Ordering::Equal),
         ExpressionTerm::BooleanLiteral(a) => {
             if let ExpressionTerm::BooleanLiteral(b) = b {
                 a.partial_cmp(b)
@@ -2747,6 +2774,10 @@ fn partial_cmp(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Ordering> {
             ExpressionTerm::DayTimeDurationLiteral(b) => a.partial_cmp(b),
             _ => None,
         },
+        #[cfg(feature = "binary-ext")]
+        ExpressionTerm::HexBinaryLiteral(_) | ExpressionTerm::Base64BinaryLiteral(_) => {
+            Some(binary_bytes(a)?.cmp(binary_bytes(b)?))
+        }
         _ => None,
     }
 }
