@@ -120,6 +120,14 @@
     :filter_selectivity_scan_cost
     :filter_join_cost
     :filter_scope_join_cost
+    :filter_optional_cost_loop
+    :filter_optional_cost_hash
+    :filter_optional_cost_no_statistics
+    :filter_optional_keep_lookup
+    :filter_optional_group_loop
+    :filter_optional_group_hash
+    :filter_optional_group_no_statistics
+    :filter_optional_group_volatile
     :group_join_cost
     :bind_subquery
     :bind_group_subquery
@@ -665,6 +673,46 @@
     mf:name "Unknown filter selectivity keeps indexed lookups inside the filter scope" ;
     mf:action [ qt:query <filter_scope_join_cost_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
     mf:result <filter_join_cost_output.rq> .
+
+:filter_optional_cost_loop a ox:QueryOptimizationTest ;
+    mf:name "A selective OPTIONAL under a filter can look up the bound key" ;
+    mf:action [ qt:query <filter_optional_cost_input.rq> ; qt:data <join_cost_loop.ttl> ] ;
+    mf:result <filter_optional_cost_loop.rq> .
+
+:filter_optional_cost_hash a ox:QueryOptimizationTest ;
+    mf:name "An OPTIONAL under a filter scans the right side once when repeated lookups cost more" ;
+    mf:action [ qt:query <filter_optional_cost_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_optional_cost_hash.rq> .
+
+:filter_optional_cost_no_statistics a ox:QueryOptimizationTest ;
+    mf:name "An OPTIONAL under a filter keeps the heuristic plan without statistics" ;
+    mf:action <filter_optional_cost_input.rq> ;
+    mf:result <filter_optional_cost_loop.rq> .
+
+:filter_optional_keep_lookup a ox:QueryOptimizationTest ;
+    mf:name "A filter pushed into the left input of an OPTIONAL can reduce the number of lookups" ;
+    mf:action [ qt:query <filter_optional_keep_lookup_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_optional_keep_lookup_output.rq> .
+
+:filter_optional_group_loop a ox:QueryOptimizationTest ;
+    mf:name "A grouped OPTIONAL can look up a selective join by its group key" ;
+    mf:action [ qt:query <filter_optional_group_input.rq> ; qt:data <join_cost_loop.ttl> ] ;
+    mf:result <filter_optional_group_loop.rq> .
+
+:filter_optional_group_hash a ox:QueryOptimizationTest ;
+    mf:name "A grouped OPTIONAL avoids repeating an expensive join for each key" ;
+    mf:action [ qt:query <filter_optional_group_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_optional_group_hash.rq> .
+
+:filter_optional_group_no_statistics a ox:QueryOptimizationTest ;
+    mf:name "A grouped OPTIONAL keeps the join outside the loop without statistics" ;
+    mf:action <filter_optional_group_input.rq> ;
+    mf:result <filter_optional_group_hash.rq> .
+
+:filter_optional_group_volatile a ox:QueryOptimizationTest ;
+    mf:name "A grouped OPTIONAL with a volatile aggregate cannot be repeated for each key" ;
+    mf:action [ qt:query <filter_optional_group_volatile.rq> ; qt:data <join_cost_loop.ttl> ] ;
+    mf:result <filter_optional_group_volatile_hash.rq> .
 
 :group_join_cost rdf:type ox:QueryOptimizationTest ;
     mf:name "Unknown group cardinality keeps indexed lookups for the groups" ;
