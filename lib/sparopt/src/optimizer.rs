@@ -376,7 +376,8 @@ impl Optimizer {
                 let right = Self::normalize_expression(right, types);
                 let right_types = infer_expression_type(&right, types);
                 #[cfg_attr(not(feature = "sparql-12"), expect(unused_mut))]
-                let mut must_use_equal = left_types.literal && right_types.literal;
+                let mut must_use_equal =
+                    left_types.may_be_literal() && right_types.may_be_literal();
                 #[cfg(feature = "sparql-12")]
                 {
                     must_use_equal = must_use_equal || left_types.triple && right_types.triple;
@@ -396,7 +397,8 @@ impl Optimizer {
                 let right = Self::normalize_expression(right, types);
                 let right_types = infer_expression_type(&right, types);
                 #[cfg_attr(not(feature = "sparql-12"), expect(unused_mut))]
-                let mut must_use_equal = left_types.literal && right_types.literal;
+                let mut must_use_equal =
+                    left_types.may_be_literal() && right_types.may_be_literal();
                 #[cfg(feature = "sparql-12")]
                 {
                     must_use_equal = must_use_equal || left_types.triple && right_types.triple;

@@ -37,6 +37,8 @@
     :bind_always_false
     :if_always_true
     :if_always_false
+    :if_graph
+    :if_graph_error
     :exists_always_false
     :exists_union
     :exists_cartesian_product
@@ -303,6 +305,16 @@
     mf:name "IF() always false" ;
     mf:action <if_always_false_input.rq> ;
     mf:result <if_always_false_output.rq> .
+
+:if_graph a ox:QueryOptimizationTest ;
+    mf:name "A string comparison in IF always selects one of two bound graphs" ;
+    mf:action <if_graph_input.rq> ;
+    mf:result <if_graph_output.rq> .
+
+:if_graph_error a ox:QueryOptimizationTest ;
+    mf:name "Comparing an unknown datatype can leave the graph variable unbound" ;
+    mf:action <if_graph_error.rq> ;
+    mf:result <if_graph_error.rq> .
 
 :exists_always_false rdf:type ox:QueryOptimizationTest ;
     mf:name "EXISTS {} always false" ;

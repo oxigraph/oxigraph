@@ -12,6 +12,7 @@
 ### Changed
 - PyOxigraph now requires Python 3.10 or later.
 - `sparopt`: use dataset statistics to avoid costly hash joins for `OPTIONAL` under `FILTER`.
+- `sparopt`: use the graph name selected by `IF` for indexed lookups when the condition cannot fail and both branches are bound.
 - `sparopt`: use indexed lookups for property paths starting or ending at a known node of the active graph.
 - `sparopt`: use `VALUES` joins for IRI lists in `FILTER(?v IN (<iri1>, <iri2>, ...))` when a mandatory pattern can look up `?v`.
 - `sparopt`: reorder mandatory joins across `OPTIONAL` when the join cannot change which optional matches are found.
