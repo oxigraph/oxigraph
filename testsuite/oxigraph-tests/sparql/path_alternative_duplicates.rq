@@ -1,0 +1,30 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    # One solution per matching branch, whichever ends are bound
+    { SELECT (COUNT(*) AS ?open) WHERE { ?s (ex:p|ex:p) ?o } }
+    { SELECT (COUNT(*) AS ?from) WHERE { ex:a (ex:p|ex:p) ?o } }
+    { SELECT (COUNT(*) AS ?to) WHERE { ?s (ex:p|ex:p) ex:b } }
+    { SELECT (COUNT(*) AS ?closed) WHERE { ex:a (ex:p|ex:p) ex:b } }
+    { SELECT (COUNT(*) AS ?joined) WHERE { ?s ex:p ?o . ?s (ex:p|ex:p) ?o } }
+    { SELECT (COUNT(*) AS ?reverseClosed) WHERE { ex:b (^ex:p|^ex:p) ex:a } }
+
+    # A branch with several solutions keeps all of them
+    { SELECT (COUNT(*) AS ?seqOpen) WHERE { ?s (ex:p|(ex:q/ex:r)) ?o } }
+    { SELECT (COUNT(*) AS ?seqFrom) WHERE { ex:a (ex:p|(ex:q/ex:r)) ?o } }
+    { SELECT (COUNT(*) AS ?seqTo) WHERE { ?s (ex:p|(ex:q/ex:r)) ex:b } }
+    { SELECT (COUNT(*) AS ?seqClosed) WHERE { ex:a (ex:p|(ex:q/ex:r)) ex:b } }
+    { SELECT (COUNT(*) AS ?seqRightClosed) WHERE { ex:a (ex:missing|(ex:q/(ex:r|ex:r))) ex:b } }
+
+    # ?, + and * don't count the number of ways to match
+    { SELECT (COUNT(*) AS ?optFrom) WHERE { ex:a (ex:p|ex:p)? ?o } }
+    { SELECT (COUNT(*) AS ?optClosed) WHERE { ex:a (ex:p|ex:p)? ex:b } }
+    { SELECT (COUNT(*) AS ?optSeqClosed) WHERE { ex:a (ex:q/ex:r)? ex:b } }
+    { SELECT (COUNT(*) AS ?plusFrom) WHERE { ex:a (ex:p|ex:p)+ ?o } }
+    { SELECT (COUNT(*) AS ?plusClosed) WHERE { ex:a (ex:p|ex:p)+ ex:b } }
+    { SELECT (COUNT(*) AS ?starOpen) WHERE { ?s (ex:p|ex:p)* ?o } }
+    { SELECT (COUNT(*) AS ?starClosed) WHERE { ex:a (ex:p|ex:p)* ex:b } }
+    { SELECT (COUNT(*) AS ?starSame) WHERE { ex:a (ex:p|ex:p)* ex:a } }
+    { SELECT (COUNT(*) AS ?optSame) WHERE { ex:a (ex:p|ex:p)? ex:a } }
+    { SELECT (COUNT(*) AS ?plusNoMatch) WHERE { ex:b (ex:p|ex:p)+ ex:a } }
+}
