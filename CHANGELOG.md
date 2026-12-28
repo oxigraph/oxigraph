@@ -21,6 +21,7 @@
 - `sparopt`: connected groups of at least three operands with usable dataset estimates compare complete join orders: DPccp with bushy hash joins up to 10 operands, greedy searches from each operand up to 20, and a single greedy search for larger groups.
 - `sparopt`: consider more join orders across `FILTER` and `BIND` in nested groups when the join preserves the expression's inputs.
 - `sparopt`: evaluate a `BIND` and its filter before later joins when their inputs are already bound.
+- `sparopt`: use dataset statistics to plan selective joins on a shared subject under `FILTER` and reuse simple `NOT EXISTS` matches across Cartesian products.
 - `sparopt`: estimate filtered row counts from default selectivities for comparisons, string functions and boolean conditions, with or without dataset statistics. Filtering retains the estimated cost of evaluating its input.
 - `sparopt`: inner hash joins now build the hash table from the input estimated to have fewer rows.
 - `spargeo`: `GEOSPARQL_EXTENSION_FUNCTIONS` is now a slice, so adding a function no longer changes the registry's type. Use `.iter().cloned()` to iterate over owned pairs.
