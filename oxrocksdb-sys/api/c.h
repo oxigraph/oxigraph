@@ -29,22 +29,27 @@ typedef struct oxrocksdb_slice_t {
   size_t size;
 } oxrocksdb_slice_t;
 
-// One state per table. The slice returned by finish is borrowed until destroy.
-typedef struct oxrocksdb_statistics_collector_t {
+// One state per table. The name must outlive the factory and its collectors.
+// Finish returns a borrowed slice, or a null data pointer to omit the property.
+typedef struct oxrocksdb_table_property_collector_t {
+  const char* name;
   void* (*create)(void);
-  void (*add)(void* state, const char* key, size_t size);
+  void (*add_user_key)(void* state, const char* key, size_t size,
+                       unsigned char is_put);
   oxrocksdb_slice_t (*finish)(void* state);
   void (*destroy)(void* state);
-} oxrocksdb_statistics_collector_t;
+} oxrocksdb_table_property_collector_t;
 
-extern ROCKSDB_LIBRARY_API void oxrocksdb_options_collect_statistics(
-    rocksdb_options_t* options, oxrocksdb_statistics_collector_t collector);
+extern ROCKSDB_LIBRARY_API void oxrocksdb_options_add_table_property_collector(
+    rocksdb_options_t* options, oxrocksdb_table_property_collector_t collector);
 
-// Returns false if any live table is missing the property or fails to decode.
-extern ROCKSDB_LIBRARY_API unsigned char oxrocksdb_read_table_statistics(
+// Visits each live table synchronously. Missing properties have a null data
+// pointer. Returns false on error or when the visitor stops iteration.
+extern ROCKSDB_LIBRARY_API unsigned char oxrocksdb_for_each_table_property(
     rocksdb_t* db, rocksdb_column_family_handle_t* column_family,
-    unsigned char* has_deletions, void* state,
-    unsigned char (*merge)(void* state, const char* data, size_t size));
+    const char* name, void* state,
+    unsigned char (*visit)(void* state, const char* data, size_t size,
+                           uint64_t num_deletions));
 
 extern ROCKSDB_LIBRARY_API oxrocksdb_pinnable_handle_t*
 oxrocksdb_get_pinned_cf_v2(rocksdb_t* db, const rocksdb_readoptions_t* options,

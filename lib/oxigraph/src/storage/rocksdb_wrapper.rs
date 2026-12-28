@@ -8,7 +8,6 @@
 )]
 
 use crate::storage::error::{CorruptionError, StorageError};
-use crate::storage::rocksdb_statistics::{TableCollector, TableStatistics};
 use oxrocksdb_sys::*;
 use rand::random;
 use std::borrow::Borrow;
@@ -36,38 +35,64 @@ macro_rules! ffi_result {
     }}
 }
 
-// RocksDB owns one collector per SST and calls its methods sequentially.
-// No references to a store or a Rust thread are retained by background jobs.
-fn statistics_collector() -> oxrocksdb_statistics_collector_t {
-    unsafe extern "C" fn create() -> *mut c_void {
-        Box::into_raw(Box::new(TableCollector::new())).cast()
-    }
+/// RocksDB creates a separate collector for each SST and calls it sequentially.
+pub trait TablePropertyCollector: Default + Send + 'static {
+    const NAME: &'static CStr;
 
-    unsafe extern "C" fn add(state: *mut c_void, key: *const c_char, size: usize) {
-        // The key is borrowed only for AddUserKey.
-        unsafe {
-            (*state.cast::<TableCollector>()).add(slice::from_raw_parts(key.cast(), size));
+    fn add_user_key(&mut self, key: &[u8], is_put: bool);
+    fn finish(&mut self) -> Option<&[u8]>;
+}
+
+#[derive(Clone, Copy)]
+pub struct TablePropertyCollectorFactory(oxrocksdb_table_property_collector_t);
+
+impl TablePropertyCollectorFactory {
+    pub fn new<T: TablePropertyCollector>() -> Self {
+        unsafe extern "C" fn create<T: TablePropertyCollector>() -> *mut c_void {
+            Box::into_raw(Box::<T>::default()).cast()
         }
-    }
 
-    unsafe extern "C" fn finish(state: *mut c_void) -> oxrocksdb_slice_t {
-        // Finish copies these bytes before the collector is destroyed.
-        let bytes = unsafe { (*state.cast::<TableCollector>()).finish() };
-        oxrocksdb_slice_t {
-            data: bytes.as_ptr().cast(),
-            size: bytes.len(),
+        unsafe extern "C" fn add_user_key<T: TablePropertyCollector>(
+            state: *mut c_void,
+            key: *const c_char,
+            size: usize,
+            is_put: u8,
+        ) {
+            // RocksDB lends the key only for the duration of AddUserKey.
+            let collector = unsafe { &mut *state.cast::<T>() };
+            let key = unsafe { slice::from_raw_parts(key.cast(), size) };
+            collector.add_user_key(key, is_put != 0);
         }
-    }
 
-    unsafe extern "C" fn destroy(state: *mut c_void) {
-        unsafe { drop(Box::from_raw(state.cast::<TableCollector>())) }
-    }
+        unsafe extern "C" fn finish<T: TablePropertyCollector>(
+            state: *mut c_void,
+        ) -> oxrocksdb_slice_t {
+            // Finish copies the property before the collector is destroyed.
+            let collector = unsafe { &mut *state.cast::<T>() };
+            if let Some(bytes) = collector.finish() {
+                oxrocksdb_slice_t {
+                    data: bytes.as_ptr().cast(),
+                    size: bytes.len(),
+                }
+            } else {
+                oxrocksdb_slice_t {
+                    data: ptr::null(),
+                    size: 0,
+                }
+            }
+        }
 
-    oxrocksdb_statistics_collector_t {
-        create: Some(create),
-        add: Some(add),
-        finish: Some(finish),
-        destroy: Some(destroy),
+        unsafe extern "C" fn destroy<T: TablePropertyCollector>(state: *mut c_void) {
+            unsafe { drop(Box::from_raw(state.cast::<T>())) }
+        }
+
+        Self(oxrocksdb_table_property_collector_t {
+            name: T::NAME.as_ptr(),
+            create: Some(create::<T>),
+            add_user_key: Some(add_user_key::<T>),
+            finish: Some(finish::<T>),
+            destroy: Some(destroy::<T>),
+        })
     }
 }
 
@@ -76,7 +101,7 @@ pub struct ColumnFamilyDefinition {
     pub use_iter: bool,
     pub min_prefix_size: usize,
     pub unordered_writes: bool,
-    pub collect_statistics: bool,
+    pub table_property_collector: Option<TablePropertyCollectorFactory>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -416,7 +441,7 @@ impl Db {
                 use_iter: true,
                 min_prefix_size: 0,
                 unordered_writes: false,
-                collect_statistics: false,
+                table_property_collector: None,
             })
         }
         let column_family_names = column_families.iter().map(|c| c.name).collect::<Vec<_>>();
@@ -429,8 +454,8 @@ impl Db {
             .into_iter()
             .map(|cf| unsafe {
                 let options = rocksdb_options_create_copy(base_options);
-                if cf.collect_statistics {
-                    oxrocksdb_options_collect_statistics(options, statistics_collector());
+                if let Some(collector) = cf.table_property_collector {
+                    oxrocksdb_options_add_table_property_collector(options, collector.0);
                 }
                 if !cf.use_iter {
                     rocksdb_options_optimize_for_point_lookup(options, 128);
@@ -671,29 +696,35 @@ impl Db {
             && self.int_property(cf, c"rocksdb.num-entries-imm-mem-tables") == Some(0)
     }
 
-    pub fn table_statistics(
+    pub fn for_each_table_property<F: FnMut(Option<&[u8]>, u64) -> Option<()>>(
         &self,
         cf: &ColumnFamily,
-        has_deletions: &mut u8,
-    ) -> Option<TableStatistics> {
-        unsafe extern "C" fn merge(state: *mut c_void, data: *const c_char, size: usize) -> u8 {
-            // Each callback is synchronous and the property belongs to RocksDB.
-            let statistics = unsafe { &mut *state.cast::<TableStatistics>() };
-            let bytes = unsafe { slice::from_raw_parts(data.cast(), size) };
-            u8::from(statistics.merge(bytes).is_some())
+        name: &CStr,
+        mut visitor: F,
+    ) -> Option<()> {
+        unsafe extern "C" fn visit<F: FnMut(Option<&[u8]>, u64) -> Option<()>>(
+            state: *mut c_void,
+            data: *const c_char,
+            size: usize,
+            num_deletions: u64,
+        ) -> u8 {
+            // The callback runs synchronously and RocksDB owns the property.
+            let visitor = unsafe { &mut *state.cast::<F>() };
+            let value =
+                (!data.is_null()).then(|| unsafe { slice::from_raw_parts(data.cast(), size) });
+            u8::from(visitor(value, num_deletions).is_some())
         }
 
-        let mut statistics = TableStatistics::default();
         let complete = unsafe {
-            oxrocksdb_read_table_statistics(
+            oxrocksdb_for_each_table_property(
                 self.handle(),
                 cf.0,
-                has_deletions,
-                (&raw mut statistics).cast(),
-                Some(merge),
+                name.as_ptr(),
+                (&raw mut visitor).cast(),
+                Some(visit::<F>),
             )
         };
-        (complete != 0).then_some(statistics)
+        (complete != 0).then_some(())
     }
 
     pub fn new_sst_file(&self, cf: &ColumnFamily) -> Result<SstFileWriter, StorageError> {

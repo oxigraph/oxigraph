@@ -16,10 +16,12 @@ use crate::storage::numeric_encoder::{
     Decoder, EncodedQuad, EncodedTerm, EncodedTriple, StrHash, StrHashHasher, StrLookup,
     insert_term,
 };
-use crate::storage::rocksdb_statistics::{GraphStatistics, RocksDbStatistics};
+use crate::storage::rocksdb_statistics::{
+    GraphStatistics, RocksDbStatistics, TableCollector, TableStatistics,
+};
 use crate::storage::rocksdb_wrapper::{
     ColumnFamily, ColumnFamilyDefinition, Db, DbOptions, Iter, ReadableTransaction, Reader,
-    Transaction,
+    TablePropertyCollector, TablePropertyCollectorFactory, Transaction,
 };
 use crate::storage::{DEFAULT_BULK_LOAD_BATCH_SIZE, map_thread_result};
 use oxstr::OxString;
@@ -116,83 +118,84 @@ impl RocksDbStorage {
     }
 
     fn column_families() -> Vec<ColumnFamilyDefinition> {
+        let statistics = Some(TablePropertyCollectorFactory::new::<TableCollector>());
         vec![
             ColumnFamilyDefinition {
                 name: ID2STR_CF,
                 use_iter: false,
                 min_prefix_size: 0,
                 unordered_writes: true,
-                collect_statistics: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: SPOG_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
-                collect_statistics: true,
+                table_property_collector: statistics,
             },
             ColumnFamilyDefinition {
                 name: POSG_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named node start
                 unordered_writes: false,
-                collect_statistics: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: OSPG_CF,
                 use_iter: true,
                 min_prefix_size: 0, // There are small literals...
                 unordered_writes: false,
-                collect_statistics: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: GSPO_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
-                collect_statistics: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: GPOS_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
-                collect_statistics: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: GOSP_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
-                collect_statistics: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: DSPO_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
-                collect_statistics: true,
+                table_property_collector: statistics,
             },
             ColumnFamilyDefinition {
                 name: DPOS_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
-                collect_statistics: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: DOSP_CF,
                 use_iter: true,
                 min_prefix_size: 0, // There are small literals...
                 unordered_writes: false,
-                collect_statistics: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: GRAPHS_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
-                collect_statistics: true,
+                table_property_collector: statistics,
             },
         ]
     }
@@ -491,14 +494,22 @@ impl RocksDbStorage {
     }
 
     fn table_statistics(&self) -> Option<(RocksDbStatistics, bool)> {
-        let mut has_deletions = 0;
-        let mut collect = |cf| self.db.table_statistics(cf, &mut has_deletions);
+        let mut has_deletions = false;
+        let mut collect = |cf| {
+            let mut statistics = TableStatistics::default();
+            self.db
+                .for_each_table_property(cf, TableCollector::NAME, |value, num_deletions| {
+                    has_deletions |= num_deletions != 0;
+                    statistics.merge(value?)
+                })?;
+            Some(statistics)
+        };
         let summary = RocksDbStatistics {
             default_graph: collect(&self.dspo_cf)?.into_graph(),
             named_graphs: collect(&self.spog_cf)?.into_graph(),
             named_graph_count: collect(&self.graphs_cf)?.distinct_subjects(),
         };
-        Some((summary, has_deletions != 0))
+        Some((summary, has_deletions))
     }
 
     fn statistics(&self) -> Option<Arc<RocksDbStatistics>> {
@@ -2080,7 +2091,7 @@ mod tests {
             // Simulate an older store with an SST predating the collector.
             let mut families = RocksDbStorage::column_families();
             for cf in &mut families {
-                cf.collect_statistics = false;
+                cf.table_property_collector = None;
             }
             let storage = RocksDbStorage::setup(Db::open_read_write(
                 dir.path(),
