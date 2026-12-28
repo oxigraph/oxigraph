@@ -120,6 +120,12 @@
     :filter_selectivity_scan_cost
     :filter_join_cost
     :filter_scope_join_cost
+    :filter_star
+    :filter_star_lookup
+    :filter_pairs
+    :filter_pairs_unbound
+    :filter_pairs_small
+    :filter_pairs_no_statistics
     :filter_optional_cost_loop
     :filter_optional_cost_hash
     :filter_optional_cost_no_statistics
@@ -673,6 +679,36 @@
     mf:name "Unknown filter selectivity keeps indexed lookups inside the filter scope" ;
     mf:action [ qt:query <filter_scope_join_cost_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
     mf:result <filter_join_cost_output.rq> .
+
+:filter_star a ox:QueryOptimizationTest ;
+    mf:name "Plan a selective star before joining it on a shared object" ;
+    mf:action [ qt:query <filter_star_input.rq> ; qt:data <filter_star.ttl> ] ;
+    mf:result <filter_star_output.rq> .
+
+:filter_star_lookup a ox:QueryOptimizationTest ;
+    mf:name "Keep the indexed lookup when each shared object has one subject" ;
+    mf:action [ qt:query <filter_star_input.rq> ; qt:data <filter_star_lookup.ttl> ] ;
+    mf:result <filter_star_lookup_output.rq> .
+
+:filter_pairs a ox:QueryOptimizationTest ;
+    mf:name "Build a single exclusion table for pairs of bound keys" ;
+    mf:action [ qt:query <filter_pairs_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_pairs_output.rq> .
+
+:filter_pairs_unbound a ox:QueryOptimizationTest ;
+    mf:name "A variable that can be unbound is not a pair key" ;
+    mf:action [ qt:query <filter_pairs_unbound.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_pairs_unbound.rq> .
+
+:filter_pairs_small a ox:QueryOptimizationTest ;
+    mf:name "A small product keeps cheaper correlated lookups" ;
+    mf:action [ qt:query <filter_pairs_small.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_pairs_small.rq> .
+
+:filter_pairs_no_statistics a ox:QueryOptimizationTest ;
+    mf:name "Without statistics, keep the correlated NOT EXISTS checks" ;
+    mf:action <filter_pairs_input.rq> ;
+    mf:result <filter_pairs_input.rq> .
 
 :filter_optional_cost_loop a ox:QueryOptimizationTest ;
     mf:name "A selective OPTIONAL under a filter can look up the bound key" ;
