@@ -1,7 +1,0 @@
-PREFIX ex: <http://example.com/>
-
-SELECT * WHERE {
-    VALUES ?phase { "before" "after" }
-    BIND(IF(?phase = "before", ex:g1, ex:g2) AS ?g)
-    GRAPH ?g { ?s ?p ?o }
-}

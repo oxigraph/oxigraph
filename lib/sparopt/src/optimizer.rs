@@ -39,12 +39,12 @@ impl Optimizer {
         let input_types = VariableTypes::default();
         let query_expression = Self::normalize_pattern(query_expression, &input_types);
         let query_expression = Self::push_graph(query_expression, None, &input_types);
-        let planner = JoinReorderer {
+        let query_expression = JoinReorderer {
             statistics,
             use_cost_model: true,
-        };
-        let query_expression = planner.reorder_joins(query_expression, &input_types, true);
-        Self::push_filters(query_expression, Vec::new(), &input_types, &planner)
+        }
+        .reorder_joins(query_expression, &input_types, true);
+        Self::push_filters(query_expression, Vec::new(), &input_types)
     }
 
     /// Normalize the pattern, discarding any join ordering information
@@ -376,8 +376,7 @@ impl Optimizer {
                 let right = Self::normalize_expression(right, types);
                 let right_types = infer_expression_type(&right, types);
                 #[cfg_attr(not(feature = "sparql-12"), expect(unused_mut))]
-                let mut must_use_equal =
-                    left_types.may_be_literal() && right_types.may_be_literal();
+                let mut must_use_equal = left_types.literal && right_types.literal;
                 #[cfg(feature = "sparql-12")]
                 {
                     must_use_equal = must_use_equal || left_types.triple && right_types.triple;
@@ -397,8 +396,7 @@ impl Optimizer {
                 let right = Self::normalize_expression(right, types);
                 let right_types = infer_expression_type(&right, types);
                 #[cfg_attr(not(feature = "sparql-12"), expect(unused_mut))]
-                let mut must_use_equal =
-                    left_types.may_be_literal() && right_types.may_be_literal();
+                let mut must_use_equal = left_types.literal && right_types.literal;
                 #[cfg(feature = "sparql-12")]
                 {
                     must_use_equal = must_use_equal || left_types.triple && right_types.triple;
@@ -501,11 +499,7 @@ impl Optimizer {
         query_expression: QueryExpression,
         mut filters: Vec<Expression>,
         input_types: &VariableTypes,
-        planner: &JoinReorderer<'_, impl Statistics + ?Sized>,
     ) -> QueryExpression {
-        let push = |pattern, filters, types: &VariableTypes| {
-            Self::push_filters(pattern, filters, types, planner)
-        };
         match query_expression {
             QueryExpression::QuadPattern { .. }
             | QueryExpression::Path { .. }
@@ -538,45 +532,14 @@ impl Optimizer {
                         final_filters.push(filter);
                     }
                 }
-                let mut join = QueryExpression::join(
-                    push(*left, left_filters, input_types),
-                    push(*right, right_filters, input_types),
-                    algorithm,
-                );
-                if let QueryExpression::Join {
-                    algorithm: JoinAlgorithm::HashBuildLeftProbeRight { keys },
-                    ..
-                } = &join
-                    && keys.is_empty()
-                    && final_filters.iter().any(does_contain_exists)
-                {
-                    let pairs = estimate(&join, input_types, planner.statistics);
-                    if pairs.is_data_based {
-                        let mut exclusions = BTreeMap::<Vec<Variable>, Vec<QueryExpression>>::new();
-                        final_filters.retain(|filter| {
-                            if let Some((keys, plan)) = planner.pair_exclusions(
-                                filter,
-                                &left_types,
-                                &right_types,
-                                input_types,
-                                pairs.rows,
-                            ) {
-                                exclusions.entry(keys).or_default().push(plan);
-                                false
-                            } else {
-                                true
-                            }
-                        });
-                        for (keys, plans) in exclusions {
-                            join = QueryExpression::minus(
-                                join,
-                                QueryExpression::union_all(plans),
-                                MinusAlgorithm::HashBuildRightProbeLeft { keys },
-                            );
-                        }
-                    }
-                }
-                QueryExpression::filter(join, Expression::and_all(final_filters))
+                QueryExpression::filter(
+                    QueryExpression::join(
+                        Self::push_filters(*left, left_filters, input_types),
+                        Self::push_filters(*right, right_filters, input_types),
+                        algorithm,
+                    ),
+                    Expression::and_all(final_filters),
+                )
             }
             #[cfg(feature = "sep-0006")]
             QueryExpression::Lateral { left, right } => {
@@ -591,8 +554,8 @@ impl Optimizer {
                         right_filters.push(filter);
                     }
                 }
-                let left = push(*left, left_filters, input_types);
-                let right = push(*right, right_filters, &left_types);
+                let left = Self::push_filters(*left, left_filters, input_types);
+                let right = Self::push_filters(*right, right_filters, &left_types);
                 if let QueryExpression::Filter {
                     inner: inner_right,
                     expression,
@@ -637,8 +600,8 @@ impl Optimizer {
                 };
                 QueryExpression::filter(
                     QueryExpression::left_join(
-                        push(*left, left_filters, input_types),
-                        push(*right, right_filters, input_types),
+                        Self::push_filters(*left, left_filters, input_types),
+                        Self::push_filters(*right, right_filters, input_types),
                         expression,
                         algorithm,
                     ),
@@ -650,8 +613,8 @@ impl Optimizer {
                 right,
                 algorithm,
             } => QueryExpression::minus(
-                push(*left, filters, input_types),
-                push(*right, Vec::new(), input_types),
+                Self::push_filters(*left, filters, input_types),
+                Self::push_filters(*right, Vec::new(), input_types),
                 algorithm,
             ),
             QueryExpression::Graph { inner, graph_name } => {
@@ -671,8 +634,10 @@ impl Optimizer {
                         filters_to_write.push(filter);
                     }
                 }
-                let mut pattern =
-                    QueryExpression::graph(push(*inner, filter_to_push, input_types), graph_name);
+                let mut pattern = QueryExpression::graph(
+                    Self::push_filters(*inner, filter_to_push, input_types),
+                    graph_name,
+                );
                 if !filters_to_write.is_empty() {
                     pattern =
                         QueryExpression::filter(pattern, Expression::and_all(filters_to_write));
@@ -702,11 +667,11 @@ impl Optimizer {
                         QueryExpression::extend(pattern, variable, expression),
                         Expression::and_all(final_filters),
                     );
-                    return push(*inner, inner_filters, input_types);
+                    return Self::push_filters(*inner, inner_filters, input_types);
                 }
                 QueryExpression::filter(
                     QueryExpression::extend(
-                        push(*inner, inner_filters, input_types),
+                        Self::push_filters(*inner, inner_filters, input_types),
                         variable,
                         expression,
                     ),
@@ -719,26 +684,30 @@ impl Optimizer {
                 } else {
                     filters.push(expression)
                 }
-                push(*inner, filters, input_types)
+                Self::push_filters(*inner, filters, input_types)
             }
             QueryExpression::Union { inner } => QueryExpression::union_all(
                 inner
                     .into_iter()
-                    .map(|c| push(c, filters.clone(), input_types)),
+                    .map(|c| Self::push_filters(c, filters.clone(), input_types)),
             ),
             QueryExpression::Slice {
                 inner,
                 offset,
                 limit,
             } => QueryExpression::filter(
-                QueryExpression::slice(push(*inner, Vec::new(), input_types), offset, limit),
+                QueryExpression::slice(
+                    Self::push_filters(*inner, Vec::new(), input_types),
+                    offset,
+                    limit,
+                ),
                 Expression::and_all(filters),
             ),
             QueryExpression::Distinct { inner } => {
-                QueryExpression::distinct(push(*inner, filters, input_types))
+                QueryExpression::distinct(Self::push_filters(*inner, filters, input_types))
             }
             QueryExpression::Reduced { inner } => {
-                QueryExpression::reduced(push(*inner, filters, input_types))
+                QueryExpression::reduced(Self::push_filters(*inner, filters, input_types))
             }
             QueryExpression::Project { inner, variables } => {
                 let mut inner_filters = Vec::new();
@@ -757,7 +726,7 @@ impl Optimizer {
                         final_filters.push(filter);
                     }
                 }
-                let inner = push(
+                let inner = Self::push_filters(
                     *inner,
                     inner_filters,
                     &input_types.restricted_to(&variables),
@@ -775,9 +744,10 @@ impl Optimizer {
                     Expression::and_all(final_filters),
                 )
             }
-            QueryExpression::OrderBy { inner, expression } => {
-                QueryExpression::order_by(push(*inner, filters, input_types), expression)
-            }
+            QueryExpression::OrderBy { inner, expression } => QueryExpression::order_by(
+                Self::push_filters(*inner, filters, input_types),
+                expression,
+            ),
             QueryExpression::Service { .. } => {
                 // TODO: we can be smart and push some filters
                 // But we need to check the behavior of SILENT that can transform no results into a singleton
@@ -801,7 +771,7 @@ impl Optimizer {
                     });
                 QueryExpression::filter(
                     QueryExpression::group(
-                        push(*inner, inner_filters, input_types),
+                        Self::push_filters(*inner, inner_filters, input_types),
                         variables,
                         aggregates,
                     ),
@@ -1246,37 +1216,6 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                                 (i, bound)
                             })
                             .collect::<Vec<_>>();
-                        // Under FILTER the greedy plan may reach a whole star through
-                        // a single high fan-out lookup. Let the next iteration start
-                        // that star independently and join the two branches by hash.
-                        if !self.use_cost_model
-                            && left_estimate.is_data_based
-                            && let [(id, Some((_, lookup)))] = candidates.as_slice()
-                            && lookup.is_data_based
-                            && lookup.rows > 1
-                            && let QueryExpression::QuadPattern {
-                                subject: TermPattern::Variable(subject),
-                                ..
-                            } = &to_reorder[*id]
-                            && output_types.get(subject) == VariableType::UNDEF
-                            && (JoinOrderSearch {
-                                reorderer: self,
-                                operands: &to_reorder,
-                                originals: &not_reordered,
-                                types: &to_reorder_types,
-                                estimates: &estimates,
-                                input_types,
-                            })
-                            .prefer_star_scan(
-                                subject,
-                                *id,
-                                &not_yet_reordered_ids,
-                                left_rows,
-                                *lookup,
-                            )
-                        {
-                            break;
-                        }
                         // Compare candidates in the same units. Missing estimates for either
                         // an unbound scan or a bound lookup require the legacy heuristic.
                         let use_cost_model = self.use_cost_model
@@ -1654,42 +1593,6 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
         is_fit_for_for_loop_join(&plan, input_types, entry).then_some(plan)
     }
 
-    /// Reuse the matches of a mandatory graph pattern across the entire product.
-    /// Keys from both sides must be bound, otherwise MINUS can keep a disjoint
-    /// mapping that a correlated NOT EXISTS would reject.
-    fn pair_exclusions(
-        &self,
-        filter: &Expression,
-        left: &VariableTypes,
-        right: &VariableTypes,
-        input_types: &VariableTypes,
-        pairs: u64,
-    ) -> Option<(Vec<Variable>, QueryExpression)> {
-        let Expression::FunctionCall(name, args) = filter else {
-            return None;
-        };
-        let [Expression::Exists(pattern)] = args.as_slice() else {
-            return None;
-        };
-        if *name != sparql::LOGICAL_NOT || !is_simple_bgp(pattern) {
-            return None;
-        }
-        let types = infer_query_expression_types(pattern, VariableTypes::default());
-        let mut keys = join_key_variables(left, &types, input_types);
-        let other = join_key_variables(right, &types, input_types);
-        if keys.is_empty() || other.is_empty() {
-            return None;
-        }
-        let plan = self.reorder_joins(*pattern.clone(), input_types, false);
-        let cost = estimate(&plan, input_types, self.statistics);
-        if !cost.is_data_based || cost.cost.saturating_add(cost.rows) >= pairs {
-            return None;
-        }
-        keys.extend(other);
-        keys.sort_unstable();
-        Some((keys, plan))
-    }
-
     fn plan_join_operand(
         &self,
         planned: QueryExpression,
@@ -1861,45 +1764,6 @@ struct JoinOrderSearch<'a, 's, S: ?Sized> {
 }
 
 impl<S: Statistics + ?Sized> JoinOrderSearch<'_, '_, S> {
-    fn prefer_star_scan(
-        &self,
-        subject: &Variable,
-        bridge: usize,
-        pending: &[bool],
-        left_rows: u64,
-        lookup: Estimate,
-    ) -> bool {
-        let remaining = (0..self.operands.len()).filter(|&i| pending[i]);
-        let Some(first) = remaining.clone().min_by_key(|&i| self.estimates[i].rows) else {
-            return false;
-        };
-        if self.estimates[first].rows >= self.estimates[bridge].rows
-            || !remaining.clone().all(|i| {
-                self.estimates[i].is_data_based
-                    && matches!(
-                        &self.operands[i], QueryExpression::QuadPattern {
-                            subject: TermPattern::Variable(v), ..
-                        } if v == subject
-                    )
-            })
-        {
-            return false;
-        }
-        // Charge for all lookups of the star and the final hash join. Only split
-        // if this already beats the first lookup of the current plan.
-        let types = &self.types[first];
-        let mut star = self.estimates[first];
-        for i in remaining.filter(|&i| i != first) {
-            let bound = estimate(&self.operands[i], types, self.reorderer.statistics);
-            if !bound.is_data_based || (i == bridge && bound.rows >= lookup.rows) {
-                return false;
-            }
-            star.cost = star.cost.saturating_add(bound.for_loop_cost(star.rows));
-            star.rows = star.rows.saturating_mul(bound.rows);
-        }
-        star.hash_cost(left_rows) < lookup.for_loop_cost(left_rows)
-    }
-
     fn search(&self, component: &[usize]) -> Option<JoinPlan> {
         if component.len() <= dpccp::MAX_DP_OPERANDS {
             return dpccp::search(self, component);
@@ -3348,23 +3212,6 @@ fn wrap_in_possible_graph(
         QueryExpression::graph(expression, graph_name)
     } else {
         expression
-    }
-}
-
-fn is_simple_bgp(pattern: &QueryExpression) -> bool {
-    let triple = |p: &QueryExpression| {
-        matches!(
-            p,
-            QueryExpression::QuadPattern {
-                graph_name: None,
-                ..
-            }
-        )
-    };
-    if let QueryExpression::Join { left, right, .. } = pattern {
-        triple(left) && triple(right)
-    } else {
-        triple(pattern)
     }
 }
 

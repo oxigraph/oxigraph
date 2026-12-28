@@ -121,12 +121,9 @@ pub fn infer_query_expression_types(
             for (i, v) in variables.iter().enumerate() {
                 let mut t = VariableType::default();
                 for binding in bindings {
-                    match &binding[i] {
+                    match binding[i] {
                         Some(GroundTerm::NamedNode(_)) => t.named_node = true,
-                        Some(GroundTerm::Literal(l)) if *l.datatype() == xsd::STRING => {
-                            t.string = true
-                        }
-                        Some(GroundTerm::Literal(_)) => t.other_literal = true,
+                        Some(GroundTerm::Literal(_)) => t.literal = true,
                         #[cfg(feature = "sparql-12")]
                         Some(GroundTerm::Triple(_)) => t.triple = true,
                         None => t.undef = true,
@@ -178,7 +175,6 @@ fn add_term_pattern_types(pattern: &TermPattern, types: &mut VariableTypes, is_o
 pub fn infer_expression_type(expression: &Expression, types: &VariableTypes) -> VariableType {
     match expression {
         Expression::NamedNode(_) => VariableType::NAMED_NODE,
-        Expression::Literal(l) if *l.datatype() == xsd::STRING => VariableType::STRING,
         Expression::Literal(_) | Expression::Exists(_) | Expression::Bound(_) => {
             VariableType::LITERAL
         }
@@ -329,27 +325,11 @@ pub fn infer_expression_type(expression: &Expression, types: &VariableTypes) -> 
         {
             VariableType::LITERAL | VariableType::UNDEF // TODO: add xsd: cast functions
         }
-        Expression::If(condition, then, els) => {
-            let branches = infer_expression_type(then, types) | infer_expression_type(els, types);
-            // Only a total boolean test guarantees that IF evaluates one of its branches.
-            let total = match condition.as_ref() {
-                Expression::Bound(_) | Expression::Exists(_) => true,
-                Expression::FunctionCall(name, args) if *name == sparql::SAME_TERM => args
-                    .iter()
-                    .all(|arg| !infer_expression_type(arg, types).undef),
-                Expression::FunctionCall(name, args)
-                    if *name == sparql::EQUALS || *name == sparql::NOT_EQUALS =>
-                {
-                    args.iter()
-                        .all(|arg| infer_expression_type(arg, types) == VariableType::STRING)
-                }
-                _ => false,
-            };
-            if total {
-                branches
-            } else {
-                branches | VariableType::UNDEF
-            }
+        Expression::If(_, then, els) => {
+            // The result is an error if the condition EBV returns and error
+            infer_expression_type(then, types)
+                | infer_expression_type(els, types)
+                | VariableType::UNDEF
         }
         Expression::Coalesce(inner) => {
             let mut t = VariableType::UNDEF;
@@ -445,23 +425,17 @@ pub struct VariableType {
     pub undef: bool,
     pub named_node: bool,
     pub blank_node: bool,
-    pub string: bool,
-    pub other_literal: bool,
+    pub literal: bool,
     #[cfg(feature = "sparql-12")]
     pub triple: bool,
 }
 
 impl VariableType {
-    pub fn may_be_literal(self) -> bool {
-        self.string || self.other_literal
-    }
-
     pub const ANY: Self = Self {
         undef: true,
         named_node: true,
         blank_node: true,
-        string: true,
-        other_literal: true,
+        literal: true,
         #[cfg(feature = "sparql-12")]
         triple: true,
     };
@@ -469,21 +443,15 @@ impl VariableType {
         undef: false,
         named_node: false,
         blank_node: true,
-        string: false,
-        other_literal: false,
+        literal: false,
         #[cfg(feature = "sparql-12")]
         triple: false,
-    };
-    const STRING: Self = Self {
-        other_literal: false,
-        ..Self::LITERAL
     };
     const LITERAL: Self = Self {
         undef: false,
         named_node: false,
         blank_node: false,
-        string: true,
-        other_literal: true,
+        literal: true,
         #[cfg(feature = "sparql-12")]
         triple: false,
     };
@@ -491,8 +459,7 @@ impl VariableType {
         undef: false,
         named_node: true,
         blank_node: false,
-        string: false,
-        other_literal: false,
+        literal: false,
         #[cfg(feature = "sparql-12")]
         triple: false,
     };
@@ -500,8 +467,7 @@ impl VariableType {
         undef: false,
         named_node: true,
         blank_node: true,
-        string: false,
-        other_literal: false,
+        literal: false,
         #[cfg(feature = "sparql-12")]
         triple: true,
     };
@@ -509,8 +475,7 @@ impl VariableType {
         undef: false,
         named_node: true,
         blank_node: true,
-        string: true,
-        other_literal: true,
+        literal: true,
         #[cfg(feature = "sparql-12")]
         triple: true,
     };
@@ -519,16 +484,14 @@ impl VariableType {
         undef: false,
         named_node: false,
         blank_node: false,
-        string: false,
-        other_literal: false,
+        literal: false,
         triple: true,
     };
     pub const UNDEF: Self = Self {
         undef: true,
         named_node: false,
         blank_node: false,
-        string: false,
-        other_literal: false,
+        literal: false,
         #[cfg(feature = "sparql-12")]
         triple: false,
     };
@@ -542,8 +505,7 @@ impl BitOr for VariableType {
             undef: self.undef || rhs.undef,
             named_node: self.named_node || rhs.named_node,
             blank_node: self.blank_node || rhs.blank_node,
-            string: self.string || rhs.string,
-            other_literal: self.other_literal || rhs.other_literal,
+            literal: self.literal || rhs.literal,
             #[cfg(feature = "sparql-12")]
             triple: self.triple || rhs.triple,
         }
@@ -563,12 +525,9 @@ impl BitAnd for VariableType {
             blank_node: self.blank_node && rhs.blank_node
                 || (self.undef && rhs.blank_node)
                 || (self.blank_node && rhs.undef),
-            string: self.string && rhs.string
-                || (self.undef && rhs.string)
-                || (self.string && rhs.undef),
-            other_literal: self.other_literal && rhs.other_literal
-                || (self.undef && rhs.other_literal)
-                || (self.other_literal && rhs.undef),
+            literal: self.literal && rhs.literal
+                || (self.undef && rhs.literal)
+                || (self.literal && rhs.undef),
             #[cfg(feature = "sparql-12")]
             triple: self.triple && rhs.triple
                 || (self.undef && rhs.triple)

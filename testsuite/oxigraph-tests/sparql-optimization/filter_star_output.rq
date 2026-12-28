@@ -1,7 +1,0 @@
-PREFIX ex: <http://example.com/>
-
-SELECT * WHERE {
-    ?x ex:chapter ?c .
-    { { ?y ex:reason ?r FILTER(?r > 0) } LATERAL { ?y ex:in ?c } }
-    FILTER(?x != ?y)
-}

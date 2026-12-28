@@ -1,7 +1,0 @@
-PREFIX ex: <http://example.com/>
-
-SELECT * WHERE {
-    VALUES ?x { ex:s UNDEF }
-    ?y ex:q10 ?b .
-    FILTER NOT EXISTS { ?x ex:q2 ?y }
-}

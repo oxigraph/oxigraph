@@ -1,5 +1,0 @@
-ASK {
-    VALUES ?phase { "unknown"^^<urn:datatype> }
-    BIND(IF(?phase = "before", <urn:before>, <urn:after>) AS ?g)
-    FILTER(!BOUND(?g))
-}
