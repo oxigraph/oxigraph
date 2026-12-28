@@ -1,0 +1,11 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    ?s ex:left ?x .
+    OPTIONAL {
+        SELECT ?s (COUNT(?y) AS ?n) WHERE {
+            ?s ex:right ?y . ?other ex:right ?y . ?third ex:right ?y
+        } GROUP BY ?s
+    }
+    FILTER(?x < 2)
+}

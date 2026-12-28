@@ -1397,29 +1397,36 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                                 <= hash_join_rows(left_estimate.rows, hash.rows, keys.len())
                                     .saturating_mul(100)
                         };
-                        if use_for_loop {
-                            let right_for_lateral = self.reorder_joins(
+                        let entry = ForLoopInput::new(&left_types, Some(&left));
+                        let mut lookup = if use_for_loop {
+                            let plan = self.reorder_joins(
                                 (*right).clone(),
                                 &left_types,
                                 replan_for_loop_join_right,
                             );
-                            if is_fit_for_for_loop_join(
-                                &right_for_lateral,
+                            is_fit_for_for_loop_join(&plan, input_types, entry).then_some(plan)
+                        } else {
+                            None
+                        };
+                        if lookup.is_none() && !self.use_cost_model && replan_for_loop_join_right {
+                            lookup = self.filtered_optional_lookup(
+                                &right,
                                 input_types,
-                                ForLoopInput::new(&left_types, Some(&left)),
-                            ) {
-                                return QueryExpression::lateral(
-                                    left,
-                                    QueryExpression::left_join(
-                                        QueryExpression::empty_singleton(),
-                                        right_for_lateral,
-                                        expression,
-                                        LeftJoinAlgorithm::HashBuildRightProbeLeft {
-                                            keys: Vec::new(),
-                                        },
-                                    ),
-                                );
-                            }
+                                entry,
+                                left_estimate,
+                                right_estimate,
+                            );
+                        }
+                        if let Some(lookup) = lookup {
+                            return QueryExpression::lateral(
+                                left,
+                                QueryExpression::left_join(
+                                    QueryExpression::empty_singleton(),
+                                    lookup,
+                                    expression,
+                                    LeftJoinAlgorithm::HashBuildRightProbeLeft { keys: Vec::new() },
+                                ),
+                            );
                         }
                     }
                 }
@@ -1521,6 +1528,69 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                 aggregates,
             ),
         }
+    }
+
+    /// Filters are pushed down later and may reduce the number of outer rows.
+    /// Keep existing lookups and replace a hash join only if a lookup is cheaper
+    /// even with the unfiltered left input.
+    #[cfg(feature = "sep-0006")]
+    fn filtered_optional_lookup(
+        &self,
+        right: &QueryExpression,
+        input_types: &VariableTypes,
+        entry: ForLoopInput<'_>,
+        left: Estimate,
+        right_estimate: Estimate,
+    ) -> Option<QueryExpression> {
+        // Compare preliminary plans. Only the selected plan finalizes nested joins.
+        let cost = |pattern: &QueryExpression, types: &VariableTypes| {
+            let plan = self.reorder_joins(pattern.clone(), types, false);
+            estimate(&plan, types, self.statistics)
+        };
+        if let QueryExpression::Project { inner, variables } = right
+            && let QueryExpression::Group { inner: pattern, .. } = inner.as_ref()
+            && matches!(pattern.as_ref(), QueryExpression::Join { .. })
+        {
+            // We do not know the number of groups. Compare the work on the
+            // input alone, without charging for grouping or building a hash table.
+            let input_types = input_types.restricted_to(variables);
+            let left_types = entry.types.restricted_to(variables);
+            let hash = cost(pattern, &input_types);
+            let bound = cost(pattern, &left_types);
+            if !hash.is_data_based
+                || !bound.is_data_based
+                || bound.rows >= hash.rows
+                || bound.for_loop_cost(left.rows) > hash.cost
+            {
+                return None;
+            }
+            let plan = self.reorder_joins((**inner).clone(), &left_types, true);
+            return is_subquery_fit_for_for_loop_join(
+                &plan,
+                &input_types,
+                ForLoopInput {
+                    types: &left_types,
+                    ..entry
+                },
+                true,
+            )
+            .then(|| QueryExpression::project(plan, variables.clone()));
+        }
+        if !left.is_data_based || !right_estimate.is_data_based {
+            return None;
+        }
+        let hash = cost(right, input_types);
+        let bound = cost(right, entry.types);
+        if !hash.is_data_based || !bound.is_data_based {
+            return None;
+        }
+        hash.cheaper_for_loop(
+            left.rows,
+            matches!(entry.left, Some(QueryExpression::Values { .. })),
+            bound,
+        )?;
+        let plan = self.reorder_joins(right.clone(), entry.types, true);
+        is_fit_for_for_loop_join(&plan, input_types, entry).then_some(plan)
     }
 
     fn plan_join_operand(
@@ -2002,6 +2072,7 @@ fn is_fit_for_for_loop_join(
                         types: &entry_types,
                         ..entry
                     },
+                    false,
                 )
         }
         QueryExpression::Join { .. }
@@ -2021,9 +2092,10 @@ fn is_subquery_fit_for_for_loop_join(
     pattern: &QueryExpression,
     input_types: &VariableTypes,
     entry: ForLoopInput<'_>,
+    allow_group_join: bool,
 ) -> bool {
     let entry_types = entry.types;
-    let check = |inner| is_subquery_fit_for_for_loop_join(inner, input_types, entry);
+    let check = |inner| is_subquery_fit_for_for_loop_join(inner, input_types, entry, false);
     match pattern {
         QueryExpression::QuadPattern { .. } | QueryExpression::Path { .. } => {
             is_fit_for_for_loop_join(pattern, input_types, entry)
@@ -2051,17 +2123,16 @@ fn is_subquery_fit_for_for_loop_join(
             variables,
             aggregates,
         } => {
-            // We do not estimate the number of groups yet. Allow an indexed
-            // lookup, but avoid repeating an entire join for each outer row.
+            // Only repeat a join if we compared its cost with and without the group key.
             let scan = if let QueryExpression::Filter { inner: scan, .. } = inner.as_ref() {
                 scan
             } else {
                 inner
             };
-            if !matches!(scan.as_ref(), QueryExpression::QuadPattern { .. }) {
+            if !allow_group_join && !matches!(scan.as_ref(), QueryExpression::QuadPattern { .. }) {
                 return false;
             }
-            // Only keys already bound by the scan can select whole groups.
+            // Only keys already bound by the input can select whole groups.
             // Filling an unbound key could merge two groups.
             let inner_types = infer_query_expression_types(inner, input_types.clone());
             if entry_types

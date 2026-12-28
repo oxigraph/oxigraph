@@ -1,0 +1,7 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    ?s ex:q8 ?x, ?y .
+    OPTIONAL { ?other ex:p ?x }
+    FILTER(?y < 1)
+}
