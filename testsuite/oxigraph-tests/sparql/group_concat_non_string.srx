@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+    <head>
+        <variable name="k"/>
+        <variable name="all"/>
+        <variable name="distinct"/>
+    </head>
+    <results>
+        <result>
+            <binding name="k"><literal>iri</literal></binding>
+            <binding name="all"><literal>http://example.com/a http://example.com/a</literal></binding>
+            <binding name="distinct"><literal>http://example.com/a</literal></binding>
+        </result>
+        <result>
+            <binding name="k"><literal>integer</literal></binding>
+            <binding name="all"><literal>1 1</literal></binding>
+            <binding name="distinct"><literal>1</literal></binding>
+        </result>
+        <result>
+            <binding name="k"><literal>lang</literal></binding>
+            <binding name="all"><literal>a a</literal></binding>
+            <binding name="distinct"><literal>a</literal></binding>
+        </result>
+        <result>
+            <binding name="k"><literal>blank</literal></binding>
+        </result>
+    </results>
+</sparql>

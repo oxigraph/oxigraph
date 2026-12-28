@@ -1,0 +1,9 @@
+SELECT ?k (GROUP_CONCAT(?v) AS ?all) (GROUP_CONCAT(DISTINCT ?v; SEPARATOR=",") AS ?distinct) WHERE {
+  VALUES (?k ?x) {
+    ("iri" <http://example.com/a>) ("iri" <http://example.com/a>)
+    ("integer" 1) ("integer" 1)
+    ("lang" "a"@en) ("lang" "a"@en)
+    ("blank" "a") ("blank" "a")
+  }
+  BIND(IF(?k = "blank", BNODE(), ?x) AS ?v)
+} GROUP BY ?k

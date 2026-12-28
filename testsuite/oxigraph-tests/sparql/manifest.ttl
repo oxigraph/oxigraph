@@ -101,6 +101,7 @@
     :duration_scaling
     :duplicate_from_named
     :duplicate_from_named_empty
+    :group_concat_non_string
     ) .
 
 :iri_in_multiplicity a mf:QueryEvaluationTest ;
@@ -572,3 +573,8 @@
     mf:name "Duration multiplication, division, and subtype ratios" ;
     mf:action [ qt:query <duration_scaling.rq> ] ;
     mf:result <duration_scaling.srx> .
+
+:group_concat_non_string rdf:type mf:QueryEvaluationTest ;
+    mf:name "GROUP_CONCAT uses the string value of IRIs and literals and fails on blank nodes" ;
+    mf:action [ qt:query <group_concat_non_string.rq> ] ;
+    mf:result <group_concat_non_string.srx> .
