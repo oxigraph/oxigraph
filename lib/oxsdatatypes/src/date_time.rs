@@ -1867,6 +1867,9 @@ fn normalize_month(yr: i64, mo: i64) -> Option<(i64, u8)> {
 /// The [normalizeDay](https://www.w3.org/TR/xmlschema11-2/#f-dt-normDa) function
 fn normalize_day(yr: i64, mo: i64, mut da: i64) -> Option<(i64, u8, u8)> {
     let (mut yr, mut mo) = normalize_month(yr, mo)?;
+    // 400 years always contain 146097 days, so we skip whole cycles to avoid a loop linear in da
+    yr = yr.checked_add(da.div_euclid(146_097).checked_mul(400)?)?;
+    da = da.rem_euclid(146_097);
     loop {
         if da <= 0 {
             let (yr2, mo2) = normalize_month(yr, i64::from(mo).checked_sub(1)?)?;
@@ -2324,6 +2327,26 @@ pub struct InvalidTimezoneError {
 mod tests {
     use super::*;
     use std::error::Error;
+    use std::time::{Duration as StdDuration, Instant};
+
+    #[test]
+    fn add_duration_with_months_and_many_days_is_fast() -> Result<(), Box<dyn Error>> {
+        let start = Instant::now();
+        let dt = DateTime::from_str("2000-01-01T00:00:00")?;
+        // 700000 cycles of 400 years
+        let d = Duration::from_str("P1M102267900000D")?;
+        assert_eq!(
+            dt.checked_add_duration(d).map(|r| r.to_string()),
+            Some("280002000-02-01T00:00:00".into())
+        );
+        let d = Duration::from_str("-P1M102267900000D")?;
+        assert_eq!(
+            dt.checked_add_duration(d).map(|r| r.to_string()),
+            Some("-279998001-12-01T00:00:00".into())
+        );
+        assert!(start.elapsed() < StdDuration::from_secs(2));
+        Ok(())
+    }
 
     #[test]
     fn from_str() -> Result<(), ParseDateTimeError> {
