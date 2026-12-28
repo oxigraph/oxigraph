@@ -120,7 +120,8 @@ class PropertyCollectorFactory final : public TablePropertiesCollectorFactory {
 extern "C" {
 
 void oxrocksdb_options_add_table_property_collector(
-    rocksdb_options_t* options, oxrocksdb_table_property_collector_t collector) {
+    rocksdb_options_t* options,
+    oxrocksdb_table_property_collector_t collector) {
   options->rep.table_properties_collector_factories.push_back(
       std::make_shared<PropertyCollectorFactory>(collector));
 }
