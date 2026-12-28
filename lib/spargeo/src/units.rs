@@ -19,8 +19,8 @@
 //! spellings (`meter`, `kilometer`, `square_meter`, `square_kilometer`), so
 //! we line up with Apache Jena's published constants.
 
-use oxrdf::Term;
 use oxrdf::vocab::xsd;
+use spareval::ExpressionTerm;
 
 /// OGC uom IRI root shared by all supported units of measure.
 const OGC_UOM_PREFIX: &str = "http://www.opengis.net/def/uom/OGC/1.0/";
@@ -57,10 +57,12 @@ pub fn area_iri_to_square_meter_factor(iri: &str) -> Option<f64> {
 /// literals but implementations in the wild also pass them as plain
 /// `NamedNode` terms. This helper accepts either shape. Literal terms must
 /// carry the `xsd:anyURI` datatype; any other datatype is rejected.
-pub fn extract_units_iri(term: &Term) -> Option<&str> {
+pub fn extract_units_iri(term: &ExpressionTerm) -> Option<&str> {
     match term {
-        Term::NamedNode(node) => Some(node.as_str()),
-        Term::Literal(literal) if *literal.datatype() == xsd::ANY_URI => Some(literal.value()),
+        ExpressionTerm::NamedNode(node) => Some(node.as_str()),
+        ExpressionTerm::OtherTypedLiteral { value, datatype } if *datatype == xsd::ANY_URI => {
+            Some(value)
+        }
         _ => None,
     }
 }
@@ -69,7 +71,7 @@ pub fn extract_units_iri(term: &Term) -> Option<&str> {
 mod tests {
     #![expect(clippy::expect_used)]
     use super::*;
-    use oxrdf::{Literal as OxLiteral, NamedNode};
+    use oxrdf::NamedNode;
 
     #[test]
     fn metre_is_base_length() {
@@ -169,7 +171,7 @@ mod tests {
     #[test]
     fn extract_units_iri_from_named_node() {
         let node = NamedNode::new_unchecked("http://www.opengis.net/def/uom/OGC/1.0/metre");
-        let term = Term::NamedNode(node);
+        let term = ExpressionTerm::NamedNode(node);
         assert_eq!(
             extract_units_iri(&term),
             Some("http://www.opengis.net/def/uom/OGC/1.0/metre")
@@ -178,11 +180,10 @@ mod tests {
 
     #[test]
     fn extract_units_iri_from_any_uri_literal() {
-        let lit = OxLiteral::new_typed_unchecked(
-            "http://www.opengis.net/def/uom/OGC/1.0/kilometre",
-            xsd::ANY_URI,
-        );
-        let term = Term::Literal(lit);
+        let term = ExpressionTerm::OtherTypedLiteral {
+            value: "http://www.opengis.net/def/uom/OGC/1.0/kilometre".into(),
+            datatype: xsd::ANY_URI,
+        };
         assert_eq!(
             extract_units_iri(&term),
             Some("http://www.opengis.net/def/uom/OGC/1.0/kilometre")
@@ -190,17 +191,9 @@ mod tests {
     }
 
     #[test]
-    fn extract_units_iri_rejects_simple_literal() {
-        let lit = "http://www.opengis.net/def/uom/OGC/1.0/metre".into();
-        assert!(extract_units_iri(&Term::Literal(lit)).is_none());
-    }
-
-    #[test]
-    fn extract_units_iri_rejects_string_typed_literal() {
-        let lit = OxLiteral::new_typed_unchecked(
-            "http://www.opengis.net/def/uom/OGC/1.0/metre",
-            xsd::STRING,
-        );
-        assert!(extract_units_iri(&Term::Literal(lit)).is_none());
+    fn extract_units_iri_rejects_string_literal() {
+        let term =
+            ExpressionTerm::StringLiteral("http://www.opengis.net/def/uom/OGC/1.0/metre".into());
+        assert!(extract_units_iri(&term).is_none());
     }
 }

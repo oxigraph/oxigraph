@@ -9,7 +9,7 @@ spargeo
 
 spargeo is a partial [GeoSPARQL 1.1](https://docs.ogc.org/is/22-047r1/22-047r1.html) implementation for Oxigraph.
 
-Its entry point is the [`GEOSPARQL_EXTENSION_FUNCTIONS`] constant that lists GeoSPARQL extension functions ready to be registered in spargebra or oxigraph query evaluators.
+Its entry point is the [`register_geosparql`] function that registers the GeoSPARQL extension functions in a [`spareval::QueryEvaluator`].
 
 Current scope covers the three OGC Simple Features, Egenhofer, and RCC8 topology families, the planar boolean set operations (intersection, union, difference, symmetric difference), the DE-9IM `relate` tester, the topological accessor functions (`dimension`, `coordinateDimension`, `spatialDimension`, `isEmpty`, `isSimple`), the `envelope`, `convexHull`, and `centroid` constructors, the `asGeoJSON` serialiser, and partial metric functions (`area`, `length`, `perimeter`, `distance`). WKT and GeoJSON inputs support XY coordinates in CRS84. Inputs with extra coordinate ordinates raise an expression error. Geometry constructors and set operations return the datatype of the first geometry argument. No aggregate or transformation functions. No GML, KML, DGGS literals. No query rewrite extension.
 

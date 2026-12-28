@@ -1829,7 +1829,23 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 expr,
                 scalarvals,
             } => {
-                if *name == sparql::AGG_COUNT {
+                if let Some(function) = self.custom_aggregate_functions.get(name) {
+                    let evaluator =
+                        self.expression_evaluator(expr, encoded_variables, stat_children)?;
+                    let function = Arc::clone(function);
+                    if *distinct {
+                        Box::new(move || AccumulatorWrapper::DistinctExpression {
+                            evaluator: Rc::clone(&evaluator),
+                            seen: FxHashSet::default(),
+                            accumulator: Some(function()),
+                        })
+                    } else {
+                        Box::new(move || AccumulatorWrapper::Expression {
+                            evaluator: Rc::clone(&evaluator),
+                            accumulator: Some(function()),
+                        })
+                    }
+                } else if *name == sparql::AGG_COUNT {
                     if let Some(evaluator) =
                         self.internal_expression_evaluator(expr, encoded_variables, stat_children)?
                     {
@@ -1946,22 +1962,6 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                             accumulator: Some(Box::new(GroupConcatAccumulator::new(Rc::clone(
                                 &separator,
                             )))),
-                        })
-                    }
-                } else if let Some(function) = self.custom_aggregate_functions.get(name) {
-                    let evaluator =
-                        self.expression_evaluator(expr, encoded_variables, stat_children)?;
-                    let function = Arc::clone(function);
-                    if *distinct {
-                        Box::new(move || AccumulatorWrapper::DistinctExpression {
-                            evaluator: Rc::clone(&evaluator),
-                            seen: FxHashSet::default(),
-                            accumulator: Some(Box::new(CustomAccumulator(function()))),
-                        })
-                    } else {
-                        Box::new(move || AccumulatorWrapper::Expression {
-                            evaluator: Rc::clone(&evaluator),
-                            accumulator: Some(Box::new(CustomAccumulator(function()))),
                         })
                     }
                 } else {
@@ -2316,12 +2316,12 @@ enum AccumulatorWrapper<'a, T> {
     },
     Expression {
         evaluator: ExpressionEvaluator<'a, InternalTuple<T>, ExpressionTerm, QueryEvaluationError>,
-        accumulator: Option<Box<dyn Accumulator>>,
+        accumulator: Option<Box<dyn AggregateFunctionAccumulator>>,
     },
     DistinctExpression {
         seen: FxHashSet<ExpressionTerm>,
         evaluator: ExpressionEvaluator<'a, InternalTuple<T>, ExpressionTerm, QueryEvaluationError>,
-        accumulator: Option<Box<dyn Accumulator>>,
+        accumulator: Option<Box<dyn AggregateFunctionAccumulator>>,
     },
 }
 
@@ -2433,12 +2433,6 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
     }
 }
 
-trait Accumulator {
-    fn accumulate(&mut self, element: ExpressionTerm);
-
-    fn finish(&mut self) -> Option<ExpressionTerm>;
-}
-
 struct SumAccumulator {
     sum: Option<ExpressionTerm>,
 }
@@ -2451,7 +2445,7 @@ impl Default for SumAccumulator {
     }
 }
 
-impl Accumulator for SumAccumulator {
+impl AggregateFunctionAccumulator for SumAccumulator {
     fn accumulate(&mut self, element: ExpressionTerm) {
         let Some(sum) = &self.sum else {
             return;
@@ -2488,7 +2482,7 @@ struct AvgAccumulator {
     count: i64,
 }
 
-impl Accumulator for AvgAccumulator {
+impl AggregateFunctionAccumulator for AvgAccumulator {
     fn accumulate(&mut self, element: ExpressionTerm) {
         self.sum.accumulate(element);
         self.count += 1;
@@ -2525,7 +2519,7 @@ struct MinAccumulator {
     min: Option<Option<ExpressionTerm>>,
 }
 
-impl Accumulator for MinAccumulator {
+impl AggregateFunctionAccumulator for MinAccumulator {
     fn accumulate(&mut self, element: ExpressionTerm) {
         if let Some(min) = &self.min {
             if cmp_terms(Some(&element), min.as_ref()) == Ordering::Less {
@@ -2547,7 +2541,7 @@ struct MaxAccumulator {
     max: Option<Option<ExpressionTerm>>,
 }
 
-impl Accumulator for MaxAccumulator {
+impl AggregateFunctionAccumulator for MaxAccumulator {
     fn accumulate(&mut self, element: ExpressionTerm) {
         if let Some(max) = &self.max {
             if cmp_terms(Some(&element), max.as_ref()) == Ordering::Greater {
@@ -2579,7 +2573,7 @@ impl GroupConcatAccumulator {
     }
 }
 
-impl Accumulator for GroupConcatAccumulator {
+impl AggregateFunctionAccumulator for GroupConcatAccumulator {
     fn accumulate(&mut self, element: ExpressionTerm) {
         let Some(concat) = self.concat.as_mut() else {
             return;
@@ -2606,18 +2600,6 @@ impl Accumulator for GroupConcatAccumulator {
         self.concat
             .take()
             .map(|result| ExpressionTerm::StringLiteral(result.into()))
-    }
-}
-
-struct CustomAccumulator(Box<dyn AggregateFunctionAccumulator + Send + Sync>);
-
-impl Accumulator for CustomAccumulator {
-    fn accumulate(&mut self, element: ExpressionTerm) {
-        self.0.accumulate(element.into())
-    }
-
-    fn finish(&mut self) -> Option<ExpressionTerm> {
-        Some(self.0.finish()?.into())
     }
 }
 

@@ -9,11 +9,11 @@ mod units;
 
 pub mod vocab;
 
-use crate::parse::{CRS84_URI, extract_argument, geometry_to_term, result_to_geojson_literal};
+use crate::parse::{CRS84_URI, extract_argument, geometry_to_term, result_to_geojson};
 use crate::units::{
     area_iri_to_square_meter_factor, extract_units_iri, length_iri_to_meter_factor,
 };
-use crate::vocab::geosparql_functions;
+use crate::vocab::{geosparql, geosparql_functions};
 use geo::algorithm::Validation;
 use geo::bool_ops::OpType;
 use geo::coordinate_position::CoordPos;
@@ -23,11 +23,23 @@ use geo::{
     BooleanOps, BoundingRect, Centroid, ConvexHull, Distance, GeodesicArea, Geometry,
     HasDimensions, Haversine, Length, MultiPolygon, Polygon, Relate,
 };
+use oxrdf::NamedNode;
 use oxrdf::vocab::xsd;
-use oxrdf::{Literal, NamedNode, Term};
+use spareval::{ExpressionTerm, QueryEvaluator};
+
+/// Register the GeoSPARQL functions to the given [`QueryEvaluator`].
+pub fn register_geosparql(mut evaluator: QueryEvaluator) -> QueryEvaluator {
+    for (name, implementation) in GEOSPARQL_EXTENSION_FUNCTIONS {
+        evaluator = evaluator.with_custom_function(name.clone(), *implementation);
+    }
+    evaluator
+}
 
 /// GeoSPARQL functions in name and implementation pairs.
-pub const GEOSPARQL_EXTENSION_FUNCTIONS: &[(NamedNode, fn(&[Term]) -> Option<Term>)] = &[
+const GEOSPARQL_EXTENSION_FUNCTIONS: &[(
+    NamedNode,
+    fn(&[ExpressionTerm]) -> Option<ExpressionTerm>,
+)] = &[
     (geosparql_functions::AREA, geof_area),
     (geosparql_functions::AS_GEO_JSON, geof_as_geojson),
     (geosparql_functions::CENTROID, geof_centroid),
@@ -80,17 +92,19 @@ pub const GEOSPARQL_EXTENSION_FUNCTIONS: &[(NamedNode, fn(&[Term]) -> Option<Ter
 ];
 
 /// <http://www.opengis.net/def/function/geosparql/area>.
-fn geof_area(args: &[Term]) -> Option<Term> {
+fn geof_area(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     let [geometry, units] = args else {
         return None;
     };
     let factor = area_iri_to_square_meter_factor(extract_units_iri(units)?)?;
     let square_metres = extract_argument(geometry)?.geodesic_area_unsigned();
-    Some(Literal::from(square_metres / factor).into())
+    Some(ExpressionTerm::DoubleLiteral(
+        (square_metres / factor).into(),
+    ))
 }
 
 /// <http://www.opengis.net/def/function/geosparql/distance>.
-fn geof_distance(args: &[Term]) -> Option<Term> {
+fn geof_distance(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     let [left, right, units] = args else {
         return None;
     };
@@ -102,12 +116,12 @@ fn geof_distance(args: &[Term]) -> Option<Term> {
         return None;
     };
     let metres = Haversine.distance(left, right);
-    Some(Literal::from(metres / factor).into())
+    Some(ExpressionTerm::DoubleLiteral((metres / factor).into()))
 }
 
 /// <http://www.opengis.net/def/function/geosparql/length>.
 /// <http://www.opengis.net/def/function/geosparql/perimeter>.
-fn geof_length(args: &[Term]) -> Option<Term> {
+fn geof_length(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     let [geometry, units] = args else {
         return None;
     };
@@ -123,11 +137,11 @@ fn geof_length(args: &[Term]) -> Option<Term> {
         Geometry::Point(_) | Geometry::MultiPoint(_) => 0.,
         Geometry::GeometryCollection(_) => return None,
     };
-    Some(Literal::from(metres / factor).into())
+    Some(ExpressionTerm::DoubleLiteral((metres / factor).into()))
 }
 
 /// <http://www.opengis.net/def/function/geosparql/envelope>.
-fn geof_envelope(args: &[Term]) -> Option<Term> {
+fn geof_envelope(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     let [arg] = args else {
         return None;
     };
@@ -137,7 +151,7 @@ fn geof_envelope(args: &[Term]) -> Option<Term> {
 }
 
 /// <http://www.opengis.net/def/function/geosparql/centroid>.
-fn geof_centroid(args: &[Term]) -> Option<Term> {
+fn geof_centroid(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     let [arg] = args else {
         return None;
     };
@@ -147,7 +161,7 @@ fn geof_centroid(args: &[Term]) -> Option<Term> {
 }
 
 /// <http://www.opengis.net/def/function/geosparql/convexHull>.
-fn geof_convex_hull(args: &[Term]) -> Option<Term> {
+fn geof_convex_hull(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     let [arg] = args else {
         return None;
     };
@@ -157,34 +171,37 @@ fn geof_convex_hull(args: &[Term]) -> Option<Term> {
 }
 
 /// <http://www.opengis.net/def/function/geosparql/getSRID>.
-fn geof_get_srid(args: &[Term]) -> Option<Term> {
+fn geof_get_srid(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     let [arg] = args else {
         return None;
     };
     extract_argument(arg)?;
-    Some(Literal::new_typed_unchecked(CRS84_URI, xsd::ANY_URI).into())
+    Some(ExpressionTerm::OtherTypedLiteral {
+        value: CRS84_URI.into(),
+        datatype: xsd::ANY_URI,
+    })
 }
 
 /// <http://www.opengis.net/def/function/geosparql/isEmpty>.
-fn geof_is_empty(args: &[Term]) -> Option<Term> {
+fn geof_is_empty(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     let [arg] = args else {
         return None;
     };
     let geom = extract_argument(arg)?;
-    Some(Literal::from(geom.is_empty()).into())
+    Some(geom.is_empty().into())
 }
 
 /// <http://www.opengis.net/def/function/geosparql/isSimple>.
-fn geof_is_simple(args: &[Term]) -> Option<Term> {
+fn geof_is_simple(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     let [arg] = args else {
         return None;
     };
     let geom = extract_argument(arg)?;
-    Some(Literal::from(geom.is_valid()).into())
+    Some(geom.is_valid().into())
 }
 
 /// <http://www.opengis.net/def/function/geosparql/dimension>.
-fn geof_dimension(args: &[Term]) -> Option<Term> {
+fn geof_dimension(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     let [arg] = args else {
         return None;
     };
@@ -194,26 +211,29 @@ fn geof_dimension(args: &[Term]) -> Option<Term> {
         Dimensions::OneDimensional => 1,
         Dimensions::TwoDimensional => 2,
     };
-    Some(Literal::from(dimension).into())
+    Some(ExpressionTerm::IntegerLiteral(dimension.into()))
 }
 
 /// <http://www.opengis.net/def/function/geosparql/coordinateDimension>.
 /// <http://www.opengis.net/def/function/geosparql/spatialDimension>.
-fn geof_coordinate_dimension(args: &[Term]) -> Option<Term> {
+fn geof_coordinate_dimension(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     let [arg] = args else {
         return None;
     };
     extract_argument(arg)?;
-    Some(Literal::from(2_i64).into())
+    Some(ExpressionTerm::IntegerLiteral(2_i64.into()))
 }
 
 /// <http://www.opengis.net/def/function/geosparql/asGeoJSON>.
-fn geof_as_geojson(args: &[Term]) -> Option<Term> {
+fn geof_as_geojson(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     let [arg] = args else {
         return None;
     };
     let geom = extract_argument(arg)?;
-    Some(result_to_geojson_literal(&geom).into())
+    Some(ExpressionTerm::OtherTypedLiteral {
+        value: result_to_geojson(&geom),
+        datatype: geosparql::GEO_JSON_LITERAL,
+    })
 }
 
 /// Extract a `Polygon` or `MultiPolygon` as a `MultiPolygon` for boolean
@@ -227,26 +247,26 @@ fn as_multi_polygon(geom: Geometry) -> Option<MultiPolygon> {
 }
 
 /// <http://www.opengis.net/def/function/geosparql/intersection>.
-fn geof_intersection(args: &[Term]) -> Option<Term> {
+fn geof_intersection(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     polygon_operation(args, OpType::Intersection)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/union>.
-fn geof_union(args: &[Term]) -> Option<Term> {
+fn geof_union(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     polygon_operation(args, OpType::Union)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/difference>.
-fn geof_difference(args: &[Term]) -> Option<Term> {
+fn geof_difference(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     polygon_operation(args, OpType::Difference)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/symDifference>.
-fn geof_sym_difference(args: &[Term]) -> Option<Term> {
+fn geof_sym_difference(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     polygon_operation(args, OpType::Xor)
 }
 
-fn polygon_operation(args: &[Term], operation: OpType) -> Option<Term> {
+fn polygon_operation(args: &[ExpressionTerm], operation: OpType) -> Option<ExpressionTerm> {
     let [left, right] = args else {
         return None;
     };
@@ -256,11 +276,11 @@ fn polygon_operation(args: &[Term], operation: OpType) -> Option<Term> {
 }
 
 /// <http://www.opengis.net/def/function/geosparql/relate>.
-fn geof_relate(args: &[Term]) -> Option<Term> {
-    let [geometries @ .., Term::Literal(pattern)] = args else {
+fn geof_relate(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
+    let [geometries @ .., ExpressionTerm::StringLiteral(pattern)] = args else {
         return None;
     };
-    match_relation(geometries, pattern.value())
+    match_relation(geometries, pattern)
 }
 
 fn polygon_perimeter(p: &Polygon) -> f64 {
@@ -268,22 +288,22 @@ fn polygon_perimeter(p: &Polygon) -> f64 {
 }
 
 /// <http://www.opengis.net/def/function/geosparql/ehCovers>.
-fn geof_eh_covers(args: &[Term]) -> Option<Term> {
+fn geof_eh_covers(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     match_relation(args, "T*TFT*FF*")
 }
 
 /// <http://www.opengis.net/def/function/geosparql/ehCoveredBy>.
-fn geof_eh_covered_by(args: &[Term]) -> Option<Term> {
+fn geof_eh_covered_by(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     match_relation(args, "TFF*TFT**")
 }
 
 /// <http://www.opengis.net/def/function/geosparql/ehInside>.
-fn geof_eh_inside(args: &[Term]) -> Option<Term> {
+fn geof_eh_inside(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     match_relation(args, "TFF*FFT**")
 }
 
 /// <http://www.opengis.net/def/function/geosparql/ehContains>.
-fn geof_eh_contains(args: &[Term]) -> Option<Term> {
+fn geof_eh_contains(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     match_relation(args, "T*TFF*FF*")
 }
 
@@ -292,86 +312,86 @@ fn boundaries_touch(matrix: &IntersectionMatrix) -> bool {
 }
 
 /// <http://www.opengis.net/def/function/geosparql/rcc8tpp>.
-fn geof_rcc8_tpp(args: &[Term]) -> Option<Term> {
+fn geof_rcc8_tpp(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     evaluate_relation(args, |m| {
         m.is_coveredby() && !m.is_equal_topo() && boundaries_touch(m)
     })
 }
 
 /// <http://www.opengis.net/def/function/geosparql/rcc8ntpp>.
-fn geof_rcc8_ntpp(args: &[Term]) -> Option<Term> {
+fn geof_rcc8_ntpp(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     evaluate_relation(args, |m| {
         m.is_coveredby() && !m.is_equal_topo() && !boundaries_touch(m)
     })
 }
 
 /// <http://www.opengis.net/def/function/geosparql/rcc8tppi>.
-fn geof_rcc8_tppi(args: &[Term]) -> Option<Term> {
+fn geof_rcc8_tppi(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     evaluate_relation(args, |m| {
         m.is_covers() && !m.is_equal_topo() && boundaries_touch(m)
     })
 }
 
 /// <http://www.opengis.net/def/function/geosparql/rcc8ntppi>.
-fn geof_rcc8_ntppi(args: &[Term]) -> Option<Term> {
+fn geof_rcc8_ntppi(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     evaluate_relation(args, |m| {
         m.is_covers() && !m.is_equal_topo() && !boundaries_touch(m)
     })
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfEquals>.
-fn geof_sf_equals(args: &[Term]) -> Option<Term> {
+fn geof_sf_equals(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     evaluate_relation(args, IntersectionMatrix::is_equal_topo)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfDisjoint>.
-fn geof_sf_disjoint(args: &[Term]) -> Option<Term> {
+fn geof_sf_disjoint(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     evaluate_relation(args, IntersectionMatrix::is_disjoint)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfIntersects>.
-fn geof_sf_intersects(args: &[Term]) -> Option<Term> {
+fn geof_sf_intersects(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     evaluate_relation(args, IntersectionMatrix::is_intersects)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfTouches>.
-fn geof_sf_touches(args: &[Term]) -> Option<Term> {
+fn geof_sf_touches(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     evaluate_relation(args, IntersectionMatrix::is_touches)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfCrosses>.
-fn geof_sf_crosses(args: &[Term]) -> Option<Term> {
+fn geof_sf_crosses(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     evaluate_relation(args, IntersectionMatrix::is_crosses)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfWithin>.
-fn geof_sf_within(args: &[Term]) -> Option<Term> {
+fn geof_sf_within(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     evaluate_relation(args, IntersectionMatrix::is_within)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfContains>.
-fn geof_sf_contains(args: &[Term]) -> Option<Term> {
+fn geof_sf_contains(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     evaluate_relation(args, IntersectionMatrix::is_contains)
 }
 
 /// <http://www.opengis.net/def/function/geosparql/sfOverlaps>.
-fn geof_sf_overlaps(args: &[Term]) -> Option<Term> {
+fn geof_sf_overlaps(args: &[ExpressionTerm]) -> Option<ExpressionTerm> {
     evaluate_relation(args, IntersectionMatrix::is_overlaps)
 }
 
 fn evaluate_relation(
-    args: &[Term],
+    args: &[ExpressionTerm],
     predicate: impl FnOnce(&IntersectionMatrix) -> bool,
-) -> Option<Term> {
-    Some(Literal::from(predicate(&intersection_matrix(args)?)).into())
+) -> Option<ExpressionTerm> {
+    Some(predicate(&intersection_matrix(args)?).into())
 }
 
-fn match_relation(args: &[Term], pattern: &str) -> Option<Term> {
+fn match_relation(args: &[ExpressionTerm], pattern: &str) -> Option<ExpressionTerm> {
     let matches = intersection_matrix(args)?.matches(pattern).ok()?;
-    Some(Literal::from(matches).into())
+    Some(matches.into())
 }
 
-fn intersection_matrix(args: &[Term]) -> Option<IntersectionMatrix> {
+fn intersection_matrix(args: &[ExpressionTerm]) -> Option<IntersectionMatrix> {
     let [left, right] = args else {
         return None;
     };

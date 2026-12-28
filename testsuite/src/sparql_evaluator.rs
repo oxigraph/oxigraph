@@ -22,6 +22,7 @@ use spareval::{DefaultServiceHandler, QueryEvaluationError, QueryEvaluator, Quer
 use spargebra::SparqlParser;
 use spargebra::algebra::QueryExpression;
 use spargebra::query::{Query, SelectQuery};
+use spargeo::register_geosparql;
 use sparopt::{Optimizer, Precision, Statistics};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -172,7 +173,7 @@ fn evaluate_evaluation_test(test: &Test) -> Result<()> {
         .parse_query(&read_file_to_string(query_file)?)
         .context("Failure to parse query")?;
 
-    let evaluator = QueryEvaluator::new()
+    let evaluator = register_geosparql(QueryEvaluator::new())
         .with_default_service_handler(StaticServiceHandler::new(&test.service_data)?);
 
     let expected_results = load_sparql_query_result(test.result.as_ref().unwrap())
@@ -322,9 +323,11 @@ impl DefaultServiceHandler for StaticServiceHandler {
             )))
         })?;
 
-        let evaluator = QueryEvaluator::new().with_default_service_handler(StaticServiceHandler {
-            services: Arc::clone(&self.services),
-        });
+        let evaluator = register_geosparql(QueryEvaluator::new()).with_default_service_handler(
+            StaticServiceHandler {
+                services: Arc::clone(&self.services),
+            },
+        );
         let QueryResults::Solutions(iter) = evaluator
             .prepare(
                 &SelectQuery {
