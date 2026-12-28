@@ -1,0 +1,11 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    ?x ex:q8 ?a .
+    ?y ex:q10 ?b .
+    FILTER NOT EXISTS { ?x ex:q2 ?y }
+    BIND(?a + ?b AS ?sum)
+    FILTER(?a < ?b)
+    BIND(REPLACE(STR(?a), "^0", "") AS ?first)
+    BIND(STR(?b) AS ?second)
+}

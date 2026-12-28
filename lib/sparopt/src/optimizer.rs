@@ -657,7 +657,7 @@ impl Optimizer {
                     .into_iter()
                     .partition(|filter| filter.used_variables().contains(&variable));
                 if !final_filters.is_empty()
-                    && let Some(target) = filtered_bind_input(
+                    && let Some(target) = bind_input(
                         &mut inner,
                         &variable,
                         &expression,
@@ -1673,8 +1673,24 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                     );
                 }
             }
+            QueryExpression::Extend {
+                inner,
+                variable,
+                expression,
+            } => {
+                self.rewrite_filtered_joins(inner, input_types);
+                if let Some(target) =
+                    self.product_bind_input(inner, variable, expression, input_types)
+                {
+                    *target = QueryExpression::extend(
+                        std::mem::replace(target, QueryExpression::empty()),
+                        variable.clone(),
+                        std::mem::replace(expression, true.into()),
+                    );
+                    *pattern = std::mem::replace(inner.as_mut(), QueryExpression::empty());
+                }
+            }
             QueryExpression::Graph { inner, .. }
-            | QueryExpression::Extend { inner, .. }
             | QueryExpression::OrderBy { inner, .. }
             | QueryExpression::Distinct { inner }
             | QueryExpression::Reduced { inner }
@@ -1683,6 +1699,74 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                 self.rewrite_filtered_joins(inner, input_types)
             }
         }
+    }
+
+    /// Compute a BIND once per input row if we expect to reuse it across pairs.
+    fn product_bind_input<'a>(
+        &self,
+        mut inner: &'a mut QueryExpression,
+        variable: &Variable,
+        expression: &Expression,
+        input_types: &dyn Fn() -> VariableTypes,
+    ) -> Option<&'a mut QueryExpression> {
+        if !matches!(expression, Expression::FunctionCall(_, _)) {
+            return None;
+        }
+        // Do not expose the new binding to a correlated EXISTS or change
+        // a filter, another BIND or the compatibility check of a MINUS.
+        let can_cross = |expr: &Expression| {
+            let mut used = false;
+            expr.lookup_used_variables(&mut |v| used |= v == variable);
+            !used && !does_contain_exists(expr)
+        };
+        let mut filters = Vec::new();
+        loop {
+            match inner {
+                QueryExpression::Filter {
+                    inner: child,
+                    expression: filter,
+                } => {
+                    if !can_cross(filter) {
+                        return None;
+                    }
+                    filters.push(filter);
+                    inner = child;
+                }
+                QueryExpression::Extend {
+                    inner: child,
+                    expression: bind,
+                    variable: bound,
+                } => {
+                    if bound == variable || !can_cross(bind) {
+                        return None;
+                    }
+                    inner = child;
+                }
+                QueryExpression::Minus { left, right, .. } => {
+                    if uses_variable(right, variable) {
+                        return None;
+                    }
+                    inner = left;
+                }
+                QueryExpression::Join {
+                    algorithm: JoinAlgorithm::HashBuildLeftProbeRight { keys },
+                    ..
+                } if keys.is_empty() => break,
+                _ => return None,
+            }
+        }
+        let input_types = input_types();
+        let pairs = estimate(inner, &input_types, self.statistics);
+        if !pairs.is_data_based {
+            return None;
+        }
+        // Apply the filters in evaluation order, as in estimate_plan.
+        let mut rows = pairs.rows;
+        for filter in filters.into_iter().rev() {
+            rows = estimate_filtered_rows(rows, filter);
+        }
+        let target = bind_input(inner, variable, expression, &[], &input_types)?;
+        (estimate(target, &input_types, self.statistics).rows < rows).then_some(target)
     }
 
     /// Replace the eligible NOT EXISTS conjuncts with a MINUS per set of keys.
@@ -2563,7 +2647,7 @@ fn can_path_match_zero_length(path: &PropertyPathExpression) -> bool {
 }
 
 /// Find a join input that provides all variables needed by both the BIND and its filters.
-fn filtered_bind_input<'a>(
+fn bind_input<'a>(
     inner: &'a mut QueryExpression,
     variable: &Variable,
     expression: &Expression,
@@ -2587,6 +2671,10 @@ fn filtered_bind_input<'a>(
                 inputs.insert(v);
             }
         });
+    }
+    if filters.is_empty() && inputs.iter().all(|v| !input_types.get(v).undef) {
+        // No input from either side of the join.
+        return None;
     }
     let has_inputs = |pattern: &QueryExpression| {
         let types = infer_query_expression_types(pattern, input_types.clone());

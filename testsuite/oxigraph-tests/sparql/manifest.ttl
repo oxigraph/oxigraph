@@ -24,6 +24,7 @@
     :values_in_filter_not_exists
     :not_exists_pairs
     :not_exists_pairs_filter
+    :pair_bind
     :subquery_in_filter_not_exists
     :cmp_langString
     :if_unbound_comparison
@@ -274,6 +275,11 @@
 :not_exists_pairs_filter a mf:QueryEvaluationTest ;
     mf:name "An inner FILTER uses the bindings of the current pair" ;
     mf:action [ qt:query <not_exists_pairs_filter.rq> ; qt:data <not_exists_pairs.ttl> ] ;
+    mf:result <true.srx> .
+
+:pair_bind a mf:QueryEvaluationTest ;
+    mf:name "A failed BIND leaves its target unbound and preserves duplicate pairs" ;
+    mf:action [ qt:query <pair_bind.rq> ] ;
     mf:result <true.srx> .
 
 :subquery_in_filter_not_exists rdf:type mf:QueryEvaluationTest ;

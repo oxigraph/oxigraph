@@ -126,6 +126,12 @@
     :filter_star_lookup
     :filter_pairs
     :filter_pairs_bind
+    :pair_bind
+    :pair_bind_volatile
+    :pair_bind_unbound
+    :pair_bind_selective
+    :pair_bind_scope
+    :pair_bind_no_statistics
     :filter_pairs_lateral
     :filter_pairs_unbound
     :filter_pairs_small
@@ -713,6 +719,36 @@
     mf:name "Reuse exclusions after pushing a filter through BIND and keep the comparison" ;
     mf:action [ qt:query <filter_pairs_bind_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
     mf:result <filter_pairs_bind_output.rq> .
+
+:pair_bind a ox:QueryOptimizationTest ;
+    mf:name "Compute each BIND on its own input before comparing and excluding pairs" ;
+    mf:action [ qt:query <pair_bind.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <pair_bind_output.rq> .
+
+:pair_bind_volatile a ox:QueryOptimizationTest ;
+    mf:name "Keep volatile functions and unknown functions per pair" ;
+    mf:action [ qt:query <pair_bind_volatile.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <pair_bind_volatile.rq> .
+
+:pair_bind_unbound a ox:QueryOptimizationTest ;
+    mf:name "Do not move a BIND if its input can be unbound" ;
+    mf:action [ qt:query <pair_bind_unbound.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <pair_bind_unbound.rq> .
+
+:pair_bind_selective a ox:QueryOptimizationTest ;
+    mf:name "A selective comparison leaves fewer pairs than input rows" ;
+    mf:action [ qt:query <pair_bind_selective.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <pair_bind_selective.rq> .
+
+:pair_bind_scope a ox:QueryOptimizationTest ;
+    mf:name "Keep a BIND after MINUS if its target occurs on the right" ;
+    mf:action [ qt:query <pair_bind_scope.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <pair_bind_scope.rq> .
+
+:pair_bind_no_statistics a ox:QueryOptimizationTest ;
+    mf:name "Without statistics keep BIND after the pair filter" ;
+    mf:action <pair_bind.rq> ;
+    mf:result <pair_bind_no_statistics.rq> .
 
 :filter_pairs_lateral a ox:QueryOptimizationTest ;
     mf:name "A filter lifted above LATERAL still excludes pairs on its right side" ;

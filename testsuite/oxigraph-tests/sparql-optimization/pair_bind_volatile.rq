@@ -1,0 +1,8 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    ?x ex:q8 ?a .
+    ?y ex:q10 ?b .
+    BIND(CONCAT(STR(?a), STRUUID()) AS ?id)
+    BIND(ex:custom(?b) AS ?value)
+}
