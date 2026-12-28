@@ -850,10 +850,15 @@ impl Store {
 
     /// Recomputes the statistics used to estimate SPARQL join sizes.
     ///
-    /// Scans a snapshot of the on-disk indexes. Further writes can make the estimates stale.
-    /// The summary holds one entry per distinct predicate and per `rdf:type` class
-    /// for the default graph and for all named graphs combined.
-    /// A writable store saves the summary for subsequent opens. A read-only store keeps it in memory.
+    /// RocksDB collects statistics as it writes table files during bulk loads, flushes
+    /// and compactions. The optimizer combines these statistics automatically. Estimates
+    /// may omit buffered writes or count multiple versions of a key until compaction.
+    ///
+    /// On a writable store this method flushes buffered writes and merges the table
+    /// statistics. If some files lack statistics or still contain deletion markers,
+    /// it scans a snapshot of the indexes and saves the resulting summary instead.
+    /// A read-only store keeps the summary in memory and also falls back to a scan
+    /// if it recovered unflushed writes from the write-ahead log.
     /// In-memory stores already estimate sizes from their indexes.
     #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
     pub fn update_statistics(&self) -> Result<(), StorageError> {
