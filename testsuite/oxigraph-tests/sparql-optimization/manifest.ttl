@@ -123,6 +123,8 @@
     :filter_star
     :filter_star_lookup
     :filter_pairs
+    :filter_pairs_bind
+    :filter_pairs_lateral
     :filter_pairs_unbound
     :filter_pairs_small
     :filter_pairs_no_statistics
@@ -694,6 +696,16 @@
     mf:name "Build a single exclusion table for pairs of bound keys" ;
     mf:action [ qt:query <filter_pairs_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
     mf:result <filter_pairs_output.rq> .
+
+:filter_pairs_bind a ox:QueryOptimizationTest ;
+    mf:name "Reuse exclusions after pushing a filter through BIND and keep the comparison" ;
+    mf:action [ qt:query <filter_pairs_bind_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_pairs_bind_output.rq> .
+
+:filter_pairs_lateral a ox:QueryOptimizationTest ;
+    mf:name "A filter lifted above LATERAL still excludes pairs on its right side" ;
+    mf:action [ qt:query <filter_pairs_lateral_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_pairs_lateral_output.rq> .
 
 :filter_pairs_unbound a ox:QueryOptimizationTest ;
     mf:name "A variable that can be unbound is not a pair key" ;
