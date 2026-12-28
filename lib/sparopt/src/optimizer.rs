@@ -44,7 +44,9 @@ impl Optimizer {
             use_cost_model: true,
         };
         let query_expression = planner.reorder_joins(query_expression, &input_types, true);
-        Self::push_filters(query_expression, Vec::new(), &input_types, &planner)
+        let mut query_expression = Self::push_filters(query_expression, Vec::new(), &input_types);
+        planner.rewrite_filtered_joins(&mut query_expression, &VariableTypes::default);
+        query_expression
     }
 
     /// Normalize the pattern, discarding any join ordering information
@@ -501,11 +503,7 @@ impl Optimizer {
         query_expression: QueryExpression,
         mut filters: Vec<Expression>,
         input_types: &VariableTypes,
-        planner: &JoinReorderer<'_, impl Statistics + ?Sized>,
     ) -> QueryExpression {
-        let push = |pattern, filters, types: &VariableTypes| {
-            Self::push_filters(pattern, filters, types, planner)
-        };
         match query_expression {
             QueryExpression::QuadPattern { .. }
             | QueryExpression::Path { .. }
@@ -538,16 +536,13 @@ impl Optimizer {
                         final_filters.push(filter);
                     }
                 }
-                planner.plan_filtered_join(
+                QueryExpression::filter(
                     QueryExpression::join(
-                        push(*left, left_filters, input_types),
-                        push(*right, right_filters, input_types),
+                        Self::push_filters(*left, left_filters, input_types),
+                        Self::push_filters(*right, right_filters, input_types),
                         algorithm,
                     ),
-                    final_filters,
-                    &left_types,
-                    &right_types,
-                    input_types,
+                    Expression::and_all(final_filters),
                 )
             }
             #[cfg(feature = "sep-0006")]
@@ -563,8 +558,8 @@ impl Optimizer {
                         right_filters.push(filter);
                     }
                 }
-                let left = push(*left, left_filters, input_types);
-                let right = push(*right, right_filters, &left_types);
+                let left = Self::push_filters(*left, left_filters, input_types);
+                let right = Self::push_filters(*right, right_filters, &left_types);
                 if let QueryExpression::Filter {
                     inner: inner_right,
                     expression,
@@ -609,8 +604,8 @@ impl Optimizer {
                 };
                 QueryExpression::filter(
                     QueryExpression::left_join(
-                        push(*left, left_filters, input_types),
-                        push(*right, right_filters, input_types),
+                        Self::push_filters(*left, left_filters, input_types),
+                        Self::push_filters(*right, right_filters, input_types),
                         expression,
                         algorithm,
                     ),
@@ -622,8 +617,8 @@ impl Optimizer {
                 right,
                 algorithm,
             } => QueryExpression::minus(
-                push(*left, filters, input_types),
-                push(*right, Vec::new(), input_types),
+                Self::push_filters(*left, filters, input_types),
+                Self::push_filters(*right, Vec::new(), input_types),
                 algorithm,
             ),
             QueryExpression::Graph { inner, graph_name } => {
@@ -643,8 +638,10 @@ impl Optimizer {
                         filters_to_write.push(filter);
                     }
                 }
-                let mut pattern =
-                    QueryExpression::graph(push(*inner, filter_to_push, input_types), graph_name);
+                let mut pattern = QueryExpression::graph(
+                    Self::push_filters(*inner, filter_to_push, input_types),
+                    graph_name,
+                );
                 if !filters_to_write.is_empty() {
                     pattern =
                         QueryExpression::filter(pattern, Expression::and_all(filters_to_write));
@@ -674,11 +671,11 @@ impl Optimizer {
                         QueryExpression::extend(pattern, variable, expression),
                         Expression::and_all(final_filters),
                     );
-                    return push(*inner, inner_filters, input_types);
+                    return Self::push_filters(*inner, inner_filters, input_types);
                 }
                 QueryExpression::filter(
                     QueryExpression::extend(
-                        push(*inner, inner_filters, input_types),
+                        Self::push_filters(*inner, inner_filters, input_types),
                         variable,
                         expression,
                     ),
@@ -691,26 +688,30 @@ impl Optimizer {
                 } else {
                     filters.push(expression)
                 }
-                push(*inner, filters, input_types)
+                Self::push_filters(*inner, filters, input_types)
             }
             QueryExpression::Union { inner } => QueryExpression::union_all(
                 inner
                     .into_iter()
-                    .map(|c| push(c, filters.clone(), input_types)),
+                    .map(|c| Self::push_filters(c, filters.clone(), input_types)),
             ),
             QueryExpression::Slice {
                 inner,
                 offset,
                 limit,
             } => QueryExpression::filter(
-                QueryExpression::slice(push(*inner, Vec::new(), input_types), offset, limit),
+                QueryExpression::slice(
+                    Self::push_filters(*inner, Vec::new(), input_types),
+                    offset,
+                    limit,
+                ),
                 Expression::and_all(filters),
             ),
             QueryExpression::Distinct { inner } => {
-                QueryExpression::distinct(push(*inner, filters, input_types))
+                QueryExpression::distinct(Self::push_filters(*inner, filters, input_types))
             }
             QueryExpression::Reduced { inner } => {
-                QueryExpression::reduced(push(*inner, filters, input_types))
+                QueryExpression::reduced(Self::push_filters(*inner, filters, input_types))
             }
             QueryExpression::Project { inner, variables } => {
                 let mut inner_filters = Vec::new();
@@ -729,7 +730,7 @@ impl Optimizer {
                         final_filters.push(filter);
                     }
                 }
-                let inner = push(
+                let inner = Self::push_filters(
                     *inner,
                     inner_filters,
                     &input_types.restricted_to(&variables),
@@ -747,9 +748,10 @@ impl Optimizer {
                     Expression::and_all(final_filters),
                 )
             }
-            QueryExpression::OrderBy { inner, expression } => {
-                QueryExpression::order_by(push(*inner, filters, input_types), expression)
-            }
+            QueryExpression::OrderBy { inner, expression } => QueryExpression::order_by(
+                Self::push_filters(*inner, filters, input_types),
+                expression,
+            ),
             QueryExpression::Service { .. } => {
                 // TODO: we can be smart and push some filters
                 // But we need to check the behavior of SILENT that can transform no results into a singleton
@@ -773,7 +775,7 @@ impl Optimizer {
                     });
                 QueryExpression::filter(
                     QueryExpression::group(
-                        push(*inner, inner_filters, input_types),
+                        Self::push_filters(*inner, inner_filters, input_types),
                         variables,
                         aggregates,
                     ),
@@ -1626,46 +1628,117 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
         is_fit_for_for_loop_join(&plan, input_types, entry).then_some(plan)
     }
 
-    /// Plan the filters that need both inputs once the join and its inputs are known.
-    /// Filters can reach this join through intervening BINDs during filter pushdown.
-    fn plan_filtered_join(
+    /// Look for Cartesian products once filters have reached their final inputs.
+    /// Infer bindings from enclosing LATERAL joins only when we find a candidate.
+    fn rewrite_filtered_joins(
         &self,
-        mut join: QueryExpression,
-        mut filters: Vec<Expression>,
-        left: &VariableTypes,
-        right: &VariableTypes,
-        input_types: &VariableTypes,
-    ) -> QueryExpression {
-        if let QueryExpression::Join {
-            algorithm: JoinAlgorithm::HashBuildLeftProbeRight { keys },
-            ..
-        } = &join
-            && keys.is_empty()
-            && filters.iter().any(does_contain_exists)
-        {
-            let pairs = estimate(&join, input_types, self.statistics);
-            if pairs.is_data_based {
-                let mut exclusions = BTreeMap::<Vec<Variable>, Vec<QueryExpression>>::new();
-                filters.retain(|filter| {
-                    if let Some((keys, plan)) =
-                        self.pair_exclusions(filter, left, right, input_types, pairs.rows)
-                    {
-                        exclusions.entry(keys).or_default().push(plan);
-                        false
-                    } else {
-                        true
-                    }
+        pattern: &mut QueryExpression,
+        input_types: &dyn Fn() -> VariableTypes,
+    ) {
+        match pattern {
+            QueryExpression::QuadPattern { .. }
+            | QueryExpression::Path { .. }
+            | QueryExpression::Values { .. }
+            | QueryExpression::Service { .. } => {}
+            QueryExpression::Join { left, right, .. }
+            | QueryExpression::LeftJoin { left, right, .. }
+            | QueryExpression::Minus { left, right, .. } => {
+                self.rewrite_filtered_joins(left, input_types);
+                self.rewrite_filtered_joins(right, input_types);
+            }
+            #[cfg(feature = "sep-0006")]
+            QueryExpression::Lateral { left, right } => {
+                self.rewrite_filtered_joins(left, input_types);
+                self.rewrite_filtered_joins(right, &|| {
+                    infer_query_expression_types(left, input_types())
                 });
-                for (keys, plans) in exclusions {
-                    join = QueryExpression::minus(
-                        join,
-                        QueryExpression::union_all(plans),
-                        MinusAlgorithm::HashBuildRightProbeLeft { keys },
+            }
+            QueryExpression::Project { inner, variables } => {
+                self.rewrite_filtered_joins(inner, &|| input_types().restricted_to(variables));
+            }
+            QueryExpression::Union { inner } => {
+                for child in inner {
+                    self.rewrite_filtered_joins(child, input_types);
+                }
+            }
+            QueryExpression::Filter { inner, expression } => {
+                self.rewrite_filtered_joins(inner, input_types);
+                if does_contain_exists(expression)
+                    && self.rewrite_pair_exclusions(inner, expression, &input_types())
+                {
+                    // Simplify the filter if some or all of its conjuncts were removed.
+                    *pattern = QueryExpression::filter(
+                        std::mem::replace(inner.as_mut(), QueryExpression::empty()),
+                        std::mem::replace(expression, true.into()),
                     );
                 }
             }
+            QueryExpression::Graph { inner, .. }
+            | QueryExpression::Extend { inner, .. }
+            | QueryExpression::OrderBy { inner, .. }
+            | QueryExpression::Distinct { inner }
+            | QueryExpression::Reduced { inner }
+            | QueryExpression::Slice { inner, .. }
+            | QueryExpression::Group { inner, .. } => {
+                self.rewrite_filtered_joins(inner, input_types)
+            }
         }
-        QueryExpression::filter(join, Expression::and_all(filters))
+    }
+
+    /// Replace the eligible NOT EXISTS conjuncts with a MINUS per set of keys.
+    fn rewrite_pair_exclusions(
+        &self,
+        inner: &mut QueryExpression,
+        expression: &mut Expression,
+        input_types: &VariableTypes,
+    ) -> bool {
+        // Filter pushdown lifts a filter on the right input above its LATERAL.
+        // The exclusion table still belongs inside that input, once per left row.
+        #[cfg(feature = "sep-0006")]
+        if let QueryExpression::Lateral { left, right } = inner {
+            let left_types = infer_query_expression_types(left, input_types.clone());
+            return self.rewrite_pair_exclusions(right, expression, &left_types);
+        }
+        let QueryExpression::Join {
+            left,
+            right,
+            algorithm: JoinAlgorithm::HashBuildLeftProbeRight { keys },
+        } = &*inner
+        else {
+            return false;
+        };
+        if !keys.is_empty() {
+            return false;
+        }
+        let pairs = estimate(inner, input_types, self.statistics);
+        if !pairs.is_data_based {
+            return false;
+        }
+        let left = infer_query_expression_types(left, input_types.clone());
+        let right = infer_query_expression_types(right, input_types.clone());
+        let mut exclusions = BTreeMap::<Vec<Variable>, Vec<QueryExpression>>::new();
+        remove_conjuncts(expression, |filter| {
+            let Some((keys, plan)) =
+                self.pair_exclusions(filter, &left, &right, input_types, pairs.rows)
+            else {
+                return false;
+            };
+            exclusions.entry(keys).or_default().push(plan);
+            true
+        });
+        if exclusions.is_empty() {
+            return false;
+        }
+        let mut join = std::mem::replace(inner, QueryExpression::empty());
+        for (keys, plans) in exclusions {
+            join = QueryExpression::minus(
+                join,
+                QueryExpression::union_all(plans),
+                MinusAlgorithm::HashBuildRightProbeLeft { keys },
+            );
+        }
+        *inner = join;
+        true
     }
 
     /// Reuse the matches of a mandatory graph pattern across the entire product.
