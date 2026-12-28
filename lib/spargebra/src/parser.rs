@@ -79,7 +79,7 @@ fn query<'src, E: CParserError<'src>>() -> impl CParser<'src, Query<'src>, E> {
                 .map(QueryQuery::Construct),
             describe_query(expression.clone(), group_graph_pattern.clone())
                 .map(QueryQuery::Describe),
-            ask_query(expression, group_graph_pattern).map(QueryQuery::Ask),
+            ask_query(group_graph_pattern).map(QueryQuery::Ask),
         )))
         .then(values_clause())
         .map(|((prologue, query), values_clause)| Query {
@@ -287,22 +287,17 @@ fn describe_query<'src, E: CParserError<'src>>(
         .boxed()
 }
 
-// [14]   	AskQuery 	  ::=   	'ASK' DatasetClause* WhereClause SolutionModifier
+// [14]   	AskQuery 	  ::=   	'ASK' DatasetClause* WhereClause
 fn ask_query<'src, E: CParserError<'src>>(
-    expression: impl CParser<'src, Spanned<Expression<'src>>, E>,
     group_graph_pattern: impl CParser<'src, GraphPattern<'src>, E>,
 ) -> impl CParser<'src, AskQuery<'src>, E> {
     keyword("ASK")
         .ignore_then(dataset_clause().repeated().collect())
         .then(where_clause(group_graph_pattern.clone()))
-        .then(solution_modifier(expression, group_graph_pattern))
-        .map(
-            |((dataset_clause, where_clause), solution_modifier)| AskQuery {
-                dataset_clause,
-                where_clause,
-                solution_modifier,
-            },
-        )
+        .map(|(dataset_clause, where_clause)| AskQuery {
+            dataset_clause,
+            where_clause,
+        })
         .boxed()
 }
 

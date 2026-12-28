@@ -1,0 +1,12 @@
+@prefix ex: <http://example.com/> .
+
+ex:a ex:chapter ex:c .
+ex:b ex:chapter ex:c .
+ex:d ex:reason 1 ; ex:in ex:c .
+ex:e ex:reason 2 ; ex:in ex:c .
+ex:f ex:reason 3 ; ex:in ex:c .
+ex:g ex:in ex:c .
+ex:h ex:in ex:c .
+ex:i ex:in ex:c .
+ex:j ex:in ex:c .
+ex:k ex:in ex:c .
