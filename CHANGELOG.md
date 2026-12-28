@@ -11,7 +11,7 @@
 
 ### Changed
 - PyOxigraph now requires Python 3.10 or later.
-- `spareval`: reuse the last term decoded by each `STR` expression when a join repeats its input.
+- RocksDB readers reuse recently decoded strings during SPARQL expression evaluation and result generation.
 - `sparopt`: use dataset statistics to avoid costly hash joins for `OPTIONAL` under `FILTER`.
 - `sparopt`: use indexed lookups for property paths starting or ending at a known node of the active graph.
 - `sparopt`: use `VALUES` joins for IRI lists in `FILTER(?v IN (<iri1>, <iri2>, ...))` when a mandatory pattern can look up `?v`.

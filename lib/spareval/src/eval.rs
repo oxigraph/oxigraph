@@ -33,7 +33,7 @@ use sparopt::algebra::{
     AggregateExpression, Expression, JoinAlgorithm, LeftJoinAlgorithm, MinusAlgorithm,
     OrderExpression, QueryExpression,
 };
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::fmt::{Display, Write};
 use std::hash::{Hash, Hasher};
@@ -2211,19 +2211,7 @@ impl<'a, D: QueryableDataset<'a>> ExpressionEvaluatorContext<'a>
 
     fn build_externalize_term(&mut self) -> impl Fn(Self::Term) -> Result<Term, Self::Error> + 'a {
         let dataset = self.evaluator.dataset.clone();
-        // A join can repeat the same input for many consecutive STR calls.
-        // Keep only the last decoding for this expression.
-        let last = RefCell::new(None::<(D::InternalTerm, Term)>);
-        move |t| {
-            if let Some((encoded, term)) = &*last.borrow()
-                && *encoded == t
-            {
-                return Ok(term.clone());
-            }
-            let term = dataset.externalize_term(t.clone())?;
-            last.replace(Some((t, term.clone())));
-            Ok(term)
-        }
+        move |t| dataset.externalize_term(t)
     }
 
     fn now(&mut self) -> DateTime {

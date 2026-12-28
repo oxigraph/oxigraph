@@ -22,6 +22,7 @@ use crate::storage::rocksdb_wrapper::{
     Transaction,
 };
 use crate::storage::{DEFAULT_BULK_LOAD_BATCH_SIZE, map_thread_result};
+use hashlink::LruCache;
 use oxstr::OxString;
 use rustc_hash::{FxBuildHasher, FxHashSet};
 #[cfg(feature = "rdf-12")]
@@ -34,8 +35,7 @@ use std::hash::BuildHasherDefault;
 use std::hash::Hash;
 use std::mem::take;
 use std::path::{Path, PathBuf};
-use std::str::Utf8Error;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::{io, thread};
 
@@ -442,6 +442,10 @@ impl RocksDbStorage {
     fn reader<'a>(&self, reader: Reader<'a>) -> RocksDbStorageReader<'a> {
         RocksDbStorageReader {
             reader,
+            str_cache: Arc::new(Mutex::new(LruCache::with_hasher(
+                STR_CACHE_CAPACITY,
+                BuildHasherDefault::default(),
+            ))),
             statistics: self
                 .statistics
                 .lock()
@@ -532,15 +536,28 @@ impl RocksDbStorage {
     }
 }
 
+// Limit retained string data to 4 MiB per reader, even for large literals.
+const STR_CACHE_CAPACITY: usize = 4096;
+const MAX_CACHED_STRING_BYTES: usize = 1024;
+type StrCache = LruCache<StrHash, OxString, BuildHasherDefault<StrHashHasher>>;
+
 #[derive(Clone)]
 #[must_use]
 pub struct RocksDbStorageReader<'a> {
+    // Only clones of this reader share its view of the string table.
+    str_cache: Arc<Mutex<StrCache>>,
     statistics: Option<Arc<RocksDbStatistics>>,
     reader: Reader<'a>,
     storage: RocksDbStorage,
 }
 
 impl<'a> RocksDbStorageReader<'a> {
+    fn str_cache(&self) -> MutexGuard<'_, StrCache> {
+        self.str_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(super) fn statistics(&self) -> Option<&RocksDbStatistics> {
         self.statistics.as_deref()
     }
@@ -1150,12 +1167,21 @@ impl Iterator for RocksDbDecodingGraphIterator<'_> {
 
 impl StrLookup for RocksDbStorageReader<'_> {
     fn get_str(&self, key: &StrHash) -> Result<Option<OxString>, StorageError> {
-        Ok(self
+        if let Some(value) = self.str_cache().get(key) {
+            return Ok(Some(value.clone()));
+        }
+        // Do not hold the cache lock during the RocksDB read.
+        let Some(bytes) = self
             .reader
             .get(&self.storage.id2str_cf, &key.to_be_bytes())?
-            .map(|v| Ok::<_, Utf8Error>(OxString::new_owned(str::from_utf8(&v)?)))
-            .transpose()
-            .map_err(CorruptionError::new)?)
+        else {
+            return Ok(None);
+        };
+        let value = OxString::new_owned(str::from_utf8(&bytes).map_err(CorruptionError::new)?);
+        if value.len() <= MAX_CACHED_STRING_BYTES {
+            self.str_cache().insert(*key, value.clone());
+        }
+        Ok(Some(value))
     }
 }
 
@@ -1951,6 +1977,64 @@ mod tests {
         is_send_sync::<RocksDbStorageReader<'static>>();
         is_send_sync::<RocksDbStorageReadableTransaction<'_>>();
         is_send_sync::<RocksDbStorageBulkLoader<'_>>();
+    }
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn string_cache_evicts_least_recently_used() -> Result<(), StorageError> {
+        let path = TempDir::new()?;
+        let storage = RocksDbStorage::open(path.as_ref())?;
+        let before = storage.snapshot();
+        let mut transaction = storage.start_transaction()?;
+        for value in ["first", "second", "third"] {
+            transaction.insert_str(&StrHash::new(value), value);
+        }
+        transaction.commit()?;
+
+        let reader = storage.snapshot();
+        reader.str_cache().set_capacity(2);
+        let first = StrHash::new("first");
+        let second = StrHash::new("second");
+        let third = StrHash::new("third");
+        let original = reader.get_str(&first)?;
+        assert_eq!(original.as_deref(), Some("first"));
+        assert_eq!(reader.get_str(&second)?.as_deref(), Some("second"));
+        // A clone should reuse the decoded string and refresh its place in the LRU.
+        let hit = reader.clone().get_str(&first)?;
+        assert_eq!(
+            hit.as_deref().map(str::as_ptr),
+            original.as_deref().map(str::as_ptr)
+        );
+        assert_eq!(reader.get_str(&third)?.as_deref(), Some("third"));
+        assert!(reader.str_cache().contains_key(&first));
+        assert!(!reader.str_cache().contains_key(&second));
+        assert!(before.get_str(&first)?.is_none());
+        assert_eq!(reader.get_str(&second)?.as_deref(), Some("second"));
+        Ok(())
+    }
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn string_cache_skips_missing_corrupt_and_large_strings() -> Result<(), StorageError> {
+        let path = TempDir::new()?;
+        let storage = RocksDbStorage::open(path.as_ref())?;
+        let corrupt = StrHash::new("corrupt");
+        storage
+            .db
+            .insert(&storage.id2str_cf, &corrupt.to_be_bytes(), &[0xff])?;
+        let large = "x".repeat(MAX_CACHED_STRING_BYTES + 1);
+        let key = StrHash::new(&large);
+        let mut transaction = storage.start_readable_transaction()?;
+        transaction.insert_str(&key, &large);
+        let reader = transaction.reader();
+        assert!(reader.get_str(&StrHash::new("missing"))?.is_none());
+        assert!(matches!(
+            reader.get_str(&corrupt),
+            Err(StorageError::Corruption(_))
+        ));
+        assert_eq!(reader.get_str(&key)?.as_deref(), Some(large.as_str()));
+        assert!(reader.str_cache().is_empty());
+        Ok(())
     }
 
     #[test]
