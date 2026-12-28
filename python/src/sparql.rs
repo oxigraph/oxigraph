@@ -8,9 +8,9 @@ use oxigraph::sparql::results::{
     ReaderQueryResultsParserOutput, ReaderSolutionsParser,
 };
 use oxigraph::sparql::{
-    AggregateFunctionAccumulator, PreparedSparqlQuery, QueryEvaluationError, QueryResults,
-    QuerySolution, QuerySolutionIter, QueryTripleIter, SparqlEvaluator, SparqlSyntaxError,
-    UpdateEvaluationError, Variable,
+    AggregateFunctionAccumulator, ExpressionTerm, PreparedSparqlQuery, QueryEvaluationError,
+    QueryResults, QuerySolution, QuerySolutionIter, QueryTripleIter, SparqlEvaluator,
+    SparqlSyntaxError, UpdateEvaluationError, Variable,
 };
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyRuntimeError, PySyntaxError, PyValueError};
@@ -88,18 +88,19 @@ pub fn sparql_evaluator_from_python(
         for (name, function) in custom_functions {
             evaluator = evaluator.with_custom_function(name.into(), move |args| {
                 Python::attach(|py| {
-                    Some(
-                        function
-                            .call1(
+                    function
+                        .call1(
+                            py,
+                            PyTuple::new(
                                 py,
-                                PyTuple::new(py, args.iter().map(|t| PyTerm::from(t.clone())))
-                                    .ok()?,
+                                args.iter().map(|t| PyTerm::from(Term::from(t.clone()))),
                             )
-                            .ok()?
-                            .extract::<Option<PyTerm>>(py)
-                            .ok()??
-                            .into(),
-                    )
+                            .ok()?,
+                        )
+                        .ok()?
+                        .extract::<Option<PyTerm>>(py)
+                        .ok()?
+                        .map(|t| Term::from(t).into())
                 })
             })
         }
@@ -142,28 +143,26 @@ struct PyAggregateFunctionAccumulator {
 }
 
 impl AggregateFunctionAccumulator for PyAggregateFunctionAccumulator {
-    fn accumulate(&mut self, element: Term) {
+    fn accumulate(&mut self, element: ExpressionTerm) {
         Python::attach(|py| {
             self.inner = self.inner.take().and_then(|inner| {
                 inner
-                    .call_method1(py, "accumulate", (PyTerm::from(element),))
+                    .call_method1(py, "accumulate", (PyTerm::from(Term::from(element)),))
                     .ok()?;
                 Some(inner)
             })
         })
     }
 
-    fn finish(&mut self) -> Option<Term> {
+    fn finish(&mut self) -> Option<ExpressionTerm> {
         Python::attach(|py| {
-            Some(
-                self.inner
-                    .take()?
-                    .call_method0(py, "finish")
-                    .ok()?
-                    .extract::<PyTerm>(py)
-                    .ok()?
-                    .into(),
-            )
+            self.inner
+                .take()?
+                .call_method0(py, "finish")
+                .ok()?
+                .extract::<Option<PyTerm>>(py)
+                .ok()?
+                .map(|t| Term::from(t).into())
         })
     }
 }

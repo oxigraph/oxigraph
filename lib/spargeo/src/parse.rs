@@ -3,8 +3,8 @@
 use crate::vocab::geosparql;
 use geo::Geometry;
 use geojson::{GeoJson, Geometry as GeoJsonGeometry, GeometryValue, Position};
-use oxrdf::{Literal, Term};
-use oxstr::oxformat;
+use oxstr::{OxString, oxformat};
+use spareval::ExpressionTerm;
 use wkt::types::Dimension;
 use wkt::{ToWkt, Wkt};
 
@@ -16,14 +16,14 @@ pub(crate) const CRS84_URI: &str = "http://www.opengis.net/def/crs/OGC/1.3/CRS84
 ///
 /// Supports `geosparql:wktLiteral` and `geosparql:geoJSONLiteral`. Returns
 /// `None` for any other term shape or datatype, or when parsing fails.
-pub fn extract_argument(term: &Term) -> Option<Geometry> {
-    let Term::Literal(literal) = term else {
+pub fn extract_argument(term: &ExpressionTerm) -> Option<Geometry> {
+    let ExpressionTerm::OtherTypedLiteral { value, datatype } = term else {
         return None;
     };
-    if *literal.datatype() == geosparql::WKT_LITERAL {
-        parse_wkt_literal(literal.value().trim())
-    } else if *literal.datatype() == geosparql::GEO_JSON_LITERAL {
-        parse_geo_json_literal(literal.value().trim())
+    if *datatype == geosparql::WKT_LITERAL {
+        parse_wkt_literal(value.trim())
+    } else if *datatype == geosparql::GEO_JSON_LITERAL {
+        parse_geo_json_literal(value.trim())
     } else {
         None
     }
@@ -100,43 +100,42 @@ fn geojson_geometry_is_xy(geometry: &GeoJsonGeometry) -> bool {
 }
 
 /// Serialize a geometry using the datatype of the source literal.
-pub(super) fn geometry_to_term(geom: &Geometry, source: &Term) -> Option<Term> {
-    let Term::Literal(source) = source else {
+pub(super) fn geometry_to_term(geom: &Geometry, source: &ExpressionTerm) -> Option<ExpressionTerm> {
+    let ExpressionTerm::OtherTypedLiteral { datatype, .. } = source else {
         return None;
     };
-    let datatype = source.datatype();
-    let literal = if *datatype == geosparql::WKT_LITERAL {
-        result_to_wkt_literal(geom)
+    let value = if *datatype == geosparql::WKT_LITERAL {
+        result_to_wkt(geom)
     } else if *datatype == geosparql::GEO_JSON_LITERAL {
-        result_to_geojson_literal(geom)
+        result_to_geojson(geom)
     } else {
         return None;
     };
-    Some(literal.into())
+    Some(ExpressionTerm::OtherTypedLiteral {
+        value,
+        datatype: datatype.clone(),
+    })
 }
 
-/// Serialize a geometry as a CRS84 `wktLiteral`.
+/// Serialize a geometry as a CRS84 `wktLiteral` value.
 ///
 /// The produced value is prefixed with the CRS84 reference system URI so
 /// that downstream consumers can round trip the literal through
 /// [`parse_wkt_literal`] without loss of the coordinate reference system.
-fn result_to_wkt_literal(geom: &Geometry) -> Literal {
+fn result_to_wkt(geom: &Geometry) -> OxString {
     let wkt_body = geom.wkt_string();
-    let value = oxformat!("<{CRS84_URI}> {wkt_body}");
-    Literal::new_typed_unchecked(value, geosparql::WKT_LITERAL)
+    oxformat!("<{CRS84_URI}> {wkt_body}")
 }
 
-/// Serialize a geometry as a `geoJSONLiteral`.
-pub fn result_to_geojson_literal(geom: &Geometry) -> Literal {
-    let gj = GeoJsonGeometry::from(geom);
-    Literal::new_typed_unchecked(gj.to_string(), geosparql::GEO_JSON_LITERAL)
+/// Serialize a geometry as a `geoJSONLiteral` value.
+pub(super) fn result_to_geojson(geom: &Geometry) -> OxString {
+    GeoJsonGeometry::from(geom).to_string().into()
 }
 
 #[cfg(test)]
 mod tests {
     #![expect(clippy::expect_used, clippy::panic)]
     use super::*;
-    use oxrdf::Literal as OxLiteral;
 
     #[test]
     fn parse_wkt_without_crs() {
@@ -185,24 +184,26 @@ mod tests {
 
     #[test]
     fn extract_argument_wkt_literal() {
-        let lit = OxLiteral::new_typed_unchecked("POINT(1 2)", geosparql::WKT_LITERAL);
-        let geom = extract_argument(&Term::Literal(lit)).expect("parses");
+        let term = ExpressionTerm::OtherTypedLiteral {
+            value: "POINT(1 2)".into(),
+            datatype: geosparql::WKT_LITERAL,
+        };
+        let geom = extract_argument(&term).expect("parses");
         assert!(matches!(geom, Geometry::Point(_)));
     }
 
     #[test]
     fn extract_argument_rejects_plain_string() {
-        let lit = "POINT(1 2)".into();
-        assert!(extract_argument(&Term::Literal(lit)).is_none());
+        let term = ExpressionTerm::StringLiteral("POINT(1 2)".into());
+        assert!(extract_argument(&term).is_none());
     }
 
     #[test]
     fn result_literal_roundtrips_through_parse() {
         let original = parse_wkt_literal("POINT(3 4)").expect("parses");
-        let literal = result_to_wkt_literal(&original);
-        assert_eq!(*literal.datatype(), geosparql::WKT_LITERAL);
-        assert!(literal.value().starts_with('<'));
-        let parsed = parse_wkt_literal(literal.value()).expect("roundtrip parses");
+        let value = result_to_wkt(&original);
+        assert!(value.starts_with('<'));
+        let parsed = parse_wkt_literal(&value).expect("roundtrip parses");
         match parsed {
             Geometry::Point(p) => {
                 assert_eq!(p.x(), 3.0);

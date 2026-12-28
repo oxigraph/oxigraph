@@ -27,7 +27,7 @@ use std::sync::Arc;
 use thiserror::Error;
 
 pub type CustomFunctionRegistry =
-    HashMap<NamedNode, Arc<dyn (Fn(&[Term]) -> Option<Term>) + Send + Sync>>;
+    HashMap<NamedNode, Arc<dyn (Fn(&[ExpressionTerm]) -> Option<ExpressionTerm>) + Send + Sync>>;
 
 const REGEX_SIZE_LIMIT: usize = 1_000_000;
 
@@ -194,9 +194,9 @@ where
                 return Ok(Rc::new(move |tuple| {
                     let mut values = Vec::with_capacity(args.len());
                     for evaluator in &args {
-                        values.push(try_or_ok!(evaluator(tuple)?).into());
+                        values.push(try_or_ok!(evaluator(tuple)?));
                     }
-                    Ok(function(&values).map(Into::into))
+                    Ok(function(&values))
                 }));
             }
             if *function == sparql::LOGICAL_NOT {

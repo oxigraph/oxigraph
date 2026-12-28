@@ -1693,6 +1693,7 @@ dependencies = [
  "sparesults",
  "spareval",
  "spargebra",
+ "spargeo",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
@@ -1750,6 +1751,7 @@ dependencies = [
  "oxttl",
  "spareval",
  "spargebra",
+ "spargeo",
  "sparopt",
  "time",
 ]
@@ -2641,7 +2643,6 @@ dependencies = [
  "sha2",
  "sparesults",
  "spargebra",
- "spargeo",
  "sparopt",
  "thiserror 2.0.21",
 ]
@@ -2666,6 +2667,7 @@ dependencies = [
  "geojson",
  "oxrdf",
  "oxstr",
+ "spareval",
  "wkt",
 ]
 
