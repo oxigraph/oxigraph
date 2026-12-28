@@ -24,6 +24,7 @@
     :values_in_filter_not_exists
     :subquery_in_filter_not_exists
     :cmp_langString
+    :if_unbound_comparison
     :same_term_join
     :same_term_triple_subject
     :subquery_group_bindings
@@ -104,6 +105,11 @@
     mf:name "IN preserves duplicate solutions, ignores repeated IRIs and rejects unbound inputs" ;
     mf:action [ qt:query <iri_in_multiplicity.rq> ; qt:data <same_term_join.ttl> ] ;
     mf:result <iri_in_multiplicity.srj> .
+
+:if_unbound_comparison a mf:QueryEvaluationTest ;
+    mf:name "An IF comparison error leaves the result unbound" ;
+    mf:action [ qt:query <if_unbound_comparison.rq> ] ;
+    mf:result <true.srx> .
 
 :same_term_join a mf:QueryEvaluationTest ;
     mf:name "sameTerm preserves both bindings and duplicates while distinguishing 10 from 10.0" ;
