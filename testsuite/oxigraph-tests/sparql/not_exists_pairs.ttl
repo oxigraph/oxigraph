@@ -1,0 +1,3 @@
+<urn:a> <urn:link> <urn:b> ; <urn:tag> <urn:red> .
+<urn:b> <urn:tag> <urn:red> .
+<urn:c> <urn:link> <urn:a> .

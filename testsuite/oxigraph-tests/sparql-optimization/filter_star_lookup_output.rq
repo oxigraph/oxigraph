@@ -1,0 +1,11 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    {
+        ?x ex:chapter ?c .
+        ?y ex:in ?c .
+        FILTER(?x != ?y)
+    }
+    LATERAL { ?y ex:reason ?r }
+    FILTER(?r > 0)
+}

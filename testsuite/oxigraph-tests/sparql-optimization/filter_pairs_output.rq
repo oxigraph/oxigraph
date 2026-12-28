@@ -1,0 +1,7 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    ?x ex:q8 ?a .
+    ?y ex:q10 ?b .
+    MINUS { { ?x ex:q3 ?z . ?y ex:q3 ?z } UNION { ?x ex:q2 ?y } }
+}
