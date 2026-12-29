@@ -11,6 +11,7 @@
 
 ### Changed
 - PyOxigraph now requires Python 3.10 or later.
+- RocksDB readers reuse recently decoded strings during SPARQL expression evaluation and result generation.
 - `sparopt`: use dataset statistics to avoid costly hash joins for `OPTIONAL` under `FILTER`.
 - `sparopt`: use the graph name selected by `IF` for indexed lookups when the condition cannot fail and both branches are bound.
 - `sparopt`: use indexed lookups for property paths starting or ending at a known node of the active graph.

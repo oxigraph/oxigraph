@@ -1028,6 +1028,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hashlink"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "824e001ac4f3012dd16a264bec811403a67ca9deb6c102fc5049b32c4574b35f"
+dependencies = [
+ "hashbrown 0.16.1",
+]
+
+[[package]]
 name = "heapless"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1677,6 +1686,7 @@ dependencies = [
  "csv",
  "dashmap",
  "getrandom 0.4.4",
+ "hashlink",
  "js-sys",
  "libc",
  "oxhttp",
