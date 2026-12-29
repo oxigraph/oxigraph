@@ -1,8 +1,10 @@
 //! Keep the minimum key hash in each of 128 slots. Every version of a
 //! winning key survives sampling, regardless of how SSTs are partitioned.
 
-use super::{ObjectFrequencies, PredicateCounts, read_count, read_hash, write_count};
-use crate::model::vocab::rdf;
+use super::{
+    ObjectFrequencies, PredicateCounts, PredicateMap, RDF_TYPE, read_count, read_hash,
+    read_predicate, write_count,
+};
 use crate::storage::binary_encoder::{TermReader, write_term};
 use crate::storage::numeric_encoder::{EncodedTerm, StrHash};
 use rustc_hash::FxHashMap;
@@ -46,7 +48,6 @@ impl Versions {
         is_put: bool,
         sequence: u64,
         mut tail: &[u8],
-        rdf_type: &EncodedTerm,
     ) -> Option<()> {
         // Bulk SSTs are written at sequence zero. A bulk reinsertion after
         // a transactional delete can be underestimated until compaction.
@@ -55,16 +56,14 @@ impl Versions {
             if tail.is_empty() {
                 return Some(SampledKey::Graph);
             }
-            let predicate = tail.read_term().ok()?;
-            if predicate == *rdf_type {
+            let predicate = read_predicate(&mut tail)?;
+            if predicate == *RDF_TYPE {
                 Some(SampledKey::Type(tail.read_term().ok()?))
-            } else if let EncodedTerm::NamedNode { iri_id } = predicate {
+            } else {
                 Some(SampledKey::Triple {
-                    predicate: iri_id,
+                    predicate,
                     object_hash,
                 })
-            } else {
-                None
             }
         })
     }
@@ -99,7 +98,7 @@ impl Versions {
     // Tags 0 and 1 denote graphs and rdf:type. Other tags index predicates
     // in order of first use. At most SAMPLE_SIZE predicates can occur.
     pub(super) fn encode(&self, bytes: &mut Vec<u8>) {
-        let mut predicates = FxHashMap::default();
+        let mut predicates = PredicateMap::default();
         for entry in self.entries.iter().flatten() {
             bytes.extend(entry.hash.to_be_bytes());
             write_count(bytes, entry.latest);
@@ -156,10 +155,10 @@ impl Versions {
         Some(())
     }
 
-    pub(super) fn frequent_objects(
-        &self,
-        predicates: &FxHashMap<EncodedTerm, PredicateCounts>,
-    ) -> FxHashMap<EncodedTerm, ObjectFrequencies> {
+    pub(super) fn fill_frequencies(&self, predicates: &mut PredicateMap<PredicateCounts>) {
+        if predicates.is_empty() {
+            return;
+        }
         // Only live keys contribute. rdf:type already has its own class counts.
         let mut sample = Vec::with_capacity(SAMPLE_SIZE);
         for entry in self.entries.iter().flatten() {
@@ -173,16 +172,13 @@ impl Versions {
             }
         }
         sample.sort_unstable();
-        let mut result = FxHashMap::default();
         for group in sample.chunk_by(|a, b| a.0 == b.0) {
             let size = group.len() as u64;
             if size < 16 {
                 continue;
             }
-            let predicate = EncodedTerm::NamedNode {
-                iri_id: StrHash::from_be_bytes(group[0].0),
-            };
-            let Some(counts) = predicates.get(&predicate) else {
+            let predicate = StrHash::from_be_bytes(group[0].0);
+            let Some(counts) = predicates.get_mut(&predicate) else {
                 continue;
             };
             if counts.objects <= 1 || counts.objects >= counts.quads {
@@ -206,16 +202,12 @@ impl Versions {
                 remaining -= rows;
             }
             if !frequent.is_empty() {
-                result.insert(
-                    predicate,
-                    ObjectFrequencies {
-                        frequent,
-                        other: scale(remaining, 1, distinct),
-                    },
-                );
+                counts.frequencies = Some(Box::new(ObjectFrequencies {
+                    frequent,
+                    other: scale(remaining, 1, distinct),
+                }));
             }
         }
-        result
     }
 
     pub(super) fn corrections(&self) -> Corrections {
@@ -245,11 +237,9 @@ impl Versions {
                         .entry(class.clone())
                         .or_default()
                         .record(entry.puts, live);
-                    EncodedTerm::from(&rdf::TYPE)
+                    *RDF_TYPE
                 }
-                SampledKey::Triple { predicate, .. } => {
-                    EncodedTerm::NamedNode { iri_id: *predicate }
-                }
+                SampledKey::Triple { predicate, .. } => *predicate,
             };
             result.total.record(entry.puts, live);
             result
@@ -265,7 +255,7 @@ impl Versions {
 #[derive(Default)]
 pub(super) struct Corrections {
     pub total: Ratio,
-    pub predicates: FxHashMap<EncodedTerm, Ratio>,
+    pub predicates: PredicateMap<Ratio>,
     pub classes: FxHashMap<EncodedTerm, Ratio>,
 }
 

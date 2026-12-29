@@ -4,9 +4,14 @@
 
 use super::distinct::Distinct;
 use super::versions::Versions;
-use super::{GraphStatistics, PredicateCounts, read_count, write_count};
-use crate::model::vocab::rdf;
-use crate::storage::binary_encoder::{TermReader, WRITTEN_NODE_SIZE, write_term};
+use super::{
+    GraphStatistics, PredicateCounts, PredicateMap, RDF_TYPE, read_count, read_predicate,
+    write_count,
+};
+
+use crate::storage::binary_encoder::{
+    TYPE_NAMED_NODE_ID, TermReader, WRITTEN_NODE_SIZE, write_term,
+};
 use crate::storage::numeric_encoder::EncodedTerm;
 use crate::storage::rocksdb_wrapper::TablePropertyCollector;
 use rustc_hash::FxHashMap;
@@ -24,7 +29,7 @@ struct Counts<P = PredicateStatistics> {
     subjects: Distinct,
     versions: Option<Versions>,
     // None means at least one table omitted the section. An empty map means zero.
-    predicates: Option<FxHashMap<EncodedTerm, P>>,
+    predicates: Option<PredicateMap<P>>,
     classes: Option<FxHashMap<EncodedTerm, u64>>,
 }
 
@@ -34,7 +39,7 @@ impl<P> Default for Counts<P> {
             quads: 0,
             subjects: Distinct::default(),
             versions: Some(Versions::default()),
-            predicates: Some(FxHashMap::default()),
+            predicates: Some(PredicateMap::default()),
             classes: Some(FxHashMap::default()),
         }
     }
@@ -75,13 +80,11 @@ pub(in crate::storage) type SpoCollector = TableCollector<false>;
 pub(in crate::storage) type SpogCollector = TableCollector<true>;
 
 pub(in crate::storage) struct TableCollector<const SPOG: bool> {
-    rdf_type: EncodedTerm,
     counts: Option<Counts<usize>>,
     // Keep an index into the vector so repeated pairs require no map lookup.
     predicates: Vec<PredicateStatistics>,
     predicate_index: usize,
     is_type: bool,
-    subject_len: usize,
     subject_hash: u64,
     pair_hash: u64,
     range: Option<KeyRange>,
@@ -91,12 +94,10 @@ pub(in crate::storage) struct TableCollector<const SPOG: bool> {
 impl<const SPOG: bool> Default for TableCollector<SPOG> {
     fn default() -> Self {
         Self {
-            rdf_type: EncodedTerm::from(&rdf::TYPE),
             counts: Some(Counts::default()),
             predicates: Vec::new(),
             predicate_index: 0,
             is_type: false,
-            subject_len: 0,
             subject_hash: 0,
             pair_hash: 0,
             range: None,
@@ -115,8 +116,8 @@ impl<const SPOG: bool> TableCollector<SPOG> {
     fn record_pair(&mut self, pair: &[u8], mut predicate: &[u8], pair_hash: u64) -> Option<()> {
         let stats = self.counts.as_mut()?;
         self.pair_hash = pair_hash;
-        let predicate = predicate.read_term().ok()?;
-        self.is_type = predicate == self.rdf_type;
+        let predicate = read_predicate(&mut predicate)?;
+        self.is_type = predicate == *RDF_TYPE;
         if let Some(predicates) = &mut stats.predicates {
             self.predicate_index = *predicates.entry(predicate).or_insert_with(|| {
                 self.predicates.push(PredicateStatistics::default());
@@ -143,16 +144,17 @@ impl<const SPOG: bool> TableCollector<SPOG> {
         let stats = self.counts.as_mut()?;
         // SPO order groups each subject and each (subject, predicate) pair.
         let last = self.range.as_ref().map(|(_, last)| last.as_slice());
+        let subject_len = last.map_or(0, |pair| pair.len() - WRITTEN_NODE_SIZE);
 
-        let (pair_hash, tail, mut object) =
-            if let Some(input) = last.and_then(|pair| key.strip_prefix(pair)) {
-                (self.pair_hash, &key[self.subject_len..], input)
-            } else {
-                // Deletes participate only in sampling. Only a put updates the cached
-                // subject and predicate, so the first put still counts the pair.
-                let (subject, tail) = if let Some(rest) =
-                    last.and_then(|pair| key.strip_prefix(&pair[..self.subject_len]))
-                {
+        let (pair_hash, tail, mut object) = if let Some(input) =
+            last.and_then(|pair| key.strip_prefix(pair))
+        {
+            (self.pair_hash, &key[subject_len..], input)
+        } else {
+            // Deletes participate only in sampling. Only a put updates the cached
+            // subject and predicate, so the first put still counts the pair.
+            let (subject, tail) =
+                if let Some(rest) = last.and_then(|pair| key.strip_prefix(&pair[..subject_len])) {
                     (self.subject_hash, rest)
                 } else {
                     let mut tail = key;
@@ -161,28 +163,23 @@ impl<const SPOG: bool> TableCollector<SPOG> {
                     let hash = Distinct::hash(&key[..len]);
                     if is_put {
                         stats.subjects.insert(hash);
-                        self.subject_len = len;
                         self.subject_hash = hash;
                     }
                     if tail.is_empty() {
-                        return stats.versions.as_mut()?.add(
-                            hash,
-                            0,
-                            is_put,
-                            sequence,
-                            tail,
-                            &self.rdf_type,
-                        );
+                        return stats
+                            .versions
+                            .as_mut()?
+                            .add(hash, 0, is_put, sequence, tail);
                     }
                     (hash, tail)
                 };
-                let (predicate, object) = tail.split_first_chunk::<WRITTEN_NODE_SIZE>()?;
-                let pair_hash = combine(subject, Distinct::hash(predicate));
-                if is_put {
-                    self.record_pair(&key[..key.len() - object.len()], predicate, pair_hash)?;
-                }
-                (pair_hash, tail, object)
-            };
+            let (predicate, object) = tail.split_first_chunk::<WRITTEN_NODE_SIZE>()?;
+            let pair_hash = combine(subject, Distinct::hash(predicate));
+            if is_put {
+                self.record_pair(&key[..key.len() - object.len()], predicate, pair_hash)?;
+            }
+            (pair_hash, tail, object)
+        };
 
         // Graph names have fixed width. Only rdf:type needs the decoded object.
         let graph = if SPOG {
@@ -204,7 +201,7 @@ impl<const SPOG: bool> TableCollector<SPOG> {
         stats
             .versions
             .as_mut()?
-            .add(hash, object_hash, is_put, sequence, tail, &self.rdf_type)?;
+            .add(hash, object_hash, is_put, sequence, tail)?;
         if !is_put {
             return Some(());
         }
@@ -253,7 +250,8 @@ impl<const SPOG: bool> TablePropertyCollector for TableCollector<SPOG> {
                 }
                 for (predicate, index) in predicates {
                     let counts = &self.predicates[index];
-                    write_term(bytes, &predicate);
+                    bytes.push(TYPE_NAMED_NODE_ID);
+                    bytes.extend(predicate.to_be_bytes());
                     write_count(bytes, counts.quads);
                     write_count(bytes, counts.subject_count);
                     counts.subject_sketch.encode(bytes);
@@ -342,14 +340,14 @@ impl TableStatistics {
 
     fn merge_predicates(
         mut input: &[u8],
-        predicates: &mut FxHashMap<EncodedTerm, PredicateStatistics>,
+        predicates: &mut PredicateMap<PredicateStatistics>,
         ranges: &mut Vec<KeyRange>,
     ) -> Option<()> {
         if !input.is_empty() {
             let mut read_pair = || {
                 let start = input;
                 input.read_term().ok()?;
-                input.read_term().ok()?;
+                read_predicate(&mut input)?;
                 Some(start[..start.len() - input.len()].to_vec())
             };
             let first = read_pair()?;
@@ -360,7 +358,7 @@ impl TableStatistics {
             ranges.push((first, last));
         }
         while !input.is_empty() {
-            let predicate = input.read_term().ok()?;
+            let predicate = read_predicate(&mut input)?;
             let counts = predicates.entry(predicate).or_default();
             let quads = read_count(&mut input)?;
             let subjects = read_count(&mut input)?;
@@ -399,7 +397,7 @@ impl TableStatistics {
                     .counts
                     .predicates
                     .as_mut()?
-                    .get_mut(&pair.read_term().ok()?)?;
+                    .get_mut(&read_predicate(&mut pair)?)?;
                 counts.subject_count = counts.subject_count.checked_sub(1)?;
             }
         }
@@ -421,7 +419,7 @@ impl TableStatistics {
                 }
             }
         }
-        let predicates = self.counts.predicates.map(|predicates| {
+        let mut predicates = self.counts.predicates.map(|predicates| {
             predicates
                 .into_iter()
                 .map(|(predicate, p)| {
@@ -436,23 +434,20 @@ impl TableStatistics {
                             quads,
                             subjects: p.subjects(disjoint).min(quads),
                             objects: p.objects.count().min(quads),
+                            frequencies: None,
                         },
                     )
                 })
                 .filter(|(_, counts)| counts.quads > 0)
                 .collect()
         });
-        let object_frequencies =
-            if let (Some(versions), Some(predicates)) = (&self.counts.versions, &predicates) {
-                versions.frequent_objects(predicates)
-            } else {
-                FxHashMap::default()
-            };
+        if let (Some(versions), Some(predicates)) = (&self.counts.versions, &mut predicates) {
+            versions.fill_frequencies(predicates);
+        }
         GraphStatistics {
             quads,
             distinct_subjects: self.counts.subjects.count().min(quads),
             predicates,
-            object_frequencies,
             classes: self.counts.classes,
         }
     }
@@ -461,7 +456,7 @@ impl TableStatistics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::NamedNode;
+    use crate::model::{NamedNode, vocab::rdf};
     use crate::storage::binary_encoder::{encode_term_quad, encode_term_triple};
 
     #[test]
@@ -569,7 +564,8 @@ mod tests {
             }
             merged.merge(collector.finish().unwrap()).unwrap();
         }
-        let counts = merged.into_graph().counts(&predicate).unwrap();
+        let graph = merged.into_graph();
+        let counts = graph.counts(&predicate).unwrap();
         assert_eq!(counts.quads, 20);
         assert_eq!(counts.subjects, 18);
     }

@@ -9,13 +9,27 @@ pub(super) use table::{SpoCollector, SpogCollector, TableStatistics};
 use crate::model::vocab::rdf;
 use crate::model::{GraphName, NamedNode, Term};
 use crate::storage::Statistic;
-use crate::storage::binary_encoder::encode_term;
-use crate::storage::numeric_encoder::{EncodedTerm, StrHash};
+use crate::storage::binary_encoder::{TYPE_NAMED_NODE_ID, encode_term};
+use crate::storage::numeric_encoder::{EncodedTerm, StrHash, StrHashHasher};
 use crate::storage::rocksdb::RocksDbStorageReader;
 use distinct::Distinct;
 use rustc_hash::FxHashMap;
 use spareval::Precision;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
+use std::sync::{Arc, LazyLock};
+
+type PredicateMap<T> = HashMap<StrHash, T, BuildHasherDefault<StrHashHasher>>;
+static RDF_TYPE: LazyLock<StrHash> = LazyLock::new(|| StrHash::new(rdf::TYPE.as_str()));
+
+fn read_predicate(input: &mut &[u8]) -> Option<StrHash> {
+    if *input.split_off_first()? != TYPE_NAMED_NODE_ID {
+        return None;
+    }
+    Some(StrHash::from_be_bytes(
+        input.split_off(..16)?.try_into().ok()?,
+    ))
+}
 
 #[derive(Clone)]
 pub(super) struct RocksDbStatistics {
@@ -29,9 +43,8 @@ pub(super) struct RocksDbStatistics {
 pub(super) struct GraphStatistics {
     quads: u64,
     distinct_subjects: u64,
-    predicates: Option<FxHashMap<EncodedTerm, PredicateCounts>>,
+    predicates: Option<PredicateMap<PredicateCounts>>,
     classes: Option<FxHashMap<EncodedTerm, u64>>,
-    object_frequencies: FxHashMap<EncodedTerm, ObjectFrequencies>,
 }
 
 struct ObjectFrequencies {
@@ -39,21 +52,27 @@ struct ObjectFrequencies {
     other: u64,
 }
 
-#[derive(Default, Clone, Copy)]
 struct PredicateCounts {
     quads: u64,
     subjects: u64,
     objects: u64,
+    frequencies: Option<Box<ObjectFrequencies>>,
 }
 
 impl GraphStatistics {
-    fn counts(&self, predicate: &NamedNode) -> Option<PredicateCounts> {
+    fn counts(&self, predicate: &NamedNode) -> Option<&PredicateCounts> {
+        // An absent predicate in a complete map has zero rows.
+        static EMPTY: PredicateCounts = PredicateCounts {
+            quads: 0,
+            subjects: 0,
+            objects: 0,
+            frequencies: None,
+        };
         Some(
             self.predicates
                 .as_ref()?
-                .get(&EncodedTerm::from(predicate))
-                .copied()
-                .unwrap_or_default(),
+                .get(&StrHash::new(predicate.as_str()))
+                .unwrap_or(&EMPTY),
         )
     }
 
@@ -77,11 +96,8 @@ impl GraphStatistics {
         {
             return Some(classes.get(&EncodedTerm::from(class)).copied().unwrap_or(0));
         }
-        if subject.is_none()
-            && let Some(object) = object
-            && !self.object_frequencies.is_empty()
-            && let Some(frequencies) = self.object_frequencies.get(&EncodedTerm::from(predicate))
-        {
+        let counts = self.counts(predicate)?;
+        if let (None, Some(object), Some(frequencies)) = (subject, object, &counts.frequencies) {
             let hash = Distinct::hash(&encode_term(&EncodedTerm::from(object)));
             return Some(
                 frequencies
@@ -91,7 +107,6 @@ impl GraphStatistics {
                     .unwrap_or(frequencies.other),
             );
         }
-        let counts = self.counts(predicate)?;
         Some(match (subject, object) {
             (None, None) => counts.quads,
             (Some(_), None) => counts.quads.div_ceil(counts.subjects.max(1)),

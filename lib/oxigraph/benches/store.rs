@@ -37,10 +37,10 @@ fn do_parse(c: &mut Criterion, format: RdfFormat) {
     let converted = OnceCell::new();
     let parser_input = || {
         if format == RdfFormat::NTriples {
-            bsbm_1000_data()
+            bsbm_data(1_000)
         } else {
             converted
-                .get_or_init(|| convert_from_nt(bsbm_1000_data(), format))
+                .get_or_init(|| convert_from_nt(bsbm_data(1_000), format))
                 .as_slice()
         }
     };
@@ -92,14 +92,14 @@ fn convert_from_nt(data: &[u8], to_format: RdfFormat) -> Vec<u8> {
 fn store_load(c: &mut Criterion) {
     let mut group = c.benchmark_group("store load");
     group.bench_function("load BSBM explore 1000 in memory", |b| {
-        let data = bsbm_1000_data();
+        let data = bsbm_data(1_000);
         b.iter(|| {
             let store = Store::new().unwrap();
             do_load(&store, data);
         })
     });
     group.bench_function("load BSBM explore 1000 in on disk", |b| {
-        let data = bsbm_1000_data();
+        let data = bsbm_data(1_000);
         b.iter(|| {
             let path = TempDir::new().unwrap();
             let store = Store::open(&path).unwrap();
@@ -107,14 +107,14 @@ fn store_load(c: &mut Criterion) {
         })
     });
     group.bench_function("load BSBM explore 1000 in memory with bulk load", |b| {
-        let data = bsbm_1000_data();
+        let data = bsbm_data(1_000);
         b.iter(|| {
             let store = Store::new().unwrap();
             do_bulk_load(&store, data);
         })
     });
     group.bench_function("load BSBM explore 1000 in on disk with bulk load", |b| {
-        let data = bsbm_1000_data();
+        let data = bsbm_data(1_000);
         b.iter(|| {
             let path = TempDir::new().unwrap();
             let store = Store::open(&path).unwrap();
@@ -122,7 +122,7 @@ fn store_load(c: &mut Criterion) {
         })
     });
     group.bench_function("load BSBM explore 5000 on disk with bulk load", |b| {
-        let data = bsbm_5000_data();
+        let data = bsbm_data(5_000);
         b.iter(|| {
             let path = TempDir::new().unwrap();
             let store = Store::open(&path).unwrap();
@@ -131,17 +131,18 @@ fn store_load(c: &mut Criterion) {
     });
 }
 
-fn bsbm_1000_data() -> &'static [u8] {
-    static DATA: OnceLock<Vec<u8>> = OnceLock::new();
-    DATA.get_or_init(|| {
-        read_bz2_data("https://zenodo.org/records/12663333/files/dataset-1000.nt.bz2")
-    })
-}
-
-fn bsbm_5000_data() -> &'static [u8] {
-    static DATA: OnceLock<Vec<u8>> = OnceLock::new();
-    DATA.get_or_init(|| {
-        read_bz2_data("https://zenodo.org/records/12663333/files/dataset-5000.nt.bz2")
+fn bsbm_data(size: usize) -> &'static [u8] {
+    static SMALL: OnceLock<Vec<u8>> = OnceLock::new();
+    static LARGE: OnceLock<Vec<u8>> = OnceLock::new();
+    let data = match size {
+        1_000 => &SMALL,
+        5_000 => &LARGE,
+        _ => unreachable!(),
+    };
+    data.get_or_init(|| {
+        read_bz2_data(&format!(
+            "https://zenodo.org/records/12663333/files/dataset-{size}.nt.bz2"
+        ))
     })
 }
 
@@ -168,11 +169,6 @@ fn store_bsbm(c: &mut Criterion) {
 fn do_store_bsbm(c: &mut Criterion, data_size: usize, without_opts: bool) {
     // CodSpeed registers every benchmark in each child process. Build the fixtures
     // inside the selected benchmark's callback, before starting the measurement.
-    let data = LazyCell::new(|| {
-        read_bz2_data(&format!(
-            "https://zenodo.org/records/12663333/files/dataset-{data_size}.nt.bz2"
-        ))
-    });
     let explore_operations = LazyCell::new(|| {
         bsbm_sparql_operation("exploreAndUpdate-1000.csv.bz2")
             .into_iter()
@@ -212,7 +208,7 @@ fn do_store_bsbm(c: &mut Criterion, data_size: usize, without_opts: bool) {
             } else {
                 Store::new().unwrap()
             };
-            do_bulk_load(&store, &data);
+            do_bulk_load(&store, bsbm_data(data_size));
             store
         });
 
@@ -263,7 +259,7 @@ fn do_store_bsbm(c: &mut Criterion, data_size: usize, without_opts: bool) {
 fn store_sparqloscope(c: &mut Criterion) {
     let store_fixture = LazyCell::new(|| {
         let store = Store::new().unwrap();
-        do_bulk_load(&store, bsbm_1000_data());
+        do_bulk_load(&store, bsbm_data(1_000));
         store
     });
     let mut group = c.benchmark_group("store operations");
