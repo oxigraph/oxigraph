@@ -213,7 +213,6 @@ fn do_store_bsbm(c: &mut Criterion, data_size: usize, without_opts: bool) {
                 Store::new().unwrap()
             };
             do_bulk_load(&store, &data);
-            store.update_statistics().unwrap();
             store
         });
 
@@ -265,7 +264,6 @@ fn store_sparqloscope(c: &mut Criterion) {
     let store_fixture = LazyCell::new(|| {
         let store = Store::new().unwrap();
         do_bulk_load(&store, bsbm_1000_data());
-        store.update_statistics().unwrap();
         store
     });
     let mut group = c.benchmark_group("store operations");
@@ -296,7 +294,6 @@ fn store_watdiv(c: &mut Criterion) {
                 Store::new().unwrap()
             };
             load_watdiv(&store);
-            store.update_statistics().unwrap();
             store
         });
         group.bench_function(format!("WatDiv 10M basic query {location}"), |b| {

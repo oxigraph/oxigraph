@@ -290,46 +290,6 @@ mod tests {
 
     #[test]
     #[expect(clippy::panic_in_result_fn)]
-    fn explicit_refresh_sees_deletions_in_a_separate_table() -> Result<(), StorageError> {
-        let dir = tempfile::tempdir()?;
-        let s = NamedNode::new_unchecked("urn:s");
-        let p = NamedNode::new_unchecked("urn:p");
-        let quad = |value: &'static str| {
-            Quad::new(
-                s.clone(),
-                p.clone(),
-                Literal::from(value),
-                GraphName::DefaultGraph,
-            )
-        };
-        {
-            let storage = Storage::open(dir.path())?;
-            let mut tx = storage.start_transaction()?;
-            tx.insert(quad("a"));
-            tx.insert(quad("b"));
-            tx.commit()?;
-            storage.flush()?;
-            let mut tx = storage.start_transaction()?;
-            tx.remove(&quad("a"));
-            tx.commit()?;
-            storage.update_statistics()?;
-            let dataset = DatasetView::new(storage.snapshot());
-            assert_eq!(
-                dataset.distinct_object_count(Some(&p), Some(&GraphName::DefaultGraph)),
-                Inexact(1)
-            );
-        }
-        let storage = Storage::open_read_only(dir.path())?;
-        let dataset = DatasetView::new(storage.snapshot());
-        assert_eq!(
-            dataset.quad_count(None, Some(&p), None, Some(&GraphName::DefaultGraph)),
-            Inexact(1)
-        );
-        Ok(())
-    }
-
-    #[test]
-    #[expect(clippy::panic_in_result_fn)]
     fn statistics_follow_flush_ingestion_and_compaction() -> Result<(), StorageError> {
         let dir = tempfile::tempdir()?;
         let s = NamedNode::new_unchecked("urn:s");
@@ -467,7 +427,7 @@ mod tests {
 
             let before = DatasetView::new(storage.snapshot());
             assert_eq!(before.named_graph_count(), Absent);
-            storage.update_statistics()?;
+            storage.flush()?;
             let mut writer = storage.start_transaction()?;
             writer.insert(Quad::new(
                 s.clone(),
@@ -505,11 +465,6 @@ mod tests {
             dataset.quad_count(Some(&missing), Some(&p), None, default),
             Exact(0)
         );
-
-        storage.update_statistics()?;
-        let updated = DatasetView::new(storage.snapshot());
-        assert_eq!(updated.quad_count(None, None, None, default), Inexact(2));
-        assert_eq!(dataset.quad_count(None, None, None, default), Inexact(1));
         Ok(())
     }
 }

@@ -691,28 +691,20 @@ impl Db {
         }
     }
 
-    pub fn memtables_are_empty(&self, cf: &ColumnFamily) -> bool {
-        self.int_property(cf, c"rocksdb.num-entries-active-mem-table") == Some(0)
-            && self.int_property(cf, c"rocksdb.num-entries-imm-mem-tables") == Some(0)
-    }
-
-    pub fn for_each_table_property<F: FnMut(Option<&[u8]>, u64) -> Option<()>>(
+    pub fn for_each_table_property<F: FnMut(&[u8]) -> Option<()>>(
         &self,
         cf: &ColumnFamily,
         name: &CStr,
         mut visitor: F,
     ) -> Option<()> {
-        unsafe extern "C" fn visit<F: FnMut(Option<&[u8]>, u64) -> Option<()>>(
+        unsafe extern "C" fn visit<F: FnMut(&[u8]) -> Option<()>>(
             state: *mut c_void,
             data: *const c_char,
             size: usize,
-            num_deletions: u64,
         ) -> u8 {
             // The callback runs synchronously and RocksDB owns the property.
             let visitor = unsafe { &mut *state.cast::<F>() };
-            let value =
-                (!data.is_null()).then(|| unsafe { slice::from_raw_parts(data.cast(), size) });
-            u8::from(visitor(value, num_deletions).is_some())
+            u8::from(visitor(unsafe { slice::from_raw_parts(data.cast(), size) }).is_some())
         }
 
         let complete = unsafe {

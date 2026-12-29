@@ -129,7 +129,7 @@ void oxrocksdb_options_add_table_property_collector(
 unsigned char oxrocksdb_for_each_table_property(
     rocksdb_t* db, rocksdb_column_family_handle_t* column_family,
     const char* name, void* state,
-    unsigned char (*visit)(void*, const char*, size_t, uint64_t)) {
+    unsigned char (*visit)(void*, const char*, size_t)) {
   ROCKSDB_NAMESPACE::TablePropertiesCollection tables;
   if (!db->rep->GetPropertiesOfAllTables(column_family->rep, &tables).ok()) {
     return 0;
@@ -138,9 +138,8 @@ unsigned char oxrocksdb_for_each_table_property(
   for (const auto& [_, table] : tables) {
     const auto& properties = table->user_collected_properties;
     const auto it = properties.find(property_name);
-    const auto* value = it == properties.end() ? nullptr : &it->second;
-    if (!visit(state, value ? value->data() : nullptr,
-               value ? value->size() : 0, table->num_deletions)) {
+    if (it == properties.end() ||
+        !visit(state, it->second.data(), it->second.size())) {
       return 0;
     }
   }

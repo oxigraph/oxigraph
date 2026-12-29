@@ -836,32 +836,16 @@ impl Store {
         self.storage.flush()
     }
 
-    /// Compacts the database and refreshes the statistics used by the SPARQL query optimizer.
+    /// Compacts the database.
     ///
-    /// Useful to call after a batch upload or another similar operation.
+    /// RocksDB collects statistics automatically during bulk loads, flushes and
+    /// compactions. Estimates may omit buffered writes or count multiple versions
+    /// of a key until compaction.
     ///
     /// <div class="warning">Can take hours on huge databases.</div>
     #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
     pub fn optimize(&self) -> Result<(), StorageError> {
-        self.storage.compact()?;
-        self.update_statistics()
-    }
-
-    /// Recomputes the statistics used to estimate SPARQL join sizes.
-    ///
-    /// RocksDB collects statistics as it writes table files during bulk loads, flushes
-    /// and compactions. The optimizer combines these statistics automatically. Estimates
-    /// may omit buffered writes or count multiple versions of a key until compaction.
-    ///
-    /// On a writable store this method flushes buffered writes and merges the table
-    /// statistics. If some files lack statistics or still contain deletion markers,
-    /// it scans a snapshot of the indexes and saves the resulting summary instead.
-    /// A read-only store keeps the summary in memory and also falls back to a scan
-    /// if it recovered unflushed writes from the write-ahead log.
-    /// In-memory stores already estimate sizes from their indexes.
-    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
-    pub fn update_statistics(&self) -> Result<(), StorageError> {
-        self.storage.update_statistics()
+        self.storage.compact()
     }
 
     /// Creates database backup into the `target_directory`.

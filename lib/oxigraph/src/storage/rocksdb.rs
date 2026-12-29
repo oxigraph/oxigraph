@@ -16,9 +16,7 @@ use crate::storage::numeric_encoder::{
     Decoder, EncodedQuad, EncodedTerm, EncodedTriple, StrHash, StrHashHasher, StrLookup,
     insert_term,
 };
-use crate::storage::rocksdb_statistics::{
-    GraphStatistics, RocksDbStatistics, TableCollector, TableStatistics,
-};
+use crate::storage::rocksdb_statistics::{RocksDbStatistics, TableCollector, TableStatistics};
 use crate::storage::rocksdb_wrapper::{
     ColumnFamily, ColumnFamilyDefinition, Db, DbOptions, Iter, ReadableTransaction, Reader,
     TablePropertyCollector, TablePropertyCollectorFactory, Transaction,
@@ -55,7 +53,6 @@ const DPOS_CF: &str = "dpos";
 const DOSP_CF: &str = "dosp";
 const GRAPHS_CF: &str = "graphs";
 const DEFAULT_CF: &str = "default";
-const STATISTICS_KEY: &[u8] = b"oxstats";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RocksDbStorageOptions {
@@ -497,23 +494,20 @@ impl RocksDbStorage {
         ])
     }
 
-    fn table_statistics(&self) -> Option<(RocksDbStatistics, bool)> {
-        let mut has_deletions = false;
-        let mut collect = |cf| {
+    fn table_statistics(&self) -> Option<RocksDbStatistics> {
+        let collect = |cf| {
             let mut statistics = TableStatistics::default();
             self.db
-                .for_each_table_property(cf, TableCollector::NAME, |value, num_deletions| {
-                    has_deletions |= num_deletions != 0;
-                    statistics.merge(value?)
+                .for_each_table_property(cf, TableCollector::NAME, |value| {
+                    statistics.merge(value)
                 })?;
             Some(statistics)
         };
-        let summary = RocksDbStatistics {
+        Some(RocksDbStatistics {
             default_graph: collect(&self.dspo_cf)?.into_graph(),
             named_graphs: collect(&self.spog_cf)?.into_graph(),
             named_graph_count: collect(&self.graphs_cf)?.distinct_subjects(),
-        };
-        Some((summary, has_deletions))
+        })
     }
 
     fn statistics(&self) -> Option<Arc<RocksDbStatistics>> {
@@ -525,73 +519,13 @@ impl RocksDbStorage {
         // before the properties so a concurrent change triggers another refresh.
         let versions = self.statistics_versions();
         if versions.is_none() || cache.versions != versions {
-            let tables = self.table_statistics();
-            // If a table predates the collector, or tombstones still hide old
-            // keys, prefer a summary from an explicit refresh. Planning never
-            // scans the indexes and never aggregates a partial set of files.
-            let saved = if matches!(&tables, Some((summary, false)) if !summary.is_empty()) {
-                None
-            } else {
-                self.db
-                    .get(&self.default_cf, STATISTICS_KEY)
-                    .ok()
-                    .flatten()
-                    .and_then(|value| RocksDbStatistics::decode(&value))
-            };
-            let summary = saved.or_else(|| tables.map(|(s, _)| s).filter(|s| !s.is_empty()));
-            cache.summary = summary.map(Arc::new);
+            cache.summary = self
+                .table_statistics()
+                .filter(|summary| !summary.is_empty())
+                .map(Arc::new);
             cache.versions = versions;
         }
         cache.summary.clone()
-    }
-
-    pub fn update_statistics(&self) -> Result<(), StorageError> {
-        let flushed = if self.db.is_writable() {
-            self.db.flush()?;
-            true
-        } else {
-            // A read-only store may have recovered writes from the WAL.
-            [&self.dspo_cf, &self.spog_cf, &self.graphs_cf]
-                .into_iter()
-                .all(|cf| self.db.memtables_are_empty(cf))
-        };
-        let versions = self.statistics_versions();
-        let summary = if flushed && let Some((summary, false)) = self.table_statistics() {
-            summary
-        } else {
-            // A tombstone may hide a key in another SST, even after a
-            // compaction that moved the files without rewriting them.
-            let summary = self.scan_statistics()?;
-            if self.db.is_writable() {
-                self.db
-                    .insert(&self.default_cf, STATISTICS_KEY, &summary.encode())?;
-            }
-            summary
-        };
-        *self
-            .statistics
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = StatisticsCache {
-            versions,
-            summary: Some(Arc::new(summary)),
-        };
-        Ok(())
-    }
-
-    fn scan_statistics(&self) -> Result<RocksDbStatistics, StorageError> {
-        let reader = self.snapshot();
-        Ok(RocksDbStatistics {
-            default_graph: GraphStatistics::collect(
-                reader.dspo_quads(&[]),
-                reader.dpos_quads(&[]),
-            )?,
-            named_graphs: GraphStatistics::collect(reader.spog_quads(&[]), reader.posg_quads(&[]))?,
-            named_graph_count: reader
-                .reader
-                .len(&self.graphs_cf)?
-                .try_into()
-                .unwrap_or(u64::MAX),
-        })
     }
 
     pub fn compact(&self) -> Result<(), StorageError> {
@@ -2034,7 +1968,7 @@ mod tests {
 
     #[test]
     #[expect(clippy::panic_in_result_fn)]
-    fn missing_table_properties_require_a_complete_summary() -> Result<(), StorageError> {
+    fn missing_table_properties_disable_statistics() -> Result<(), StorageError> {
         let dir = TempDir::new()?;
         let s = NamedNode::new_unchecked("urn:s");
         let quad = Quad::new(s.clone(), s.clone(), s.clone(), GraphName::DefaultGraph);
@@ -2061,12 +1995,7 @@ mod tests {
             tx.commit()?;
             storage.flush()?;
             assert!(storage.snapshot().statistics().is_none());
-            storage.update_statistics()?;
-            assert!(storage.snapshot().statistics().is_some());
         }
-        let storage = RocksDbStorage::open_read_only(dir.path())?;
-        let reader = storage.snapshot();
-        assert_eq!(reader.statistics().map(|s| s.named_graph_count), Some(1));
         Ok(())
     }
 

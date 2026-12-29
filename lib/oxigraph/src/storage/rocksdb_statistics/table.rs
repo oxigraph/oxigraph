@@ -11,7 +11,7 @@ use crate::storage::rocksdb_wrapper::TablePropertyCollector;
 use rustc_hash::FxHashMap;
 use std::ffi::CStr;
 
-// Version of the SST property, independent of the store and summary formats.
+// Version of the SST property, independent of the store format.
 const PROPERTY_VERSION: u8 = 1;
 
 // Avoid unbounded properties for datasets with a different predicate or class
