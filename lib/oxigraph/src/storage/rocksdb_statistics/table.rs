@@ -45,6 +45,26 @@ struct PredicateStatistics {
     objects: Distinct,
 }
 
+impl PredicateStatistics {
+    fn subjects(&self, disjoint: bool) -> u64 {
+        if disjoint {
+            return self.subject_count;
+        }
+        let estimate = self.subject_sketch.count().min(self.subject_count);
+        // If every table has one row per subject, a small sketch undercount
+        // would double the estimated lookup cost. Allow roughly two standard
+        // errors (1.04 / sqrt(512) each), but respect exact small sets.
+        if self.subject_count == self.quads
+            && matches!(self.subject_sketch, Distinct::HyperLogLog(_))
+            && self.quads - estimate <= self.quads / 10
+        {
+            self.quads
+        } else {
+            estimate
+        }
+    }
+}
+
 // First and last encoded (subject, predicate) in one nonempty SPO table.
 type KeyRange = (Vec<u8>, Vec<u8>);
 
@@ -327,11 +347,7 @@ impl TableStatistics {
                             predicate,
                             PredicateCounts {
                                 quads: p.quads,
-                                subjects: if disjoint {
-                                    p.subject_count
-                                } else {
-                                    p.subject_sketch.count().min(p.quads)
-                                },
+                                subjects: p.subjects(disjoint),
                                 objects: p.objects.count().min(p.quads),
                             },
                         )
@@ -409,11 +425,38 @@ mod tests {
     }
 
     #[test]
+    fn functional_predicate_in_interleaved_tables() {
+        let predicate = NamedNode::new_unchecked("urn:p");
+        let p = EncodedTerm::from(&predicate);
+        for extra_object in [false, true] {
+            let mut merged = TableStatistics::default();
+            for start in 0..2 {
+                let mut collector = SpoCollector::default();
+                for i in (start..100_u128).step_by(2) {
+                    let subject = EncodedTerm::NumericalBlankNode {
+                        id: i.to_be_bytes(),
+                    };
+                    collector.add_user_key(&encode_term_triple(&subject, &p, &p), true);
+                    if extra_object && i == 0 {
+                        collector.add_user_key(&encode_term_triple(&subject, &p, &subject), true);
+                    }
+                }
+                merged.merge(collector.finish().unwrap()).unwrap();
+            }
+            let graph = merged.into_graph();
+            assert_eq!(
+                graph.quad_count(Some(&predicate.clone().into()), Some(&predicate), None),
+                Some(if extra_object { 2 } else { 1 })
+            );
+        }
+    }
+
+    #[test]
     fn overlapping_subject_ranges_use_the_union() {
         let predicate = NamedNode::new_unchecked("urn:p");
         let p = EncodedTerm::from(&predicate);
         let mut merged = TableStatistics::default();
-        for (range, object) in [(0_u128..10, &p), (5..15, &EncodedTerm::from(&rdf::TYPE))] {
+        for (range, object) in [(0_u128..10, &p), (8..18, &EncodedTerm::from(&rdf::TYPE))] {
             let mut collector = SpoCollector::default();
             for i in range {
                 let subject = EncodedTerm::NumericalBlankNode {
@@ -425,7 +468,7 @@ mod tests {
         }
         let counts = merged.into_graph().counts(&predicate).unwrap();
         assert_eq!(counts.quads, 20);
-        assert_eq!(counts.subjects, 15);
+        assert_eq!(counts.subjects, 18);
     }
 
     #[test]
