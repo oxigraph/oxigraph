@@ -245,7 +245,7 @@ impl TryFrom<Float> for Integer {
     #[expect(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn try_from(value: Float) -> Result<Self, Self::Error> {
         let value = f32::from(value);
-        if (i64::MIN as f32..=i64::MAX as f32).contains(&value) {
+        if (i64::MIN as f32..i64::MAX as f32).contains(&value) {
             Ok(Self::from(value.trunc() as i64))
         } else {
             Err(TooLargeForIntegerError)
@@ -260,7 +260,7 @@ impl TryFrom<Double> for Integer {
     #[expect(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn try_from(value: Double) -> Result<Self, Self::Error> {
         let value = f64::from(value);
-        if (i64::MIN as f64..=i64::MAX as f64).contains(&value) {
+        if (i64::MIN as f64..i64::MAX as f64).contains(&value) {
             Ok(Self::from(value.trunc() as i64))
         } else {
             Err(TooLargeForIntegerError)
@@ -311,9 +311,10 @@ mod tests {
             Integer::try_from(Float::from(i64::MIN as f32))?,
             Integer::MIN
         );
+        Integer::try_from(Float::from(i64::MAX as f32)).unwrap_err();
         assert_eq!(
-            Integer::try_from(Float::from(i64::MAX as f32))?,
-            Integer::MAX
+            Integer::try_from(Float::from((i64::MAX as f32).next_down()))?,
+            Integer::from_str("9223371487098961920")?
         );
         Integer::try_from(Float::from((i64::MIN as f32).next_down())).unwrap_err();
         Integer::try_from(Float::from((i64::MAX as f32).next_up())).unwrap_err();
@@ -344,9 +345,10 @@ mod tests {
             Integer::try_from(Double::from(i64::MIN as f64))?,
             Integer::MIN
         );
+        Integer::try_from(Double::from(i64::MAX as f64)).unwrap_err();
         assert_eq!(
-            Integer::try_from(Double::from(i64::MAX as f64))?,
-            Integer::MAX
+            Integer::try_from(Double::from((i64::MAX as f64).next_down()))?,
+            Integer::from_str("9223372036854774784")?
         );
         Integer::try_from(Double::from((i64::MIN as f64).next_down())).unwrap_err();
         Integer::try_from(Double::from((i64::MAX as f64).next_up())).unwrap_err();
