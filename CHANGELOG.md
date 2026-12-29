@@ -57,7 +57,7 @@
 - `sparopt`: OPTIONAL patterns nested in other OPTIONAL patterns can be evaluated with for-loop left joins.
 - `sparopt`: when a join becomes a for-loop join, its right side is ordered knowing the variables bound by its left side, as for `LATERAL` and `OPTIONAL`. A `UNION` or a group with a `FILTER` joined with another pattern no longer scans the same pattern again for each row of the left side (#1951).
 - SPARQL XML results: a list of solutions ending before the `</results>` and `</sparql>` closing tags, or followed by text after `</sparql>`, is now a syntax error. The parser returned the solutions read so far as if the document were complete.
-- `xsd:decimal`: `*` and `/` truncate results with more than 18 fractional digits. Some of them, like `(1/3)*1.7`, `1000/(1/3)` or `0/0.3`, returned no value.
+- `xsd:decimal`: `*` truncates results with more than 18 fractional digits. They returned no value, like `(1/3)*1.7`.
 
 
 # [0.5.7] - 2026-04-19
