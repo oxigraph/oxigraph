@@ -525,13 +525,13 @@ impl RocksDbStorage {
             .unwrap_or_else(PoisonError::into_inner);
         let graph = |tables: TableStatistics| Arc::new(tables.into_graph());
         let summary = RocksDbStatistics {
-            default_graph: cache.default_graph.get(&self.db, &self.dspo_cf, graph)?,
-            named_graphs: cache.named_graphs.get(&self.db, &self.spog_cf, graph)?,
-            named_graph_count: cache.named_graph_count.get(
-                &self.db,
-                &self.graphs_cf,
-                |tables| tables.distinct_subjects(),
-            )?,
+            default_graph: cache.default_graph.get(&self.db, &self.dspo_cf, graph),
+            named_graphs: cache.named_graphs.get(&self.db, &self.spog_cf, graph),
+            named_graph_count: cache
+                .named_graph_count
+                .get(&self.db, &self.graphs_cf, |tables| {
+                    tables.distinct_subjects()
+                }),
         };
         (!summary.is_empty()).then_some(summary)
     }
@@ -1992,51 +1992,75 @@ mod tests {
         let first = storage.statistics().unwrap();
         load(node.clone().into())?;
         let second = storage.statistics().unwrap();
-        assert!(Arc::ptr_eq(&first.default_graph, &second.default_graph));
-        assert!(!Arc::ptr_eq(&first.named_graphs, &second.named_graphs));
-        assert_eq!(first.named_graph_count, 0);
-        assert_eq!(second.named_graph_count, 1);
+        let shared = |a: &Option<Arc<GraphStatistics>>, b: &Option<Arc<GraphStatistics>>| {
+            Arc::ptr_eq(a.as_ref().unwrap(), b.as_ref().unwrap())
+        };
+        assert!(shared(&first.default_graph, &second.default_graph));
+        assert!(!shared(&first.named_graphs, &second.named_graphs));
+        assert_eq!(first.named_graph_count, Some(0));
+        assert_eq!(second.named_graph_count, Some(1));
 
         let mut tx = storage.start_transaction()?;
         tx.insert_named_graph(NamedNode::new_unchecked("urn:empty").into());
         tx.commit()?;
         storage.flush()?;
         let third = storage.statistics().unwrap();
-        assert!(Arc::ptr_eq(&second.default_graph, &third.default_graph));
-        assert!(Arc::ptr_eq(&second.named_graphs, &third.named_graphs));
-        assert_eq!(third.named_graph_count, 2);
+        assert!(shared(&second.default_graph, &third.default_graph));
+        assert!(shared(&second.named_graphs, &third.named_graphs));
+        assert_eq!(third.named_graph_count, Some(2));
         Ok(())
     }
 
     #[test]
     #[expect(clippy::panic_in_result_fn)]
-    fn missing_table_properties_disable_statistics() -> Result<(), StorageError> {
-        let dir = TempDir::new()?;
+    fn partial_statistics_after_reopen() -> Result<(), StorageError> {
+        use crate::storage::Statistic;
+        use spareval::Precision::{Absent, Inexact};
+
         let s = NamedNode::new_unchecked("urn:s");
-        let quad = Quad::new(s.clone(), s.clone(), s.clone(), GraphName::DefaultGraph);
-        {
-            // Simulate an older store with an SST predating the collector.
-            let mut families = RocksDbStorage::column_families();
-            for cf in &mut families {
-                cf.table_property_collector = None;
+        for missing in [Some(DSPO_CF), Some(SPOG_CF), Some(GRAPHS_CF), None] {
+            let dir = TempDir::new()?;
+            {
+                // Simulate legacy SSTs in one index or in the entire store.
+                let mut families = RocksDbStorage::column_families();
+                for cf in &mut families {
+                    if missing.is_none_or(|name| cf.name == name) {
+                        cf.table_property_collector = None;
+                    }
+                }
+                let storage = RocksDbStorage::setup(Db::open_read_write(
+                    dir.path(),
+                    families,
+                    DbOptions::default(),
+                )?)?;
+                let mut tx = storage.start_transaction()?;
+                tx.insert(Quad::new(
+                    s.clone(),
+                    s.clone(),
+                    s.clone(),
+                    GraphName::DefaultGraph,
+                ));
+                tx.insert(Quad::new(s.clone(), s.clone(), s.clone(), s.clone()));
+                tx.commit()?;
+                storage.flush()?;
             }
-            let storage = RocksDbStorage::setup(Db::open_read_write(
-                dir.path(),
-                families,
-                DbOptions::default(),
-            )?)?;
-            let mut tx = storage.start_transaction()?;
-            tx.insert(quad);
-            tx.commit()?;
-            storage.flush()?;
-        }
-        {
-            let storage = RocksDbStorage::open(dir.path())?;
-            let mut tx = storage.start_transaction()?;
-            tx.insert(Quad::new(s.clone(), s.clone(), s.clone(), s.clone()));
-            tx.commit()?;
-            storage.flush()?;
-            assert!(storage.snapshot().statistics().is_none());
+            let storage = RocksDbStorage::open_read_only(dir.path())?;
+            let reader = storage.snapshot();
+            let Some(missing) = missing else {
+                assert!(reader.statistics().is_none());
+                continue;
+            };
+            let summary = reader.statistics().unwrap();
+            let estimate = |stat| summary.estimate(&stat, &reader);
+            let expected = |cf| if cf == missing { Absent } else { Inexact(1) };
+            for (cf, graph) in [(DSPO_CF, Some(GraphName::DefaultGraph)), (SPOG_CF, None)] {
+                assert_eq!(
+                    estimate(Statistic::Quads(None, None, None, graph.clone())),
+                    expected(cf)
+                );
+                assert_eq!(estimate(Statistic::DistinctPredicates(graph)), expected(cf));
+            }
+            assert_eq!(estimate(Statistic::NamedGraphs), expected(GRAPHS_CF));
         }
         Ok(())
     }

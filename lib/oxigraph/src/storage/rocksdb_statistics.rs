@@ -16,10 +16,10 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub(super) struct RocksDbStatistics {
-    pub default_graph: Arc<GraphStatistics>,
+    pub default_graph: Option<Arc<GraphStatistics>>,
     /// Counts quads across all named graphs, including repeated triples in different graphs.
-    pub named_graphs: Arc<GraphStatistics>,
-    pub named_graph_count: u64,
+    pub named_graphs: Option<Arc<GraphStatistics>>,
+    pub named_graph_count: Option<u64>,
 }
 
 #[derive(Default)]
@@ -79,13 +79,15 @@ impl GraphStatistics {
 
 impl RocksDbStatistics {
     pub fn is_empty(&self) -> bool {
-        self.named_graph_count == 0 && self.default_graph.quads == 0 && self.named_graphs.quads == 0
+        self.named_graph_count.unwrap_or_default() == 0
+            && self.default_graph.as_ref().is_none_or(|g| g.quads == 0)
+            && self.named_graphs.as_ref().is_none_or(|g| g.quads == 0)
     }
 
     fn graph(&self, name: Option<&GraphName>) -> Option<&GraphStatistics> {
         match name {
-            Some(GraphName::DefaultGraph) => Some(&self.default_graph),
-            None => Some(&self.named_graphs),
+            Some(GraphName::DefaultGraph) => self.default_graph.as_deref(),
+            None => self.named_graphs.as_deref(),
             Some(_) => None,
         }
     }
@@ -120,7 +122,7 @@ impl RocksDbStatistics {
             Statistic::DistinctPredicates(graph) => self
                 .graph(graph.as_ref())
                 .map(|g| g.predicates.len() as u64),
-            Statistic::NamedGraphs => Some(self.named_graph_count),
+            Statistic::NamedGraphs => self.named_graph_count,
         };
         count.map_or(Precision::Absent, Precision::Inexact)
     }
