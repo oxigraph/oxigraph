@@ -1876,7 +1876,7 @@ fn normalize_day(yr: i64, mo: i64, mut da: i64) -> Option<(i64, u8, u8)> {
             yr = yr2;
             mo = mo2;
             da = da.checked_add(days_in_month(Some(yr), mo).into())?;
-        } else if da > days_in_month(Some(yr), mo).into() {
+        } else if da > i64::from(days_in_month(Some(yr), mo)) {
             da = da.checked_sub(days_in_month(Some(yr), mo).into())?;
             let (yr2, mo2) = normalize_month(yr, i64::from(mo).checked_add(1)?)?;
             yr = yr2;
