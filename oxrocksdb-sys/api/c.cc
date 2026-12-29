@@ -74,9 +74,15 @@ class PropertyCollector final : public TablePropertiesCollector {
 
   Status AddUserKey(const Slice& key, const Slice&,
                     ROCKSDB_NAMESPACE::EntryType type,
-                    ROCKSDB_NAMESPACE::SequenceNumber, uint64_t) override {
+                    ROCKSDB_NAMESPACE::SequenceNumber sequence,
+                    uint64_t) override {
+    if (type != ROCKSDB_NAMESPACE::kEntryPut &&
+        type != ROCKSDB_NAMESPACE::kEntryDelete &&
+        type != ROCKSDB_NAMESPACE::kEntrySingleDelete) {
+      return Status::OK();
+    }
     callbacks_.add_user_key(state_, key.data(), key.size(),
-                            type == ROCKSDB_NAMESPACE::kEntryPut);
+                            type == ROCKSDB_NAMESPACE::kEntryPut, sequence);
     return Status::OK();
   }
 

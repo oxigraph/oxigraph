@@ -35,7 +35,7 @@ typedef struct oxrocksdb_table_property_collector_t {
   const char* name;
   void* (*create)(void);
   void (*add_user_key)(void* state, const char* key, size_t size,
-                       unsigned char is_put);
+                       unsigned char is_put, uint64_t sequence);
   oxrocksdb_slice_t (*finish)(void* state);
   void (*destroy)(void* state);
 } oxrocksdb_table_property_collector_t;

@@ -39,7 +39,7 @@ macro_rules! ffi_result {
 pub trait TablePropertyCollector: Default + Send + 'static {
     const NAME: &'static CStr;
 
-    fn add_user_key(&mut self, key: &[u8], is_put: bool);
+    fn add_user_key(&mut self, key: &[u8], is_put: bool, sequence: u64);
     fn finish(&mut self) -> Option<&[u8]>;
 }
 
@@ -57,11 +57,12 @@ impl TablePropertyCollectorFactory {
             key: *const c_char,
             size: usize,
             is_put: u8,
+            sequence: u64,
         ) {
             // RocksDB lends the key only for the duration of AddUserKey.
             let collector = unsafe { &mut *state.cast::<T>() };
             let key = unsafe { slice::from_raw_parts(key.cast(), size) };
-            collector.add_user_key(key, is_put != 0);
+            collector.add_user_key(key, is_put != 0, sequence);
         }
 
         unsafe extern "C" fn finish<T: TablePropertyCollector>(

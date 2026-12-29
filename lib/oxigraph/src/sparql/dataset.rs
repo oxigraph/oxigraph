@@ -290,6 +290,58 @@ mod tests {
 
     #[test]
     #[expect(clippy::panic_in_result_fn)]
+    fn statistics_follow_duplicate_loads_deletes_and_reinserts() -> Result<(), StorageError> {
+        let dir = tempfile::tempdir()?;
+        let storage = Storage::open(dir.path())?;
+        let class = NamedNode::new_unchecked("urn:class");
+        let quad = |s| {
+            Quad::new(
+                NamedNode::new_unchecked(s),
+                rdf::TYPE,
+                class.clone(),
+                GraphName::DefaultGraph,
+            )
+        };
+        let load = || -> Result<(), StorageError> {
+            let mut loader = storage.bulk_loader();
+            loader.load_batch(vec![quad("urn:a"), quad("urn:b")], 1)?;
+            loader.commit()
+        };
+        let check = |count| {
+            let dataset = DatasetView::new(storage.snapshot());
+            let default = Some(&GraphName::DefaultGraph);
+            assert_eq!(
+                dataset.quad_count(None, None, None, default),
+                Inexact(count)
+            );
+            assert_eq!(
+                dataset.quad_count(None, Some(&rdf::TYPE), None, default),
+                Inexact(count)
+            );
+            assert_eq!(
+                dataset.quad_count(None, Some(&rdf::TYPE), Some(&class.clone().into()), default),
+                Inexact(count)
+            );
+        };
+        load()?;
+        load()?;
+        check(2);
+        let mut tx = storage.start_transaction()?;
+        tx.remove(&quad("urn:a"));
+        tx.remove(&quad("urn:absent"));
+        tx.commit()?;
+        storage.flush()?;
+        check(1);
+        let mut tx = storage.start_transaction()?;
+        tx.insert(quad("urn:a"));
+        tx.commit()?;
+        storage.flush()?;
+        check(2);
+        Ok(())
+    }
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
     fn statistics_follow_flush_ingestion_and_compaction() -> Result<(), StorageError> {
         let dir = tempfile::tempdir()?;
         let s = NamedNode::new_unchecked("urn:s");
@@ -384,12 +436,8 @@ mod tests {
         }
         tx.commit()?;
         storage.flush()?;
-        // A tombstone must not be counted as an additional quad.
         let deleted = DatasetView::new(storage.snapshot());
-        assert!(matches!(
-            deleted.quad_count(None, None, None, default),
-            Inexact(4 | 5)
-        ));
+        assert_eq!(deleted.quad_count(None, None, None, default), Inexact(4));
         drop(deleted);
         storage.compact()?;
         let compacted = DatasetView::new(storage.snapshot());

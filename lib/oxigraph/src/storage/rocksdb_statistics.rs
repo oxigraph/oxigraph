@@ -2,6 +2,7 @@
 
 mod distinct;
 mod table;
+mod versions;
 
 pub(super) use table::{SpoCollector, SpogCollector, TableStatistics};
 
