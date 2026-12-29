@@ -50,7 +50,6 @@ use std::fmt;
 #[cfg(not(target_family = "wasm"))]
 use std::fs::File;
 use std::io::{Read, Write};
-use std::mem::swap;
 #[cfg(not(target_family = "wasm"))]
 use std::num::NonZero;
 #[cfg(not(target_family = "wasm"))]
@@ -1511,8 +1510,10 @@ pub struct BulkLoader<'a> {
     storage: StorageBulkLoader<'a>,
     num_threads: Option<usize>,
     max_memory_size: Option<usize>,
-    on_parse_error: Option<Arc<dyn Fn(RdfParseError) -> Result<(), RdfParseError> + Send + Sync>>,
+    on_parse_error: Option<Arc<ParseErrorCallback>>,
 }
+
+type ParseErrorCallback = dyn Fn(RdfParseError) -> Result<(), RdfParseError> + Send + Sync;
 
 impl BulkLoader<'_> {
     /// Sets the maximal number of background threads to be used by the bulk loader.
@@ -1634,27 +1635,7 @@ impl BulkLoader<'_> {
         parser: impl Into<RdfParser>,
         reader: impl Read,
     ) -> Result<(), LoaderError> {
-        let on_parse_error = self.on_parse_error.as_ref().map(Arc::clone);
-        self.load_ok_quads(
-            parser
-                .into()
-                .rename_blank_nodes()
-                .for_reader(reader)
-                .filter_map(|r| match r {
-                    Ok(q) => Some(Ok(q)),
-                    Err(e) => {
-                        if let Some(callback) = &on_parse_error {
-                            if let Err(e) = callback(e) {
-                                Some(Err(e))
-                            } else {
-                                None
-                            }
-                        } else {
-                            Some(Err(e))
-                        }
-                    }
-                }),
-        )
+        self.load_parsed_quads(parser.into().rename_blank_nodes().for_reader(reader))
     }
 
     /// Loads serialized RDF in a slice using the bulk loader.
@@ -1705,27 +1686,32 @@ impl BulkLoader<'_> {
         parser: impl Into<RdfParser>,
         slice: &(impl AsRef<[u8]> + ?Sized),
     ) -> Result<(), LoaderError> {
-        let on_parse_error = self.on_parse_error.as_ref().map(Arc::clone);
-        self.load_ok_quads(
-            parser
-                .into()
-                .rename_blank_nodes()
-                .for_slice(slice)
-                .filter_map(|r| match r {
-                    Ok(q) => Some(Ok(q)),
-                    Err(e) => {
-                        if let Some(callback) = &on_parse_error {
-                            if let Err(e) = callback(e.into()) {
-                                Some(Err(e))
-                            } else {
-                                None
-                            }
-                        } else {
-                            Some(Err(e.into()))
-                        }
-                    }
-                }),
-        )
+        self.load_parsed_quads(parser.into().rename_blank_nodes().for_slice(slice))
+    }
+
+    fn load_parsed_quads(
+        &mut self,
+        quads: impl Iterator<Item = Result<Quad, impl Into<RdfParseError>>>,
+    ) -> Result<(), LoaderError> {
+        let on_parse_error = self.on_parse_error.clone();
+        self.load_ok_quads(Self::handle_parse_errors(quads, on_parse_error.as_deref()))
+    }
+
+    fn handle_parse_errors(
+        quads: impl Iterator<Item = Result<Quad, impl Into<RdfParseError>>>,
+        on_parse_error: Option<&ParseErrorCallback>,
+    ) -> impl Iterator<Item = Result<Quad, RdfParseError>> {
+        quads.filter_map(move |result| match result {
+            Ok(quad) => Some(Ok(quad)),
+            Err(error) => {
+                let error = error.into();
+                if let Some(callback) = on_parse_error {
+                    callback(error).err().map(Err)
+                } else {
+                    Some(Err(error))
+                }
+            }
+        })
     }
 
     /// Loads RDF file using the bulk loader.
@@ -1783,60 +1769,12 @@ impl BulkLoader<'_> {
         if target_num_threads < 2 {
             return self.load_from_reader(parser, File::open(path).map_err(RdfParseError::from)?);
         }
-        let target_batch_size = self.target_batch_size();
-        let on_parse_error = self.on_parse_error.as_ref().map(Arc::clone);
         let parsers = parser
             .into()
             .rename_blank_nodes()
             .split_file_for_parallel_parsing(path, target_num_threads)
             .map_err(RdfParseError::Io)?;
-        thread::scope(|scope| {
-            let (sender, receiver) = mpsc::sync_channel(1);
-            let threads = parsers
-                .into_iter()
-                .map(|parser| {
-                    let sender = sender.clone();
-                    let on_parse_error = on_parse_error.clone();
-                    scope.spawn(move || {
-                        let mut batch = Vec::with_capacity(target_batch_size);
-                        for result in parser {
-                            match result {
-                                Ok(quad) => {
-                                    batch.push(quad);
-                                    if batch.len() >= target_batch_size {
-                                        let mut batch_to_save =
-                                            Vec::with_capacity(target_batch_size);
-                                        swap(&mut batch, &mut batch_to_save);
-                                        if sender.send(batch_to_save).is_err() {
-                                            return Ok(());
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    if let Some(callback) = &on_parse_error {
-                                        callback(e)?;
-                                    } else {
-                                        return Err(LoaderError::from(e));
-                                    }
-                                }
-                            }
-                        }
-                        if !batch.is_empty() {
-                            let _we_are_returning = sender.send(batch);
-                        }
-                        Ok(())
-                    })
-                })
-                .collect::<Vec<_>>();
-            drop(sender);
-            while let Ok(batch) = receiver.recv() {
-                self.storage.load_batch(batch, target_num_threads)?;
-            }
-            for thread in threads {
-                map_thread_result(thread.join()).map_err(StorageError::from)??;
-            }
-            Ok(())
-        })
+        self.parallel_load_parsed_quads(parsers, target_num_threads)
     }
 
     /// Loads serialized RDF in a slice using the bulk loader.
@@ -1894,52 +1832,47 @@ impl BulkLoader<'_> {
         if target_num_threads < 2 {
             return self.load_from_slice(parser, slice);
         }
-        let target_batch_size = self.target_batch_size();
-        let on_parse_error = self.on_parse_error.as_ref().map(Arc::clone);
         let parsers = parser
             .into()
             .rename_blank_nodes()
             .split_slice_for_parallel_parsing(slice, target_num_threads);
+        self.parallel_load_parsed_quads(parsers, target_num_threads)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn parallel_load_parsed_quads<E: Into<RdfParseError>>(
+        &mut self,
+        parsers: impl IntoIterator<Item = impl Iterator<Item = Result<Quad, E>> + Send>,
+        target_num_threads: usize,
+    ) -> Result<(), LoaderError> {
+        let target_batch_size = self.target_batch_size();
+        let on_parse_error = self.on_parse_error.as_deref();
         thread::scope(|scope| {
             let (sender, receiver) = mpsc::sync_channel(1);
             let threads = parsers
                 .into_iter()
                 .map(|parser| {
                     let sender = sender.clone();
-                    let on_parse_error = on_parse_error.clone();
-                    scope.spawn(move || {
+                    scope.spawn(move || -> Result<(), LoaderError> {
                         let mut batch = Vec::with_capacity(target_batch_size);
-                        for result in parser {
-                            match result {
-                                Ok(quad) => {
-                                    batch.push(quad);
-                                    if batch.len() >= target_batch_size {
-                                        let mut batch_to_save =
-                                            Vec::with_capacity(target_batch_size);
-                                        swap(&mut batch, &mut batch_to_save);
-                                        if sender.send(batch_to_save).is_err() {
-                                            return Ok(());
-                                        }
-                                    }
+                        for quad in Self::handle_parse_errors(parser, on_parse_error) {
+                            batch.push(quad?);
+                            if batch.len() >= target_batch_size {
+                                if sender.send(batch).is_err() {
+                                    return Ok(());
                                 }
-                                Err(e) => {
-                                    if let Some(callback) = &on_parse_error {
-                                        callback(e.into())?;
-                                    } else {
-                                        return Err(LoaderError::from(RdfParseError::from(e)));
-                                    }
-                                }
+                                batch = Vec::with_capacity(target_batch_size);
                             }
                         }
                         if !batch.is_empty() {
-                            let _we_are_returning = sender.send(batch);
+                            drop(sender.send(batch));
                         }
                         Ok(())
                     })
                 })
                 .collect::<Vec<_>>();
             drop(sender);
-            while let Ok(batch) = receiver.recv() {
+            for batch in receiver {
                 self.storage.load_batch(batch, target_num_threads)?;
             }
             for thread in threads {
@@ -1972,9 +1905,8 @@ impl BulkLoader<'_> {
         for quad in quads {
             batch.push(quad?);
             if batch.len() >= target_batch_size {
-                let mut batch_to_save = Vec::with_capacity(target_batch_size);
-                swap(&mut batch, &mut batch_to_save);
-                self.storage.load_batch(batch_to_save, target_num_threads)?;
+                self.storage.load_batch(batch, target_num_threads)?;
+                batch = Vec::with_capacity(target_batch_size);
             }
         }
         if !batch.is_empty() {

@@ -71,7 +71,8 @@ impl Iterator for TestManifest {
             if let Some(next) = self.next_test().transpose() {
                 return Some(next);
             }
-            if let Err(e) = self.load_next_manifest().transpose()? {
+            let url = self.manifests_to_do.pop_front()?;
+            if let Err(e) = self.load_manifest(&url) {
                 return Some(Err(e));
             }
         }
@@ -174,14 +175,8 @@ impl TestManifest {
                     let service_data =
                         self.graph
                             .objects_for_subject_predicate(&n, &qt::SERVICE_DATA)
-                            .filter_map(|g| match g {
-                                Term::NamedNode(g) => Some(g.into()),
-                                Term::BlankNode(g) => Some(g.into()),
-                                Term::Literal(_) => None,
-                                #[cfg(feature = "rdf-12")]
-                                Term::Triple(_) => None,
-                            })
-                            .filter_map(|g: NamedOrBlankNode| {
+                            .filter_map(|g| NamedOrBlankNode::try_from(g).ok())
+                            .filter_map(|g| {
                                 if let (
                                     Some(Term::NamedNode(endpoint)),
                                     Some(Term::NamedNode(data)),
@@ -296,21 +291,21 @@ impl TestManifest {
         ))
     }
 
-    fn load_next_manifest(&mut self) -> Result<Option<()>> {
-        let Some(url) = self.manifests_to_do.pop_front() else {
-            return Ok(None);
-        };
+    fn load_manifest(&mut self, url: &str) -> Result<()> {
         self.graph.clear();
-        load_to_graph(&url, &mut self.graph, guess_rdf_format(&url)?, None, false)?;
+        let format = guess_rdf_format(url)?;
+        load_to_graph(url, &mut self.graph, format, None, false)?;
 
-        let manifests = self
-            .graph
-            .subjects_for_predicate_object(&rdf::TYPE, &mf::MANIFEST.into())
-            .collect::<Vec<_>>();
-        if manifests.len() != 1 {
-            bail!("The file should contain a single manifest");
-        }
-        let mut manifest = manifests.into_iter().next().unwrap();
+        let manifest_type = mf::MANIFEST.into();
+        let mut manifest = {
+            let mut manifests = self
+                .graph
+                .subjects_for_predicate_object(&rdf::TYPE, &manifest_type);
+            let (Some(manifest), None) = (manifests.next(), manifests.next()) else {
+                bail!("The file should contain a single manifest");
+            };
+            manifest
+        };
         if let Some(base_iri) = self
             .graph
             .object_for_subject_predicate(&manifest, &mf::ASSUMED_TEST_BASE)
@@ -319,16 +314,10 @@ impl TestManifest {
                 bail!("Invalid base IRI: {base_iri}");
             };
             self.graph.clear();
-            load_to_graph(
-                &url,
-                &mut self.graph,
-                guess_rdf_format(&url)?,
-                Some(base_iri.as_str()),
-                false,
-            )?;
+            load_to_graph(url, &mut self.graph, format, Some(base_iri.as_str()), false)?;
             manifest = self
                 .graph
-                .subject_for_predicate_object(&rdf::TYPE, &mf::MANIFEST.into())
+                .subject_for_predicate_object(&rdf::TYPE, &manifest_type)
                 .context("no manifest found")?;
         }
 
@@ -338,9 +327,8 @@ impl TestManifest {
         {
             Some(Term::BlankNode(list)) => {
                 self.manifests_to_do.extend(
-                    RdfListIterator::iter(&self.graph, list.into()).filter_map(|m| match m {
-                        Term::NamedNode(nm) => Some(nm.into_string()),
-                        _ => None,
+                    RdfListIterator::iter(&self.graph, list.into()).filter_map(|term| {
+                        NamedNode::try_from(term).ok().map(NamedNode::into_string)
                     }),
                 );
             }
@@ -362,7 +350,7 @@ impl TestManifest {
             }
             None => (),
         }
-        Ok(Some(()))
+        Ok(())
     }
 }
 

@@ -5,6 +5,13 @@
   "name": "Oxigraph tests for JSON-LD",
   "sequence": [
     {
+      "@id": "#canonical_numbers",
+      "@type": ["jld:PositiveEvaluationTest", "jld:ToRDFTest"],
+      "name": "Canonicalize JSON numbers as RDF integers or doubles",
+      "input": "canonical_numbers.jsonld",
+      "expect": "canonical_numbers.nq"
+    },
+    {
       "@id": "#aliased_type",
       "@type": ["jld:PositiveEvaluationTest", "jld:ToRDFTest"],
       "name": "type aliased in the same level context",

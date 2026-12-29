@@ -89,6 +89,9 @@
     :graph_minus_graph_variable
     :nested_optional_for_loop
     :optional_bound_graph_for_loop
+    :optional_values_bound_graph
+    :optional_bound_graph_multiple_triples
+    :optional_unbound_graph
     :nested_optional_bind_from_input
     :lateral_subquery_input_bindings
     :lateral_union_reordering
@@ -584,6 +587,21 @@
     mf:name "Variables bound before a LATERAL sub-query are kept bound after it" ;
     mf:action <lateral_subquery_input_bindings_input.rq> ;
     mf:result <lateral_subquery_input_bindings_output.rq> .
+
+:optional_values_bound_graph a ox:QueryOptimizationTest ;
+    mf:name "OPTIONAL uses LATERAL when VALUES binds the graph" ;
+    mf:action <optional_values_bound_graph_input.rq> ;
+    mf:result <optional_values_bound_graph_output.rq> .
+
+:optional_bound_graph_multiple_triples a ox:QueryOptimizationTest ;
+    mf:name "OPTIONAL uses LATERAL for multiple triples in a bound graph" ;
+    mf:action <optional_bound_graph_multiple_triples_input.rq> ;
+    mf:result <optional_bound_graph_multiple_triples_output.rq> .
+
+:optional_unbound_graph a ox:QueryOptimizationTest ;
+    mf:name "OPTIONAL keeps a left join when the graph is unbound" ;
+    mf:action <optional_unbound_graph_input.rq> ;
+    mf:result <optional_unbound_graph_input.rq> .
 
 :nested_optional_bind_from_input rdf:type ox:QueryOptimizationTest ;
     mf:name "Nested OPTIONAL with a conflicting BIND from input is not converted to a for loop" ;

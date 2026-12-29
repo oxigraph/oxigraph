@@ -232,7 +232,7 @@ class TestParseQuerySolutions(unittest.TestCase):
         self.assertFalse(result)
 
     def test_parse_str_io(self) -> None:
-        result = parse_query_results("true", QueryResultsFormat.TSV)
+        result = parse_query_results(StringIO("true"), QueryResultsFormat.TSV)
         self.assertIsInstance(result, QueryBoolean)
         self.assertTrue(result)
 

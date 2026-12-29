@@ -11,6 +11,9 @@
     :results_json_duplicated_variables
     :results_xml_duplicated_variables
     :results_tsv_duplicated_variables
+    :results_tsv_invalid_variable
+    :results_tsv_incomplete_literal
+    :results_tsv_wrong_column_count
     :results_tsv_double_without_mantissa
     :results_json_ignored_keys
     :results_json_boolean_before_head
@@ -39,6 +42,18 @@
 :results_tsv_duplicated_variables rdf:type ox:NegativeTsvResultsSyntaxTest ;
     mf:name "Duplicated variables are not allowed" ;
     mf:action <duplicated_variables.tsv> .
+
+:results_tsv_invalid_variable rdf:type ox:NegativeTsvResultsSyntaxTest ;
+    mf:name "A TSV header must contain valid variable names" ;
+    mf:action <invalid_variable.tsv> .
+
+:results_tsv_incomplete_literal rdf:type ox:NegativeTsvResultsSyntaxTest ;
+    mf:name "A TSV literal must be closed" ;
+    mf:action <incomplete_literal.tsv> .
+
+:results_tsv_wrong_column_count rdf:type ox:NegativeTsvResultsSyntaxTest ;
+    mf:name "A TSV row must have the same number of columns as its header" ;
+    mf:action <wrong_column_count.tsv> .
 
 :results_tsv_double_without_mantissa rdf:type ox:NegativeTsvResultsSyntaxTest ;
     mf:name "A double needs at least one digit before the exponent" ;

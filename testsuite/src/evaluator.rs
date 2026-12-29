@@ -25,15 +25,16 @@ impl TestEvaluator {
         manifest
             .map(|test| {
                 let test = test?;
+                let outcome = test
+                    .kinds
+                    .iter()
+                    .filter_map(|kind| self.handlers.get(kind.as_str()))
+                    .map(|handler| handler(&test))
+                    .reduce(Result::and)
+                    .unwrap_or_else(|| bail!("No handler found for test {}", test.id));
                 Ok(TestResult {
-                    test: test.id.clone(),
-                    outcome: test
-                        .kinds
-                        .iter()
-                        .filter_map(|kind| self.handlers.get(kind.as_str()))
-                        .map(|h| h(&test))
-                        .reduce(Result::and)
-                        .unwrap_or_else(|| bail!("No handler found for test {}", test.id)),
+                    test: test.id,
+                    outcome,
                     date: OffsetDateTime::now_utc(),
                 })
             })

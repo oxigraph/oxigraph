@@ -4,6 +4,7 @@ use crate::reflect::*;
 use crate::utils::{IntoAsyncIter, to_option, to_option_ref, try_async_iter};
 use js_sys::{IntoIter, Uint8Array, try_iter};
 use oxigraph::io::{RdfFormat, RdfParseError, RdfParser, ReaderQuadParser};
+use oxigraph::model::GraphName;
 use oxrdfio::TokioAsyncReaderQuadParser;
 use std::error::Error;
 use std::fmt::{Debug, Formatter};
@@ -16,36 +17,15 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(skip_typescript)]
 pub fn parse(input: &JsValue, options: &JsValue) -> Result<JsValue, JsValue> {
-    // Parsing options
-    let mut format = None;
-    let mut base_iri = None;
-    let mut to_graph_name_rs = None;
-    let mut lenient = false;
-    let mut data_factory = None;
-    if let Some(options) = to_option_ref(options) {
-        if let Some(format_str) = reflect_get(options, &FORMAT)?.as_string() {
-            format = Some(rdf_format(&format_str)?);
-        }
-        base_iri = convert_base_iri(&reflect_get(options, &BASE_IRI)?)?;
-        to_graph_name_rs = to_option_ref(&reflect_get(options, &TO_GRAPH_NAME)?)
-            .map(to_graph_name)
-            .transpose()?;
-        lenient = reflect_get(options, &LENIENT)?.is_truthy();
-        data_factory = to_option(reflect_get(options, &DATA_FACTORY)?).map(Into::into);
-    }
-    let format = format
-        .ok_or_else(|| format_err!("The format option should be provided as a second argument of Store.load like parse(my_content, {{format: 'nt'}}"))?;
-
-    let mut parser = RdfParser::from_format(format);
-    if let Some(to_graph_name) = to_graph_name_rs {
-        parser = parser.with_default_graph(to_graph_name);
-    }
-    if let Some(base_iri) = base_iri {
-        parser = parser.with_base_iri(&base_iri).map_err(JsError::from)?;
-    }
-    if lenient {
-        parser = parser.lenient();
-    }
+    let parser_options = RdfParserOptions::from_js(options)?;
+    let data_factory = if let Some(options) = to_option_ref(options) {
+        to_option(reflect_get(options, &DATA_FACTORY)?).map(Into::into)
+    } else {
+        None
+    };
+    let parser = parser_options.into_parser(
+        "The format option should be provided as a second argument of Store.load like parse(my_content, {format: 'nt'})",
+    )?;
     let data_factory = data_factory.unwrap_or_else(default_data_factory);
     if let Some(buffer) = buffer_from_js_value(input) {
         Ok(parser
@@ -73,6 +53,51 @@ pub fn parse(input: &JsValue, options: &JsValue) -> Result<JsValue, JsValue> {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct RdfParserOptions {
+    format: Option<RdfFormat>,
+    base_iri: Option<String>,
+    to_graph_name: Option<GraphName>,
+    lenient: bool,
+}
+
+impl RdfParserOptions {
+    pub(crate) fn from_js(options: &JsValue) -> Result<Self, JsValue> {
+        let Some(options) = to_option_ref(options) else {
+            return Ok(Self::default());
+        };
+        Ok(Self {
+            format: reflect_get(options, &FORMAT)?
+                .as_string()
+                .as_deref()
+                .map(rdf_format)
+                .transpose()?,
+            base_iri: convert_base_iri(&reflect_get(options, &BASE_IRI)?)?,
+            to_graph_name: to_option_ref(&reflect_get(options, &TO_GRAPH_NAME)?)
+                .map(to_graph_name)
+                .transpose()?,
+            lenient: reflect_get(options, &LENIENT)?.is_truthy(),
+        })
+    }
+
+    pub(crate) fn into_parser(self, missing_format_message: &str) -> Result<RdfParser, JsValue> {
+        let format = self
+            .format
+            .ok_or_else(|| js_sys::Error::new(missing_format_message))?;
+        let mut parser = RdfParser::from_format(format);
+        if let Some(to_graph_name) = self.to_graph_name {
+            parser = parser.with_default_graph(to_graph_name);
+        }
+        if let Some(base_iri) = self.base_iri {
+            parser = parser.with_base_iri(&base_iri).map_err(JsError::from)?;
+        }
+        if self.lenient {
+            parser = parser.lenient();
+        }
+        Ok(parser)
+    }
+}
+
 pub fn rdf_format(format: &str) -> Result<RdfFormat, JsValue> {
     if format.contains('/') {
         RdfFormat::from_media_type(format)
@@ -90,7 +115,7 @@ pub fn convert_base_iri(value: &JsValue) -> Result<Option<String>, JsValue> {
     if let Some(value) = value.as_string() {
         Ok(Some(value))
     } else if let Ok(value) = to_named_node(value) {
-        Ok(Some(value.into_string().as_str().to_owned()))
+        Ok(Some(value.into_string().into()))
     } else {
         Err(format_err!(
             "If provided, the base IRI must be a NamedNode or a string"
@@ -122,14 +147,7 @@ impl Read for BytesInput {
             let Some(value) = self.iterator.next() else {
                 return Ok(0);
             };
-            let value = value.map_err(|e| io::Error::other(WrappedJsValue(e)))?;
-            self.current = Cursor::new(if let Some(buffer) = buffer_from_js_value(&value) {
-                buffer
-            } else {
-                return Err(io::Error::other(WrappedJsValue(format_err!(
-                    "The input iterator must yield a string or a Uint8Array"
-                ))));
-            });
+            self.current = input_chunk(value)?;
         }
     }
 }
@@ -164,16 +182,20 @@ impl AsyncRead for AsyncBytesInput {
             let Some(value) = ready!(self.iterator.poll_next(cx)) else {
                 return Poll::Ready(Ok(()));
             };
-            let value = value.map_err(|e| io::Error::other(WrappedJsValue(e)))?;
-            self.current = Cursor::new(if let Some(buffer) = buffer_from_js_value(&value) {
-                buffer
-            } else {
-                return Poll::Ready(Err(io::Error::other(WrappedJsValue(format_err!(
-                    "The input iterator must yield a string or a Uint8Array"
-                )))));
-            });
+            self.current = input_chunk(value)?;
         }
     }
+}
+
+fn input_chunk(value: Result<JsValue, JsValue>) -> io::Result<Cursor<Vec<u8>>> {
+    let value = value.map_err(|error| io::Error::other(WrappedJsValue(error)))?;
+    buffer_from_js_value(&value)
+        .map(Cursor::new)
+        .ok_or_else(|| {
+            io::Error::other(WrappedJsValue(format_err!(
+                "The input iterator must yield a string or a Uint8Array"
+            )))
+        })
 }
 
 pub fn buffer_from_js_value(value: &JsValue) -> Option<Vec<u8>> {

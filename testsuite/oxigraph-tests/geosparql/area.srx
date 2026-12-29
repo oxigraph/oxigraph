@@ -1,12 +1,45 @@
 <?xml version="1.0"?>
 <sparql xmlns="http://www.w3.org/2005/sparql-results#">
     <head>
-        <variable name="result"/>
+        <variable name="equivalent"/>
+        <variable name="case"/>
     </head>
     <results>
         <result>
-            <binding name="result">
+            <binding name="equivalent">
                 <literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal>
+            </binding>
+            <binding name="case">
+                <literal>square metre</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="equivalent">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal>
+            </binding>
+            <binding name="case">
+                <literal>square meter</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="equivalent">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal>
+            </binding>
+            <binding name="case">
+                <literal>square kilometre</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="equivalent">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal>
+            </binding>
+            <binding name="case">
+                <literal>square kilometer</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="case">
+                <literal>length unit</literal>
             </binding>
         </result>
     </results>

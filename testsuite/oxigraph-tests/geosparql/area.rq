@@ -1,4 +1,16 @@
 PREFIX geo: <http://www.opengis.net/ont/geosparql#>
 PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX uom: <http://www.opengis.net/def/uom/OGC/1.0/>
 
-SELECT ((geof:area("Polygon((0 0, 2 0, 2 2, 0 2, 0 0))"^^geo:wktLiteral, <http://www.opengis.net/def/uom/OGC/1.0/square_metre>) > 0.0) AS ?result) WHERE {}
+SELECT ((ROUND(?reference / 1000000000) = 49 && ROUND(geof:area(?polygon, ?unit) * ?scale) = ?reference) AS ?equivalent) ?case
+WHERE {
+    BIND("POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))"^^geo:wktLiteral AS ?polygon)
+    BIND(ROUND(geof:area(?polygon, uom:square_metre)) AS ?reference)
+    VALUES (?case ?unit ?scale) {
+        ("square metre" uom:square_metre 1)
+        ("square meter" uom:square_meter 1)
+        ("square kilometre" uom:square_kilometre 1000000)
+        ("square kilometer" uom:square_kilometer 1000000)
+        ("length unit" uom:metre 1)
+    }
+}

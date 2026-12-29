@@ -147,17 +147,18 @@ fn evaluate_negative_syntax_test(test: &Test, format: RdfFormat) -> Result<()> {
         bail!("File parsed without errors even if it should not");
     };
     // We ensure we do not fail because of an I/O error but a syntax one
-    for parent_error in error.chain() {
-        if parent_error.is::<io::Error>() {
+    for cause in error.chain() {
+        if cause.is::<io::Error>() {
             return Err(error);
         }
     }
     if let Some(result) = &test.result {
         let expected = read_file_to_string(result)?;
+        let actual = error.to_string();
         ensure!(
-            expected == error.to_string(),
+            expected == actual,
             "Not expected error message:\n{}",
-            format_diff(&expected, &error.to_string(), "message")
+            format_diff(&expected, &actual, "message")
         );
     }
     Ok(())
@@ -181,20 +182,31 @@ fn evaluate_eval_test(
     let action = test.action.as_deref().context("No action found")?;
     let actual_dataset = load_dataset(action, format, ignore_errors, lenient)
         .with_context(|| format!("Parse error on file {action}"))?;
+    check_dataset(test, actual_dataset, |url| {
+        load_expected_dataset(url, lenient)
+    })
+}
+
+fn load_expected_dataset(url: &str, lenient: bool) -> Result<Dataset> {
+    load_dataset(url, guess_rdf_format(url)?, false, lenient)
+        .with_context(|| format!("Parse error on file {url}"))
+}
+
+fn check_dataset(
+    test: &Test,
+    actual: Dataset,
+    load_expected: impl FnOnce(&str) -> Result<Dataset>,
+) -> Result<()> {
     let processor = RdfCanonicalizer::default();
-    let actual_dataset = processor
-        .canonicalize_dataset(actual_dataset)?
-        .collect::<Dataset>();
-    let results = test.result.as_ref().context("No tests result found")?;
-    let expected_dataset = load_dataset(results, guess_rdf_format(results)?, false, lenient)
-        .with_context(|| format!("Parse error on file {results}"))?;
-    let expected_dataset = processor
-        .canonicalize_dataset(expected_dataset)?
+    let actual = processor.canonicalize_dataset(actual)?.collect::<Dataset>();
+    let result = test.result.as_deref().context("No tests result found")?;
+    let expected = processor
+        .canonicalize_dataset(load_expected(result)?)?
         .collect::<Dataset>();
     ensure!(
-        expected_dataset == actual_dataset,
+        expected == actual,
         "The two files are not isomorphic. Diff:\n{}",
-        rdf_diff(expected_dataset, actual_dataset, "quads")
+        rdf_diff(expected, actual, "quads")
     );
     Ok(())
 }
@@ -225,30 +237,15 @@ fn evaluate_jsonld_to_rdf_test(test: &Test) -> Result<()> {
         let action = test.action.as_deref().context("No action found")?;
         let actual_dataset = parse_json_ld(action, profile, processing_mode, base_url)?
             .with_context(|| format!("Parse error on file {action}"))?;
-        let processor = RdfCanonicalizer::default();
-        let actual_dataset = processor
-            .canonicalize_dataset(actual_dataset)?
-            .collect::<Dataset>();
-        let results = test.result.as_ref().context("No tests result found")?;
-        let expected_dataset = load_dataset(results, guess_rdf_format(results)?, false, false)
-            .with_context(|| format!("Parse error on file {results}"))?;
-        let expected_dataset = processor
-            .canonicalize_dataset(expected_dataset)?
-            .collect::<Dataset>();
-        ensure!(
-            expected_dataset == actual_dataset,
-            "The two files are not isomorphic. Diff:\n{}",
-            rdf_diff(expected_dataset, actual_dataset, "quads")
-        );
-        Ok(())
+        check_dataset(test, actual_dataset, |url| {
+            load_expected_dataset(url, false)
+        })
     } else if test.kinds.contains(&jld::NEGATIVE_EVALUATION_TEST) {
         let action = test.action.as_deref().context("No action found")?;
         let result = parse_json_ld(action, profile, processing_mode, base_url)?;
-        ensure!(
-            result.is_err(),
-            "Properly parsed file even if it should not"
-        );
-        let actual_error = result.unwrap_err();
+        let Err(actual_error) = result else {
+            bail!("Properly parsed file even if it should not");
+        };
         let actual_error_code = actual_error.code().map(|c| c.to_string());
         ensure!(
             test.result.as_deref() == actual_error_code.as_deref(),
@@ -304,23 +301,11 @@ fn evaluate_n3_eval_test(test: &Test, ignore_errors: bool) -> Result<()> {
     let actual_dataset = n3_to_dataset(
         load_n3(action, ignore_errors).with_context(|| format!("Parse error on file {action}"))?,
     );
-    let processor = RdfCanonicalizer::default();
-    let actual_dataset = processor
-        .canonicalize_dataset(actual_dataset)?
-        .collect::<Dataset>();
-    let results = test.result.as_ref().context("No tests result found")?;
-    let expected_dataset = n3_to_dataset(
-        load_n3(results, false).with_context(|| format!("Parse error on file {results}"))?,
-    );
-    let expected_dataset = processor
-        .canonicalize_dataset(expected_dataset)?
-        .collect::<Dataset>();
-    ensure!(
-        expected_dataset == actual_dataset,
-        "The two files are not isomorphic. Diff:\n{}",
-        rdf_diff(expected_dataset, actual_dataset, "quads")
-    );
-    Ok(())
+    check_dataset(test, actual_dataset, |url| {
+        Ok(n3_to_dataset(
+            load_n3(url, false).with_context(|| format!("Parse error on file {url}"))?,
+        ))
+    })
 }
 
 fn evaluate_positive_c14n_test(test: &Test, format: RdfFormat) -> Result<()> {
@@ -426,16 +411,12 @@ fn are_json_equals(left: &str, right: &str) -> Result<bool> {
                     None
                 }
             } {
-                match stack.pop() {
-                    Some(JsonNode::Array(mut l)) => {
-                        l.push(node);
-                        stack.push(JsonNode::Array(l));
-                    }
-                    Some(JsonNode::Object(mut o)) => {
-                        if let Some(k) = current_keys.pop() {
-                            o.insert(k, node);
+                match stack.last_mut() {
+                    Some(JsonNode::Array(array)) => array.push(node),
+                    Some(JsonNode::Object(object)) => {
+                        if let Some(key) = current_keys.pop() {
+                            object.insert(key, node);
                         }
-                        stack.push(JsonNode::Object(o))
                     }
                     Some(_) => unreachable!(),
                     None => return Ok(node),

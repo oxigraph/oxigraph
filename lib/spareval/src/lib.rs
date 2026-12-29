@@ -89,10 +89,9 @@ impl Default for QueryEvaluator {
 impl QueryEvaluator {
     #[must_use]
     pub fn new() -> Self {
-        let custom_functions = CustomFunctionRegistry::default();
         Self {
             service_handler: ServiceHandlerRegistry::default(),
-            custom_functions,
+            custom_functions: CustomFunctionRegistry::default(),
             custom_aggregate_functions: CustomAggregateFunctionRegistry::default(),
             without_optimizations: false,
             run_stats: false,
@@ -652,105 +651,49 @@ impl PreparedQuery<'_> {
         QueryExplanation,
     ) {
         let start_planning = Timer::now();
-        let (results, plan_node_with_stats, planning_duration) = match self.query {
-            Query::Select(query) => {
-                let mut pattern = QueryExpression::from(&query.expression);
-                if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression_with(
-                        pattern,
-                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
-                    );
+        let expression = match self.query {
+            Query::Select(query) => &query.expression,
+            Query::Ask(query) => &query.expression,
+            Query::Construct(query) => &query.expression,
+            Query::Describe(query) => &query.pattern,
+        };
+        let mut pattern = QueryExpression::from(expression);
+        if !self.evaluator.without_optimizations {
+            pattern = Optimizer::optimize_query_expression_with(
+                pattern,
+                &QueryDatasetStatistics::new(&dataset, &self.dataset),
+            );
+        }
+        let planning_duration = start_planning.elapsed();
+        let (results, plan_node_with_stats) = match self.evaluator.simple_evaluator(
+            dataset,
+            self.dataset,
+            self.query.base_iri(),
+            explain,
+        ) {
+            Ok(evaluator) => match self.query {
+                Query::Select(_) => {
+                    let (results, explanation) =
+                        evaluator.evaluate_select(&pattern, self.substitutions);
+                    (results.map(QueryResults::Solutions), explanation)
                 }
-                let planning_duration = start_planning.elapsed();
-                let (results, explanation) = match self.evaluator.simple_evaluator(
-                    dataset,
-                    self.dataset,
-                    query.base_iri.as_ref(),
-                    explain,
-                ) {
-                    Ok(evaluator) => evaluator.evaluate_select(&pattern, self.substitutions),
-                    Err(e) => (Err(e), Rc::new(EvalNodeWithStats::empty())),
-                };
-                (
-                    results.map(QueryResults::Solutions),
-                    explanation,
-                    planning_duration,
-                )
-            }
-            Query::Ask(query) => {
-                let mut pattern = QueryExpression::from(&query.expression);
-                if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression_with(
-                        pattern,
-                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
-                    );
+                Query::Ask(_) => {
+                    let (results, explanation) =
+                        evaluator.evaluate_ask(&pattern, self.substitutions);
+                    (results.map(QueryResults::Boolean), explanation)
                 }
-                let planning_duration = start_planning.elapsed();
-                let (results, explanation) = match self.evaluator.simple_evaluator(
-                    dataset,
-                    self.dataset,
-                    query.base_iri.as_ref(),
-                    explain,
-                ) {
-                    Ok(evaluator) => evaluator.evaluate_ask(&pattern, self.substitutions),
-                    Err(e) => (Err(e), Rc::new(EvalNodeWithStats::empty())),
-                };
-                (
-                    results.map(QueryResults::Boolean),
-                    explanation,
-                    planning_duration,
-                )
-            }
-            Query::Construct(query) => {
-                let mut pattern = QueryExpression::from(&query.expression);
-                if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression_with(
-                        pattern,
-                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
-                    );
+                Query::Construct(query) => {
+                    let (results, explanation) =
+                        evaluator.evaluate_construct(&pattern, &query.template, self.substitutions);
+                    (results.map(QueryResults::Graph), explanation)
                 }
-                let planning_duration = start_planning.elapsed();
-                let (results, explanation) = match self.evaluator.simple_evaluator(
-                    dataset,
-                    self.dataset,
-                    query.base_iri.as_ref(),
-                    explain,
-                ) {
-                    Ok(evaluator) => {
-                        evaluator.evaluate_construct(&pattern, &query.template, self.substitutions)
-                    }
-                    Err(e) => (Err(e), Rc::new(EvalNodeWithStats::empty())),
-                };
-                (
-                    results.map(QueryResults::Graph),
-                    explanation,
-                    planning_duration,
-                )
-            }
-            Query::Describe(query) => {
-                let mut pattern = QueryExpression::from(&query.pattern);
-                if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression_with(
-                        pattern,
-                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
-                    );
+                Query::Describe(_) => {
+                    let (results, explanation) =
+                        evaluator.evaluate_describe(&pattern, self.substitutions);
+                    (results.map(QueryResults::Graph), explanation)
                 }
-                let planning_duration = start_planning.elapsed();
-                let (results, explanation) = match self.evaluator.simple_evaluator(
-                    dataset,
-                    self.dataset,
-                    query.base_iri.as_ref(),
-                    explain,
-                ) {
-                    Ok(evaluator) => evaluator.evaluate_describe(&pattern, self.substitutions),
-                    Err(e) => (Err(e), Rc::new(EvalNodeWithStats::empty())),
-                };
-                (
-                    results.map(QueryResults::Graph),
-                    explanation,
-                    planning_duration,
-                )
-            }
+            },
+            Err(e) => (Err(e), Rc::new(EvalNodeWithStats::empty())),
         };
         let explanation = QueryExplanation {
             inner: plan_node_with_stats,

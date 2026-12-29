@@ -51,7 +51,7 @@ type InternalTupleEvaluator<'a, T> =
 
 /// Wrapper on top of [`QueryableDataset`]
 struct EvalDataset<'a, D: QueryableDataset<'a>> {
-    dataset: Rc<D>,
+    dataset: D,
     specification: EncodedDatasetSpec<D::InternalTerm>,
     cancellation_token: CancellationToken,
     _lifetime: PhantomData<&'a ()>,
@@ -96,7 +96,7 @@ impl<'a, D: QueryableDataset<'a>> EvalDataset<'a, D> {
                 .map_err(|e| QueryEvaluationError::Dataset(Box::new(e)))?,
         };
         Ok(Self {
-            dataset: Rc::new(dataset),
+            dataset,
             specification,
             cancellation_token,
             _lifetime: PhantomData,
@@ -301,19 +301,6 @@ impl<'a, D: QueryableDataset<'a>> EvalDataset<'a, D> {
     }
 }
 
-impl<'a, D: QueryableDataset<'a>> Clone for EvalDataset<'a, D> {
-    #[inline]
-    fn clone(&self) -> Self {
-        Self {
-            dataset: Rc::clone(&self.dataset),
-            specification: self.specification.clone(),
-            cancellation_token: self.cancellation_token.clone(),
-            _lifetime: self._lifetime,
-        }
-    }
-}
-
-#[derive(Clone)]
 struct EncodedDatasetSpec<T> {
     default: Option<Vec<Option<T>>>,
     named: Option<Vec<T>>,
@@ -342,15 +329,11 @@ impl<T> InternalTuple<T> {
     }
 
     pub fn get(&self, index: usize) -> Option<&T> {
-        self.inner.get(index).unwrap_or(&None).as_ref()
+        self.inner.get(index).and_then(Option::as_ref)
     }
 }
 
 impl<T: Clone> InternalTuple<T> {
-    pub fn iter(&self) -> impl Iterator<Item = Option<T>> + '_ {
-        self.inner.iter().cloned()
-    }
-
     pub fn set(&mut self, index: usize, value: T) {
         if self.inner.len() <= index {
             self.inner.resize(index + 1, None);
@@ -361,43 +344,27 @@ impl<T: Clone> InternalTuple<T> {
 
 impl<T: Clone + Eq> InternalTuple<T> {
     pub fn combine_with(&self, other: &Self) -> Option<Self> {
-        if self.inner.len() < other.inner.len() {
-            let mut result = other.inner.clone();
-            for (key, self_value) in self.inner.iter().enumerate() {
-                if let Some(self_value) = self_value {
-                    match &other.inner[key] {
-                        Some(other_value) => {
-                            if self_value != other_value {
-                                return None;
-                            }
-                        }
-                        None => result[key] = Some(self_value.clone()),
-                    }
-                }
-            }
-            Some(Self {
-                inner: result,
-                graph_name: self.graph_name.clone(),
-            })
+        let (longer, shorter) = if self.inner.len() >= other.inner.len() {
+            (&self.inner, &other.inner)
         } else {
-            let mut result = self.inner.clone();
-            for (key, other_value) in other.inner.iter().enumerate() {
-                if let Some(other_value) = other_value {
-                    match &self.inner[key] {
-                        Some(self_value) => {
-                            if self_value != other_value {
-                                return None;
-                            }
-                        }
-                        None => result[key] = Some(other_value.clone()),
+            (&other.inner, &self.inner)
+        };
+        let mut result = longer.clone();
+        for (slot, value) in result.iter_mut().zip(shorter) {
+            if let Some(value) = value {
+                if let Some(existing) = slot {
+                    if existing != value {
+                        return None;
                     }
+                } else {
+                    *slot = Some(value.clone());
                 }
             }
-            Some(Self {
-                inner: result,
-                graph_name: self.graph_name.clone(),
-            })
         }
+        Some(Self {
+            inner: result,
+            graph_name: self.graph_name.clone(),
+        })
     }
 }
 
@@ -429,7 +396,7 @@ type InternalTuplesIterator<'a, T> =
     Box<dyn Iterator<Item = Result<InternalTuple<T>, QueryEvaluationError>> + 'a>;
 
 pub struct SimpleEvaluator<'a, D: QueryableDataset<'a>> {
-    dataset: EvalDataset<'a, D>,
+    dataset: Rc<EvalDataset<'a, D>>,
     base_iri: Option<Iri<OxString>>,
     now: DateTime,
     service_handler: Rc<ServiceHandlerRegistry>,
@@ -452,7 +419,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         explain: bool,
     ) -> Result<Self, QueryEvaluationError> {
         Ok(Self {
-            dataset: EvalDataset::new(dataset, dataset_spec, cancellation_token)?,
+            dataset: Rc::new(EvalDataset::new(dataset, dataset_spec, cancellation_token)?),
             base_iri,
             now: DateTime::now(),
             service_handler,
@@ -483,7 +450,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         };
         (
             Ok(decode_bindings(
-                self.dataset.clone(),
+                Rc::clone(&self.dataset),
                 eval(from),
                 Arc::from(variables),
             )),
@@ -843,7 +810,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         } else {
             None
         };
-        let dataset = self.dataset.clone();
+        let dataset = Rc::clone(&self.dataset);
         Ok(Rc::new(move |from| {
             let input_subject = match subject_selector.get_pattern_value(
                 &from,
@@ -893,7 +860,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
             let object_selector = object_selector.clone();
             let graph_name_selector = graph_name_selector.clone();
             #[cfg(feature = "sparql-12")]
-            let dataset = dataset.clone();
+            let dataset = Rc::clone(&dataset);
             Box::new(
                 iter.map(move |quad| {
                     let quad = quad?;
@@ -958,7 +925,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         let path = self.encode_property_path(path)?;
         let object_selector =
             TupleSelector::from_term_pattern(object, encoded_variables, &self.dataset)?;
-        let dataset = self.dataset.clone();
+        let dataset = Rc::clone(&self.dataset);
         Ok(Rc::new(move |from| {
             let input_subject = match subject_selector.get_pattern_value(
                 &from,
@@ -969,7 +936,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 Err(e) => return Box::new(once(Err(e))),
             };
             let path_eval = PathEvaluator {
-                dataset: dataset.clone(),
+                dataset: Rc::clone(&dataset),
             };
             let input_object = match object_selector.get_pattern_value(
                 &from,
@@ -995,7 +962,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 (Some(input_subject), None) => {
                     let object_selector = object_selector.clone();
                     #[cfg(feature = "sparql-12")]
-                    let dataset = dataset.clone();
+                    let dataset = Rc::clone(&dataset);
                     Box::new(
                         path_eval
                             .eval_from(&path, &input_subject, from.graph_name.as_ref())
@@ -1019,7 +986,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 (None, Some(input_object)) => {
                     let subject_selector = subject_selector.clone();
                     #[cfg(feature = "sparql-12")]
-                    let dataset = dataset.clone();
+                    let dataset = Rc::clone(&dataset);
                     Box::new(
                         path_eval
                             .eval_to(&path, &input_object, from.graph_name.as_ref())
@@ -1044,7 +1011,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     let subject_selector = subject_selector.clone();
                     let object_selector = object_selector.clone();
                     #[cfg(feature = "sparql-12")]
-                    let dataset = dataset.clone();
+                    let dataset = Rc::clone(&dataset);
                     Box::new(
                         path_eval
                             .eval_open(&path, from.graph_name.as_ref())
@@ -1090,7 +1057,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         let child = child?;
         let graph_name_selector =
             TupleSelector::from_named_node_pattern(graph_name, encoded_variables, &self.dataset)?;
-        let dataset = self.dataset.clone();
+        let dataset = Rc::clone(&self.dataset);
         Ok(Rc::new(move |mut from| {
             let input_graph_name = match graph_name_selector.get_pattern_value(
                 &from,
@@ -1118,7 +1085,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 let graph_name_selector = graph_name_selector.clone();
                 let child = Rc::clone(&child);
                 #[cfg(feature = "sparql-12")]
-                let dataset = dataset.clone();
+                let dataset = Rc::clone(&dataset);
                 let previous_graph_name = take(&mut from.graph_name);
                 Box::new(
                     dataset
@@ -1126,7 +1093,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                         .flat_map_ok(move |graph_name| {
                             let graph_name_selector = graph_name_selector.clone();
                             #[cfg(feature = "sparql-12")]
-                            let dataset = dataset.clone();
+                            let dataset = Rc::clone(&dataset);
                             let previous_graph_name = previous_graph_name.clone();
                             let mut from = from.clone();
                             from.graph_name = Some(graph_name.clone());
@@ -1435,11 +1402,11 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 stat_children.push(child_stats);
                 child
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Rc<[_]>, _>>()?;
 
         Ok(Rc::new(move |from| {
             Box::new(UnionIterator {
-                plans: children.clone(),
+                plans: Rc::clone(&children),
                 input: from,
                 current_iterator: Box::new(empty()),
                 current_plan: 0,
@@ -1476,10 +1443,10 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         }
 
         let expression = self.expression_evaluator(expression, encoded_variables, stat_children)?;
-        let dataset = self.dataset.clone();
+        let dataset = Rc::clone(&self.dataset);
         Ok(Rc::new(move |from| {
             let expression = Rc::clone(&expression);
-            let dataset = dataset.clone();
+            let dataset = Rc::clone(&dataset);
             Box::new(child(from).map(move |tuple| {
                 let mut tuple = tuple?;
                 if let Some(value) = expression(&tuple)? {
@@ -1683,7 +1650,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
             .iter()
             .map(|(variable, _)| encode_variable(encoded_variables, variable))
             .collect::<Vec<_>>();
-        let dataset = self.dataset.clone();
+        let dataset = Rc::clone(&self.dataset);
         Ok(Rc::new(move |from| {
             let tuple_size = from.capacity();
             let key_variables = Rc::clone(&key_variables);
@@ -1719,7 +1686,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 }
             }
             let accumulator_variables = accumulator_variables.clone();
-            let dataset = dataset.clone();
+            let dataset = Rc::clone(&dataset);
             Box::new(
                 accumulators_for_group
                     .into_iter()
@@ -1829,144 +1796,75 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 expr,
                 scalarvals,
             } => {
-                if let Some(function) = self.custom_aggregate_functions.get(name) {
-                    let evaluator =
-                        self.expression_evaluator(expr, encoded_variables, stat_children)?;
-                    let function = Arc::clone(function);
-                    if *distinct {
-                        Box::new(move || AccumulatorWrapper::DistinctExpression {
-                            evaluator: Rc::clone(&evaluator),
-                            seen: FxHashSet::default(),
-                            accumulator: Some(function()),
-                        })
-                    } else {
-                        Box::new(move || AccumulatorWrapper::Expression {
-                            evaluator: Rc::clone(&evaluator),
-                            accumulator: Some(function()),
-                        })
-                    }
-                } else if *name == sparql::AGG_COUNT {
-                    if let Some(evaluator) =
-                        self.internal_expression_evaluator(expr, encoded_variables, stat_children)?
-                    {
+                let factory: Box<dyn Fn() -> Box<dyn AggregateFunctionAccumulator>> =
+                    if let Some(function) = self.custom_aggregate_functions.get(name) {
+                        let function = Arc::clone(function);
+                        Box::new(move || function())
+                    } else if *name == sparql::AGG_COUNT {
+                        if let Some(evaluator) = self.internal_expression_evaluator(
+                            expr,
+                            encoded_variables,
+                            stat_children,
+                        )? {
+                            return Ok(if *distinct {
+                                Box::new(move || AccumulatorWrapper::CountDistinctInternal {
+                                    evaluator: Rc::clone(&evaluator),
+                                    seen: FxHashSet::default(),
+                                    count: 0,
+                                })
+                            } else {
+                                Box::new(move || AccumulatorWrapper::CountInternal {
+                                    evaluator: Rc::clone(&evaluator),
+                                    count: 0,
+                                })
+                            });
+                        }
+                        let evaluator =
+                            self.expression_evaluator(expr, encoded_variables, stat_children)?;
                         return Ok(if *distinct {
-                            Box::new(move || AccumulatorWrapper::CountDistinctInternal {
+                            Box::new(move || AccumulatorWrapper::CountDistinctExpression {
                                 evaluator: Rc::clone(&evaluator),
                                 seen: FxHashSet::default(),
                                 count: 0,
                             })
                         } else {
-                            Box::new(move || AccumulatorWrapper::CountInternal {
+                            Box::new(move || AccumulatorWrapper::CountExpression {
                                 evaluator: Rc::clone(&evaluator),
                                 count: 0,
                             })
                         });
-                    }
-                    let evaluator =
-                        self.expression_evaluator(expr, encoded_variables, stat_children)?;
-                    if *distinct {
-                        Box::new(move || AccumulatorWrapper::CountDistinctExpression {
+                    } else if *name == sparql::AGG_SAMPLE {
+                        let evaluator =
+                            self.expression_evaluator(expr, encoded_variables, stat_children)?;
+                        return Ok(Box::new(move || AccumulatorWrapper::Sample {
                             evaluator: Rc::clone(&evaluator),
-                            seen: FxHashSet::default(),
-                            count: 0,
+                            value: None,
+                        }));
+                    } else if *name == sparql::AGG_SUM {
+                        Box::new(|| Box::new(SumAccumulator::default()))
+                    } else if *name == sparql::AGG_MIN {
+                        Box::new(|| Box::new(MinAccumulator::default()))
+                    } else if *name == sparql::AGG_MAX {
+                        Box::new(|| Box::new(MaxAccumulator::default()))
+                    } else if *name == sparql::AGG_AVG {
+                        Box::new(|| Box::new(AvgAccumulator::default()))
+                    } else if *name == sparql::AGG_GROUP_CONCAT {
+                        let separator =
+                            Rc::from(scalarvals.get("separator").map_or(" ", OxString::as_str));
+                        Box::new(move || {
+                            Box::new(GroupConcatAccumulator::new(Rc::clone(&separator)))
                         })
                     } else {
-                        Box::new(move || AccumulatorWrapper::CountExpression {
-                            evaluator: Rc::clone(&evaluator),
-                            count: 0,
-                        })
-                    }
-                } else if *name == sparql::AGG_SUM {
-                    let evaluator =
-                        self.expression_evaluator(expr, encoded_variables, stat_children)?;
-                    if *distinct {
-                        Box::new(move || AccumulatorWrapper::DistinctExpression {
-                            evaluator: Rc::clone(&evaluator),
-                            seen: FxHashSet::default(),
-                            accumulator: Some(Box::new(SumAccumulator::default())),
-                        })
-                    } else {
-                        Box::new(move || AccumulatorWrapper::Expression {
-                            evaluator: Rc::clone(&evaluator),
-                            accumulator: Some(Box::new(SumAccumulator::default())),
-                        })
-                    }
-                } else if *name == sparql::AGG_MIN {
-                    let evaluator =
-                        self.expression_evaluator(expr, encoded_variables, stat_children)?;
-                    if *distinct {
-                        Box::new(move || AccumulatorWrapper::DistinctExpression {
-                            evaluator: Rc::clone(&evaluator),
-                            seen: FxHashSet::default(),
-                            accumulator: Some(Box::new(MinAccumulator::default())),
-                        })
-                    } else {
-                        Box::new(move || AccumulatorWrapper::Expression {
-                            evaluator: Rc::clone(&evaluator),
-                            accumulator: Some(Box::new(MinAccumulator::default())),
-                        })
-                    }
-                } else if *name == sparql::AGG_MAX {
-                    let evaluator =
-                        self.expression_evaluator(expr, encoded_variables, stat_children)?;
-                    if *distinct {
-                        Box::new(move || AccumulatorWrapper::DistinctExpression {
-                            evaluator: Rc::clone(&evaluator),
-                            seen: FxHashSet::default(),
-                            accumulator: Some(Box::new(MaxAccumulator::default())),
-                        })
-                    } else {
-                        Box::new(move || AccumulatorWrapper::Expression {
-                            evaluator: Rc::clone(&evaluator),
-                            accumulator: Some(Box::new(MaxAccumulator::default())),
-                        })
-                    }
-                } else if *name == sparql::AGG_AVG {
-                    let evaluator =
-                        self.expression_evaluator(expr, encoded_variables, stat_children)?;
-                    if *distinct {
-                        Box::new(move || AccumulatorWrapper::DistinctExpression {
-                            evaluator: Rc::clone(&evaluator),
-                            seen: FxHashSet::default(),
-                            accumulator: Some(Box::new(AvgAccumulator::default())),
-                        })
-                    } else {
-                        Box::new(move || AccumulatorWrapper::Expression {
-                            evaluator: Rc::clone(&evaluator),
-                            accumulator: Some(Box::new(AvgAccumulator::default())),
-                        })
-                    }
-                } else if *name == sparql::AGG_SAMPLE {
-                    let evaluator =
-                        self.expression_evaluator(expr, encoded_variables, stat_children)?;
-                    Box::new(move || AccumulatorWrapper::Sample {
-                        evaluator: Rc::clone(&evaluator),
-                        value: None,
-                    })
-                } else if *name == sparql::AGG_GROUP_CONCAT {
-                    let separator =
-                        Rc::from(scalarvals.get("separator").map_or(" ", OxString::as_str));
-                    let evaluator =
-                        self.expression_evaluator(expr, encoded_variables, stat_children)?;
-                    if *distinct {
-                        Box::new(move || AccumulatorWrapper::DistinctExpression {
-                            evaluator: Rc::clone(&evaluator),
-                            seen: FxHashSet::default(),
-                            accumulator: Some(Box::new(GroupConcatAccumulator::new(Rc::clone(
-                                &separator,
-                            )))),
-                        })
-                    } else {
-                        Box::new(move || AccumulatorWrapper::Expression {
-                            evaluator: Rc::clone(&evaluator),
-                            accumulator: Some(Box::new(GroupConcatAccumulator::new(Rc::clone(
-                                &separator,
-                            )))),
-                        })
-                    }
-                } else {
-                    return Err(QueryEvaluationError::UnsupportedFunction(name.clone()));
-                }
+                        return Err(QueryEvaluationError::UnsupportedFunction(name.clone()));
+                    };
+                let evaluator =
+                    self.expression_evaluator(expr, encoded_variables, stat_children)?;
+                let deduplicate = *distinct;
+                Box::new(move || AccumulatorWrapper::Expression {
+                    evaluator: Rc::clone(&evaluator),
+                    seen: deduplicate.then(FxHashSet::default),
+                    accumulator: Some(factory()),
+                })
             }
         })
     }
@@ -2014,7 +1912,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         if let Some(eval) =
             self.internal_expression_evaluator(expression, encoded_variables, stat_children)?
         {
-            let dataset = self.dataset.clone();
+            let dataset = Rc::clone(&self.dataset);
             return Ok(Rc::new(move |tuple| {
                 let Some(term) = eval(tuple)? else {
                     return Ok(None);
@@ -2106,7 +2004,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         variables: Rc<[Variable]>,
         iter: QuerySolutionIter<'a>,
     ) -> InternalTuplesIterator<'a, D::InternalTerm> {
-        let dataset = self.dataset.clone();
+        let dataset = Rc::clone(&self.dataset);
         Box::new(iter.map(move |solution| {
             dataset.cancellation_token.ensure_alive()?;
             let mut encoded_terms = InternalTuple::with_capacity(variables.len());
@@ -2126,7 +2024,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
 impl<'a, D: QueryableDataset<'a>> Clone for SimpleEvaluator<'a, D> {
     fn clone(&self) -> Self {
         Self {
-            dataset: self.dataset.clone(),
+            dataset: Rc::clone(&self.dataset),
             base_iri: self.base_iri.clone(),
             now: self.now,
             service_handler: Rc::clone(&self.service_handler),
@@ -2198,19 +2096,19 @@ impl<'a, D: QueryableDataset<'a>> ExpressionEvaluatorContext<'a>
     fn build_internalize_expression_term(
         &mut self,
     ) -> impl Fn(ExpressionTerm) -> Result<Self::Term, Self::Error> + 'a {
-        let dataset = self.evaluator.dataset.clone();
+        let dataset = Rc::clone(&self.evaluator.dataset);
         move |t| dataset.internalize_expression_term(t)
     }
 
     fn build_externalize_expression_term(
         &mut self,
     ) -> impl Fn(Self::Term) -> Result<ExpressionTerm, Self::Error> + 'a {
-        let dataset = self.evaluator.dataset.clone();
+        let dataset = Rc::clone(&self.evaluator.dataset);
         move |t| dataset.externalize_expression_term(t)
     }
 
     fn build_externalize_term(&mut self) -> impl Fn(Self::Term) -> Result<Term, Self::Error> + 'a {
-        let dataset = self.evaluator.dataset.clone();
+        let dataset = Rc::clone(&self.evaluator.dataset);
         move |t| dataset.externalize_term(t)
     }
 
@@ -2228,22 +2126,22 @@ impl<'a, D: QueryableDataset<'a>> ExpressionEvaluatorContext<'a>
 }
 
 fn decode_bindings<'a, D: QueryableDataset<'a>>(
-    dataset: EvalDataset<'a, D>,
+    dataset: Rc<EvalDataset<'a, D>>,
     iter: InternalTuplesIterator<'a, D::InternalTerm>,
     variables: Arc<[Variable]>,
 ) -> QuerySolutionIter<'a> {
     let tuple_size = variables.len();
     QuerySolutionIter::from_tuples(
         variables,
-        Box::new(iter.map(move |values| {
+        iter.map(move |values| {
             let mut result = vec![None; tuple_size];
-            for (i, value) in values?.iter().enumerate() {
+            for (i, value) in values?.into_iter().enumerate() {
                 if let Some(term) = value {
                     result[i] = Some(dataset.externalize_term(term)?)
                 }
             }
             Ok(result)
-        })),
+        }),
     )
 }
 
@@ -2316,11 +2214,7 @@ enum AccumulatorWrapper<'a, T> {
     },
     Expression {
         evaluator: ExpressionEvaluator<'a, InternalTuple<T>, ExpressionTerm, QueryEvaluationError>,
-        accumulator: Option<Box<dyn AggregateFunctionAccumulator>>,
-    },
-    DistinctExpression {
-        seen: FxHashSet<ExpressionTerm>,
-        evaluator: ExpressionEvaluator<'a, InternalTuple<T>, ExpressionTerm, QueryEvaluationError>,
+        seen: Option<FxHashSet<ExpressionTerm>>,
         accumulator: Option<Box<dyn AggregateFunctionAccumulator>>,
     },
 }
@@ -2378,37 +2272,18 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
             }
             Self::Expression {
                 evaluator,
-                accumulator,
-            } => {
-                if accumulator.is_none() {
-                    return Ok(()); // Already failed
-                }
-                let Some(value) = evaluator(tuple)? else {
-                    *accumulator = None;
-                    return Ok(());
-                };
-                let Some(accumulator) = accumulator else {
-                    return Ok(());
-                };
-                accumulator.accumulate(value);
-            }
-            Self::DistinctExpression {
                 seen,
-                evaluator,
                 accumulator,
             } => {
-                if accumulator.is_none() {
-                    return Ok(()); // Already failed
-                }
+                let Some(active_accumulator) = accumulator.as_mut() else {
+                    return Ok(());
+                };
                 let Some(value) = evaluator(tuple)? else {
                     *accumulator = None;
                     return Ok(());
                 };
-                let Some(accumulator) = accumulator else {
-                    return Ok(());
-                };
-                if seen.insert(value.clone()) {
-                    accumulator.accumulate(value);
+                if seen.as_mut().is_none_or(|seen| seen.insert(value.clone())) {
+                    active_accumulator.accumulate(value);
                 }
             }
         }
@@ -2426,9 +2301,7 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
                 i64::try_from(count).ok()?.into(),
             )),
             Self::Sample { value, .. } => value,
-            Self::Expression { accumulator, .. } | Self::DistinctExpression { accumulator, .. } => {
-                accumulator?.finish()
-            }
+            Self::Expression { accumulator, .. } => accumulator?.finish(),
         }
     }
 }
@@ -2447,10 +2320,10 @@ impl Default for SumAccumulator {
 
 impl AggregateFunctionAccumulator for SumAccumulator {
     fn accumulate(&mut self, element: ExpressionTerm) {
-        let Some(sum) = &self.sum else {
+        let Some(sum) = self.sum.take() else {
             return;
         };
-        self.sum = if let Some(operands) = NumericBinaryOperands::new(sum.clone(), element) {
+        self.sum = if let Some(operands) = NumericBinaryOperands::new(sum, element) {
             // TODO: unify with addition?
             match operands {
                 NumericBinaryOperands::Float(v1, v2) => Some(ExpressionTerm::FloatLiteral(v1 + v2)),
@@ -2514,46 +2387,44 @@ impl AggregateFunctionAccumulator for AvgAccumulator {
 }
 
 #[derive(Default)]
-#[expect(clippy::option_option)]
 struct MinAccumulator {
-    min: Option<Option<ExpressionTerm>>,
+    min: Option<ExpressionTerm>,
 }
 
 impl AggregateFunctionAccumulator for MinAccumulator {
     fn accumulate(&mut self, element: ExpressionTerm) {
-        if let Some(min) = &self.min {
-            if cmp_terms(Some(&element), min.as_ref()) == Ordering::Less {
-                self.min = Some(Some(element));
-            }
-        } else {
-            self.min = Some(Some(element))
+        if self
+            .min
+            .as_ref()
+            .is_none_or(|current| cmp_terms(Some(&element), Some(current)) == Ordering::Less)
+        {
+            self.min = Some(element);
         }
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
-        self.min.clone()?
+        self.min.take()
     }
 }
 
 #[derive(Default)]
-#[expect(clippy::option_option)]
 struct MaxAccumulator {
-    max: Option<Option<ExpressionTerm>>,
+    max: Option<ExpressionTerm>,
 }
 
 impl AggregateFunctionAccumulator for MaxAccumulator {
     fn accumulate(&mut self, element: ExpressionTerm) {
-        if let Some(max) = &self.max {
-            if cmp_terms(Some(&element), max.as_ref()) == Ordering::Greater {
-                self.max = Some(Some(element))
-            }
-        } else {
-            self.max = Some(Some(element))
+        if self
+            .max
+            .as_ref()
+            .is_none_or(|current| cmp_terms(Some(&element), Some(current)) == Ordering::Greater)
+        {
+            self.max = Some(element);
         }
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
-        self.max.clone()?
+        self.max.take()
     }
 }
 
@@ -3068,12 +2939,12 @@ fn put_pattern_value<'a, D: QueryableDataset<'a>>(
     })
 }
 
-pub fn are_compatible_and_not_disjointed<T: Clone + Eq>(
+pub fn are_compatible_and_not_disjointed<T: Eq>(
     a: &InternalTuple<T>,
     b: &InternalTuple<T>,
 ) -> bool {
     let mut found_intersection = false;
-    for (a_value, b_value) in a.iter().zip(b.iter()) {
+    for (a_value, b_value) in a.inner.iter().zip(&b.inner) {
         if let (Some(a_value), Some(b_value)) = (a_value, b_value) {
             if a_value != b_value {
                 return false;
@@ -3096,7 +2967,7 @@ pub enum PropertyPath<T> {
 }
 
 struct PathEvaluator<'a, D: QueryableDataset<'a>> {
-    dataset: EvalDataset<'a, D>,
+    dataset: Rc<EvalDataset<'a, D>>,
 }
 
 impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
@@ -3403,7 +3274,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
 impl<'a, D: QueryableDataset<'a>> Clone for PathEvaluator<'a, D> {
     fn clone(&self) -> Self {
         Self {
-            dataset: self.dataset.clone(),
+            dataset: Rc::clone(&self.dataset),
         }
     }
 }
@@ -3572,7 +3443,7 @@ impl<T: Clone> Iterator for ForLoopLeftJoinIterator<'_, T> {
 }
 
 struct UnionIterator<'a, T> {
-    plans: Vec<Rc<dyn Fn(InternalTuple<T>) -> InternalTuplesIterator<'a, T> + 'a>>,
+    plans: Rc<[InternalTupleEvaluator<'a, T>]>,
     input: InternalTuple<T>,
     current_iterator: InternalTuplesIterator<'a, T>,
     current_plan: usize,

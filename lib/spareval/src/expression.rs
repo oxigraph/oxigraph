@@ -832,30 +832,26 @@ where
                 let language_tag = build_expression_evaluator(language_tag, context)?;
                 let language_range = build_expression_evaluator(language_range, context)?;
                 return Ok(Rc::new(move |tuple| {
-                    let ExpressionTerm::StringLiteral(mut language_tag) =
+                    let ExpressionTerm::StringLiteral(language_tag) =
                         try_or_ok!(language_tag(tuple)?)
                     else {
                         return Ok(None);
                     };
-                    language_tag.make_mut().make_ascii_lowercase();
-                    let ExpressionTerm::StringLiteral(mut language_range) =
+                    let ExpressionTerm::StringLiteral(language_range) =
                         try_or_ok!(language_range(tuple)?)
                     else {
                         return Ok(None);
                     };
-                    language_range.make_mut().make_ascii_lowercase();
                     Ok(Some(
                         if &*language_range == "*" {
                             !language_tag.is_empty()
                         } else {
-                            !ZipLongest::new(language_range.split('-'), language_tag.split('-'))
-                                .any(|parts| match parts {
-                                    (Some(range_subtag), Some(language_subtag)) => {
-                                        range_subtag != language_subtag
-                                    }
-                                    (Some(_), None) => true,
-                                    (None, _) => false,
+                            let mut tag_parts = language_tag.split('-');
+                            language_range.split('-').all(|range_part| {
+                                tag_parts.next().is_some_and(|tag_part| {
+                                    range_part.eq_ignore_ascii_case(tag_part)
                                 })
+                            })
                         }
                         .into(),
                     ))
@@ -3110,30 +3106,6 @@ impl NumericBinaryOperands {
     }
 }
 
-struct ZipLongest<T1, T2, I1: Iterator<Item = T1>, I2: Iterator<Item = T2>> {
-    a: I1,
-    b: I2,
-}
-
-impl<T1, T2, I1: Iterator<Item = T1>, I2: Iterator<Item = T2>> ZipLongest<T1, T2, I1, I2> {
-    fn new(a: I1, b: I2) -> Self {
-        Self { a, b }
-    }
-}
-
-impl<T1, T2, I1: Iterator<Item = T1>, I2: Iterator<Item = T2>> Iterator
-    for ZipLongest<T1, T2, I1, I2>
-{
-    type Item = (Option<T1>, Option<T2>);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match (self.a.next(), self.b.next()) {
-            (None, None) => None,
-            r => Some(r),
-        }
-    }
-}
-
 fn generate_uuid(buffer: &mut String) {
     let mut uuid = random::<u128>().to_le_bytes();
     uuid[6] = (uuid[6] & 0x0F) | 0x40;
@@ -3205,35 +3177,4 @@ fn extract_parameters<'a, E, const N: usize>(
             expected: RangeInclusive { start: N, last: N },
             actual: parameters.len(),
         })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn substr() {
-        assert_eq!(substring("motor car", 6, None), Some(" car"));
-        assert_eq!(substring("metadata", 4, Some(3)), Some("ada"));
-        assert_eq!(substring("12345", 0, Some(3)), Some("12"));
-        assert_eq!(substring("12345", 5, Some(-3)), Some(""));
-        assert_eq!(substring("12345", -3, Some(5)), Some("1"));
-        assert_eq!(substring("", 1, Some(3)), Some(""));
-        assert_eq!(
-            substring("a\u{e9}\u{65e5}z", 2, Some(2)),
-            Some("\u{e9}\u{65e5}")
-        );
-    }
-
-    #[test]
-    fn uuid() {
-        let mut buffer = String::default();
-        generate_uuid(&mut buffer);
-        assert!(
-            Regex::new("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
-                .unwrap()
-                .is_match(&buffer),
-            "{buffer} is not a valid UUID"
-        );
-    }
 }

@@ -1,10 +1,10 @@
 use crate::format_err;
-use crate::io::{BytesInput, buffer_from_js_value, convert_base_iri, rdf_format};
+use crate::io::{BytesInput, RdfParserOptions, buffer_from_js_value, convert_base_iri, rdf_format};
 use crate::model::*;
 use crate::reflect::*;
 use crate::utils::{to_option, to_option_ref};
 use js_sys::{Array, Map, try_iter};
-use oxigraph::io::{RdfParser, RdfSerializer};
+use oxigraph::io::RdfSerializer;
 use oxigraph::sparql::results::{QueryResultsFormat, QueryResultsSerializer};
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use oxigraph::store::Store;
@@ -251,36 +251,15 @@ impl JsStore {
     }
 
     pub fn load(&self, data: &JsValue, options: &JsValue) -> Result<(), JsValue> {
-        // Parsing options
-        let mut format = None;
-        let mut base_iri = None;
-        let mut to_graph_name_rs = None;
-        let mut lenient = false;
-        let mut no_transaction = false;
-        if let Some(options) = to_option_ref(options) {
-            if let Some(format_str) = reflect_get(options, &FORMAT)?.as_string() {
-                format = Some(rdf_format(&format_str)?);
-            }
-            base_iri = convert_base_iri(&reflect_get(options, &BASE_IRI)?)?;
-            to_graph_name_rs = to_option_ref(&reflect_get(options, &TO_GRAPH_NAME)?)
-                .map(to_graph_name)
-                .transpose()?;
-            lenient = reflect_get(options, &LENIENT)?.is_truthy();
-            no_transaction = reflect_get(options, &NO_TRANSACTION)?.is_truthy();
-        }
-        let format = format
-            .ok_or_else(|| format_err!("The format option should be provided as a second argument of Store.load like store.load(my_content, {{format: 'nt'}}"))?;
-
-        let mut parser = RdfParser::from_format(format);
-        if let Some(to_graph_name) = to_graph_name_rs {
-            parser = parser.with_default_graph(to_graph_name);
-        }
-        if let Some(base_iri) = base_iri {
-            parser = parser.with_base_iri(&base_iri).map_err(JsError::from)?;
-        }
-        if lenient {
-            parser = parser.lenient();
-        }
+        let parser_options = RdfParserOptions::from_js(options)?;
+        let no_transaction = if let Some(options) = to_option_ref(options) {
+            reflect_get(options, &NO_TRANSACTION)?.is_truthy()
+        } else {
+            false
+        };
+        let parser = parser_options.into_parser(
+            "The format option should be provided as a second argument of Store.load like store.load(my_content, {format: 'nt'})",
+        )?;
         if let Some(buffer) = buffer_from_js_value(data) {
             if no_transaction {
                 let mut loader = self.store.bulk_loader();

@@ -220,7 +220,7 @@ class TestStore(unittest.TestCase):
         store = Store()
         store.add(Quad(foo, bar, foo))
         results = store.query(
-            "SELECT (<http://example.com/concat>(?s, ?p) AS ?c) (<http://example.com/failing>(?t) AS ?f)"
+            "SELECT (<http://example.com/concat>(?s, ?p) AS ?c) (<http://example.com/failing>(?s) AS ?f)"
             "WHERE { ?s ?p ?o }",
             custom_functions={
                 NamedNode("http://example.com/concat"): lambda t1, t2: Literal(t1.value + t2.value),
@@ -230,7 +230,7 @@ class TestStore(unittest.TestCase):
         assert isinstance(results, QuerySolutions)
         solution = next(results)
         self.assertEqual(solution["c"], Literal("http://foohttp://bar"))
-        self.assertIsNone(solution["f"], None)
+        self.assertIsNone(solution["f"])
 
     def test_select_query_with_custom_aggregate_function(self) -> None:
         class Aggregate:

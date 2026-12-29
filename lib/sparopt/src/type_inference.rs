@@ -141,9 +141,9 @@ pub fn infer_query_expression_types(
             inner,
             silent,
         } => {
-            let parent_types = types.clone();
+            let parent_types = silent.then(|| types.clone());
             let mut types = infer_query_expression_types(inner, types);
-            if *silent {
+            if let Some(parent_types) = parent_types {
                 // On failure, single empty solution
                 types.union_with(parent_types);
             } else if let NamedNodePattern::Variable(v) = name {
@@ -398,12 +398,13 @@ impl VariableTypes {
 
     /// Only keeps the given variables, like a projection does
     pub fn restricted_to(&self, variables: &[Variable]) -> Self {
+        if self.inner.is_empty() {
+            return Self::default();
+        }
         Self {
-            inner: self
-                .inner
+            inner: variables
                 .iter()
-                .filter(|(v, _)| variables.contains(v))
-                .map(|(v, t)| (v.clone(), *t))
+                .filter_map(|v| self.inner.get(v).map(|&t| (v.clone(), t)))
                 .collect(),
         }
     }
@@ -416,25 +417,24 @@ impl VariableTypes {
 
     pub fn union_with(&mut self, other: Self) {
         for (v, t) in &mut self.inner {
-            if other.get(v).undef {
+            if !other.inner.contains_key(v) {
                 t.undef = true; // Might be undefined
             }
         }
-        for (v, mut t) in other.inner {
+        for (v, t) in other.inner {
             self.inner
                 .entry(v)
                 .and_modify(|ex| *ex = *ex | t)
-                .or_insert({
-                    t.undef = true;
-                    t
-                });
+                .or_insert(VariableType { undef: true, ..t });
         }
     }
 
     fn intersect_variable_with(&mut self, variable: Variable, t: VariableType) {
-        let t = self.get(&variable) & t;
         if t != VariableType::UNDEF {
-            self.inner.insert(variable, t);
+            self.inner
+                .entry(variable)
+                .and_modify(|old| *old = *old & t)
+                .or_insert(t);
         }
     }
 }
@@ -528,26 +528,17 @@ impl BitOr for VariableType {
 impl BitAnd for VariableType {
     type Output = Self;
 
-    #[expect(clippy::nonminimal_bool)]
     fn bitand(self, rhs: Self) -> Self {
+        // A kind survives if both sides allow it or the other side can leave it unbound.
+        let compatible = |left, right| (left && (right || rhs.undef)) || (self.undef && right);
         Self {
             undef: self.undef && rhs.undef,
-            named_node: self.named_node && rhs.named_node
-                || (self.undef && rhs.named_node)
-                || (self.named_node && rhs.undef),
-            blank_node: self.blank_node && rhs.blank_node
-                || (self.undef && rhs.blank_node)
-                || (self.blank_node && rhs.undef),
-            string: self.string && rhs.string
-                || (self.undef && rhs.string)
-                || (self.string && rhs.undef),
-            other_literal: self.other_literal && rhs.other_literal
-                || (self.undef && rhs.other_literal)
-                || (self.other_literal && rhs.undef),
+            named_node: compatible(self.named_node, rhs.named_node),
+            blank_node: compatible(self.blank_node, rhs.blank_node),
+            string: compatible(self.string, rhs.string),
+            other_literal: compatible(self.other_literal, rhs.other_literal),
             #[cfg(feature = "sparql-12")]
-            triple: self.triple && rhs.triple
-                || (self.undef && rhs.triple)
-                || (self.triple && rhs.undef),
+            triple: compatible(self.triple, rhs.triple),
         }
     }
 }
