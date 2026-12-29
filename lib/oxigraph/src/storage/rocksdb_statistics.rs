@@ -26,8 +26,8 @@ pub(super) struct RocksDbStatistics {
 pub(super) struct GraphStatistics {
     quads: u64,
     distinct_subjects: u64,
-    predicates: FxHashMap<EncodedTerm, PredicateCounts>,
-    classes: FxHashMap<EncodedTerm, u64>,
+    predicates: Option<FxHashMap<EncodedTerm, PredicateCounts>>,
+    classes: Option<FxHashMap<EncodedTerm, u64>>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -38,11 +38,14 @@ struct PredicateCounts {
 }
 
 impl GraphStatistics {
-    fn counts(&self, predicate: &NamedNode) -> PredicateCounts {
-        self.predicates
-            .get(&EncodedTerm::from(predicate))
-            .copied()
-            .unwrap_or_default()
+    fn counts(&self, predicate: &NamedNode) -> Option<PredicateCounts> {
+        Some(
+            self.predicates
+                .as_ref()?
+                .get(&EncodedTerm::from(predicate))
+                .copied()
+                .unwrap_or_default(),
+        )
     }
 
     fn quad_count(
@@ -58,15 +61,17 @@ impl GraphStatistics {
                 _ => None,
             };
         };
-        let counts = self.counts(predicate);
+        if *predicate == rdf::TYPE
+            && subject.is_none()
+            && let Some(class) = object
+            && let Some(classes) = &self.classes
+        {
+            return Some(classes.get(&EncodedTerm::from(class)).copied().unwrap_or(0));
+        }
+        let counts = self.counts(predicate)?;
         Some(match (subject, object) {
             (None, None) => counts.quads,
             (Some(_), None) => counts.quads.div_ceil(counts.subjects.max(1)),
-            (None, Some(class)) if *predicate == rdf::TYPE => self
-                .classes
-                .get(&EncodedTerm::from(class))
-                .copied()
-                .unwrap_or(0),
             (None, Some(_)) => counts.quads.div_ceil(counts.objects.max(1)),
             // The same triple can occur in multiple named graphs.
             (Some(_), Some(_)) => counts
@@ -111,17 +116,21 @@ impl RocksDbStatistics {
                     g.quad_count(subject.as_ref(), predicate.as_ref(), object.as_ref())
                 })
             }
-            Statistic::DistinctSubjects(predicate, graph) => self.graph(graph.as_ref()).map(|g| {
-                predicate
-                    .as_ref()
-                    .map_or(g.distinct_subjects, |p| g.counts(p).subjects)
-            }),
+            Statistic::DistinctSubjects(predicate, graph) => {
+                self.graph(graph.as_ref()).and_then(|g| {
+                    Some(if let Some(p) = predicate {
+                        g.counts(p)?.subjects
+                    } else {
+                        g.distinct_subjects
+                    })
+                })
+            }
             Statistic::DistinctObjects(predicate, graph) => self
                 .graph(graph.as_ref())
-                .and_then(|g| predicate.as_ref().map(|p| g.counts(p).objects)),
+                .and_then(|g| Some(g.counts(predicate.as_ref()?)?.objects)),
             Statistic::DistinctPredicates(graph) => self
                 .graph(graph.as_ref())
-                .map(|g| g.predicates.len() as u64),
+                .and_then(|g| Some(g.predicates.as_ref()?.len() as u64)),
             Statistic::NamedGraphs => self.named_graph_count,
         };
         count.map_or(Precision::Absent, Precision::Inexact)
