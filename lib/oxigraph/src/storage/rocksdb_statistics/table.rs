@@ -4,7 +4,7 @@
 
 use super::distinct::Distinct;
 use super::versions::Versions;
-use super::{GraphStatistics, PredicateCounts, read_count};
+use super::{GraphStatistics, PredicateCounts, read_count, write_count};
 use crate::model::vocab::rdf;
 use crate::storage::binary_encoder::{TermReader, WRITTEN_NODE_SIZE, write_term};
 use crate::storage::numeric_encoder::EncodedTerm;
@@ -112,78 +112,77 @@ fn combine(prefix: u64, term: u64) -> u64 {
 }
 
 impl<const SPOG: bool> TableCollector<SPOG> {
+    fn record_pair(&mut self, pair: &[u8], mut predicate: &[u8], pair_hash: u64) -> Option<()> {
+        let stats = self.counts.as_mut()?;
+        self.pair_hash = pair_hash;
+        let predicate = predicate.read_term().ok()?;
+        self.is_type = predicate == self.rdf_type;
+        if let Some(predicates) = &mut stats.predicates {
+            self.predicate_index = *predicates.entry(predicate).or_insert_with(|| {
+                self.predicates.push(PredicateStatistics::default());
+                self.predicates.len() - 1
+            });
+            if predicates.len() > MAX_ENTRIES {
+                stats.predicates = None;
+                self.predicates = Vec::new();
+            } else {
+                let counts = &mut self.predicates[self.predicate_index];
+                counts.subject_count += 1;
+                counts.subject_sketch.insert(self.subject_hash);
+            }
+        }
+
+        let (_, last) = self
+            .range
+            .get_or_insert_with(|| (pair.to_vec(), Vec::new()));
+        pair.clone_into(last);
+        Some(())
+    }
+
     fn add(&mut self, key: &[u8], is_put: bool, sequence: u64) -> Option<()> {
         let stats = self.counts.as_mut()?;
         // SPO order groups each subject and each (subject, predicate) pair.
         let last = self.range.as_ref().map(|(_, last)| last.as_slice());
-        let (pair_hash, tail, mut object) = if !is_put {
-            // Deletes participate only in sampling. Keep the range and the
-            // cached subject/predicate of the last put intact.
-            let mut tail = key;
-            tail.read_term().ok()?;
-            let subject = Distinct::hash(&key[..key.len() - tail.len()]);
-            if tail.is_empty() {
-                return stats.versions.as_mut()?.add(
-                    subject,
-                    0,
-                    false,
-                    sequence,
-                    tail,
-                    &self.rdf_type,
-                );
-            }
-            let (predicate, object) = tail.split_first_chunk::<WRITTEN_NODE_SIZE>()?;
-            (combine(subject, Distinct::hash(predicate)), tail, object)
-        } else if let Some(input) = last.and_then(|pair| key.strip_prefix(pair)) {
-            (self.pair_hash, &key[self.subject_len..], input)
-        } else {
-            let mut input = key;
-            if let Some(rest) = last.and_then(|pair| key.strip_prefix(&pair[..self.subject_len])) {
-                input = rest;
+
+        let (pair_hash, tail, mut object) =
+            if let Some(input) = last.and_then(|pair| key.strip_prefix(pair)) {
+                (self.pair_hash, &key[self.subject_len..], input)
             } else {
-                input.read_term().ok()?;
-                self.subject_len = key.len() - input.len();
-                self.subject_hash = Distinct::hash(&key[..self.subject_len]);
-                stats.subjects.insert(self.subject_hash);
-                if input.is_empty() {
-                    return stats.versions.as_mut()?.add(
-                        self.subject_hash,
-                        0,
-                        true,
-                        sequence,
-                        input,
-                        &self.rdf_type,
-                    );
-                }
-            }
-            let tail = input;
-            let predicate = input.read_term().ok()?;
-            self.pair_hash = combine(
-                self.subject_hash,
-                Distinct::hash(&tail[..tail.len() - input.len()]),
-            );
-            self.is_type = predicate == self.rdf_type;
-            if let Some(predicates) = &mut stats.predicates {
-                self.predicate_index = *predicates.entry(predicate).or_insert_with(|| {
-                    self.predicates.push(PredicateStatistics::default());
-                    self.predicates.len() - 1
-                });
-                if predicates.len() > MAX_ENTRIES {
-                    stats.predicates = None;
-                    self.predicates = Vec::new();
+                // Deletes participate only in sampling. Only a put updates the cached
+                // subject and predicate, so the first put still counts the pair.
+                let (subject, tail) = if let Some(rest) =
+                    last.and_then(|pair| key.strip_prefix(&pair[..self.subject_len]))
+                {
+                    (self.subject_hash, rest)
                 } else {
-                    let counts = &mut self.predicates[self.predicate_index];
-                    counts.subject_count += 1;
-                    counts.subject_sketch.insert(self.subject_hash);
+                    let mut tail = key;
+                    tail.read_term().ok()?;
+                    let len = key.len() - tail.len();
+                    let hash = Distinct::hash(&key[..len]);
+                    if is_put {
+                        stats.subjects.insert(hash);
+                        self.subject_len = len;
+                        self.subject_hash = hash;
+                    }
+                    if tail.is_empty() {
+                        return stats.versions.as_mut()?.add(
+                            hash,
+                            0,
+                            is_put,
+                            sequence,
+                            tail,
+                            &self.rdf_type,
+                        );
+                    }
+                    (hash, tail)
+                };
+                let (predicate, object) = tail.split_first_chunk::<WRITTEN_NODE_SIZE>()?;
+                let pair_hash = combine(subject, Distinct::hash(predicate));
+                if is_put {
+                    self.record_pair(&key[..key.len() - object.len()], predicate, pair_hash)?;
                 }
-            }
-            let pair = &key[..key.len() - input.len()];
-            let (_, last) = self
-                .range
-                .get_or_insert_with(|| (pair.to_vec(), Vec::new()));
-            pair.clone_into(last);
-            (self.pair_hash, tail, input)
-        };
+                (pair_hash, tail, object)
+            };
 
         // Graph names have fixed width. Only rdf:type needs the decoded object.
         let graph = if SPOG {
@@ -201,6 +200,7 @@ impl<const SPOG: bool> TableCollector<SPOG> {
         if let Some(graph) = graph {
             hash = combine(hash, Distinct::hash(graph));
         }
+        let stats = self.counts.as_mut()?;
         stats
             .versions
             .as_mut()?
@@ -240,7 +240,7 @@ impl<const SPOG: bool> TablePropertyCollector for TableCollector<SPOG> {
         let stats = self.counts.take()?;
         let bytes = &mut self.bytes;
         bytes.push(PROPERTY_VERSION);
-        bytes.extend(stats.quads.to_be_bytes());
+        write_count(bytes, stats.quads);
         stats.subjects.encode(bytes);
         // Reserve all lengths so each section can use the remaining space.
         let header = bytes.len();
@@ -254,8 +254,8 @@ impl<const SPOG: bool> TablePropertyCollector for TableCollector<SPOG> {
                 for (predicate, index) in predicates {
                     let counts = &self.predicates[index];
                     write_term(bytes, &predicate);
-                    bytes.extend(counts.quads.to_be_bytes());
-                    bytes.extend(counts.subject_count.to_be_bytes());
+                    write_count(bytes, counts.quads);
+                    write_count(bytes, counts.subject_count);
                     counts.subject_sketch.encode(bytes);
                     counts.objects.encode(bytes);
                     if bytes.len() > MAX_PROPERTY_BYTES {
@@ -268,7 +268,7 @@ impl<const SPOG: bool> TablePropertyCollector for TableCollector<SPOG> {
             write_section(bytes, header + 4, |bytes| {
                 for (class, count) in classes {
                     write_term(bytes, &class);
-                    bytes.extend(count.to_be_bytes());
+                    write_count(bytes, count);
                     if bytes.len() > MAX_PROPERTY_BYTES {
                         break;
                     }
@@ -308,43 +308,43 @@ impl TableStatistics {
         }
         self.counts.quads = self.counts.quads.checked_add(read_count(&mut input)?)?;
         self.counts.subjects.merge(&mut input)?;
-        let predicates = u32::from_be_bytes(input.split_off(..4)?.try_into().ok()?);
-        let classes = u32::from_be_bytes(input.split_off(..4)?.try_into().ok()?);
-        let versions = u32::from_be_bytes(input.split_off(..4)?.try_into().ok()?);
-        if predicates == u32::MAX {
+        let mut lengths = input.split_off(..12)?;
+        let mut section = || {
+            let len = u32::from_be_bytes(lengths.split_off(..4)?.try_into().ok()?);
+            if len == u32::MAX {
+                Some(None)
+            } else {
+                Some(Some(input.split_off(..len as usize)?))
+            }
+        };
+        if let (Some(data), Some(predicates)) = (section()?, &mut self.counts.predicates) {
+            Self::merge_predicates(data, predicates, &mut self.ranges)?;
+        } else {
             self.counts.predicates = None;
             self.ranges.clear();
-        } else {
-            let section = input.split_off(..predicates as usize)?;
-            if self.counts.predicates.is_some() {
-                self.merge_predicates(section)?;
-            }
         }
-        if classes == u32::MAX {
+        if let (Some(mut data), Some(classes)) = (section()?, &mut self.counts.classes) {
+            while !data.is_empty() {
+                let class = data.read_term().ok()?;
+                let count = classes.entry(class).or_default();
+                *count = count.checked_add(read_count(&mut data)?)?;
+            }
+        } else {
             self.counts.classes = None;
-        } else {
-            let mut section = input.split_off(..classes as usize)?;
-            if let Some(classes) = &mut self.counts.classes {
-                while !section.is_empty() {
-                    let class = section.read_term().ok()?;
-                    let count = classes.entry(class).or_default();
-                    *count = count.checked_add(read_count(&mut section)?)?;
-                }
-            }
         }
-        if versions == u32::MAX {
-            self.counts.versions = None;
+        if let (Some(data), Some(versions)) = (section()?, &mut self.counts.versions) {
+            versions.merge(data)?;
         } else {
-            let section = input.split_off(..versions as usize)?;
-            if let Some(versions) = &mut self.counts.versions {
-                versions.merge(section)?;
-            }
+            self.counts.versions = None;
         }
         input.is_empty().then_some(())
     }
 
-    fn merge_predicates(&mut self, mut input: &[u8]) -> Option<()> {
-        let predicates = self.counts.predicates.as_mut()?;
+    fn merge_predicates(
+        mut input: &[u8],
+        predicates: &mut FxHashMap<EncodedTerm, PredicateStatistics>,
+        ranges: &mut Vec<KeyRange>,
+    ) -> Option<()> {
         if !input.is_empty() {
             let mut read_pair = || {
                 let start = input;
@@ -357,7 +357,7 @@ impl TableStatistics {
             if first > last {
                 return None;
             }
-            self.ranges.push((first, last));
+            ranges.push((first, last));
         }
         while !input.is_empty() {
             let predicate = input.read_term().ok()?;
@@ -644,6 +644,26 @@ mod tests {
     }
 
     #[test]
+    fn deletes_do_not_count_as_subjects_or_pairs() {
+        let predicate = NamedNode::new_unchecked("urn:p");
+        let p = EncodedTerm::from(&predicate);
+        let mut collector = SpoCollector::default();
+        for (i, is_put) in [(0_u128, false), (1, true), (2, false), (3, true)] {
+            let object = EncodedTerm::NumericalBlankNode {
+                id: i.to_be_bytes(),
+            };
+            collector.add_user_key(&encode_term_triple(&p, &p, &object), is_put, 128);
+        }
+        let mut merged = TableStatistics::default();
+        merged.merge(collector.finish().unwrap()).unwrap();
+        let graph = merged.into_graph();
+        let counts = graph.counts(&predicate).unwrap();
+        assert_eq!(counts.subjects, 1);
+        assert_eq!(counts.quads, 2);
+        assert_eq!(counts.objects, 2);
+    }
+
+    #[test]
     fn sampled_versions_merge_in_any_order() {
         let predicate = NamedNode::new_unchecked("urn:p");
         let p = EncodedTerm::from(&predicate);
@@ -718,8 +738,8 @@ mod tests {
             0,
         );
         let small = small.finish().unwrap();
-        for objects in [1, 3] {
-            // One object hits the entry limit when rdf:type is added. Three
+        for objects in [1, 5] {
+            // One object hits the entry limit when rdf:type is added. Five
             // objects per predicate exceed the byte limit before the entry limit.
             let mut large = SpoCollector::default();
             let size = if objects == 1 {

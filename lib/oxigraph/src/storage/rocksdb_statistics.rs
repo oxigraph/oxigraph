@@ -160,6 +160,49 @@ impl RocksDbStatistics {
     }
 }
 
+// Counts and sequence numbers are usually small, especially in bulk SSTs.
+fn write_count(bytes: &mut Vec<u8>, mut value: u64) {
+    while value >= 128 {
+        bytes.push(value.to_le_bytes()[0] | 0x80);
+        value >>= 7;
+    }
+    bytes.push(value.to_le_bytes()[0]);
+}
+
 fn read_count(input: &mut &[u8]) -> Option<u64> {
+    let mut value = 0;
+    for shift in (0..63).step_by(7) {
+        let byte = *input.split_off_first()?;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte < 128 {
+            return Some(value);
+        }
+    }
+    let high = *input.split_off_first()?;
+    (high <= 1).then_some(value | (u64::from(high) << 63))
+}
+
+fn read_hash(input: &mut &[u8]) -> Option<u64> {
     Some(u64::from_be_bytes(input.split_off(..8)?.try_into().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variable_length_counts() {
+        let values = [0, 1, 127, 128, (1 << 14) - 1, 1 << 14, 1 << 63, u64::MAX];
+        let mut bytes = Vec::new();
+        for value in values {
+            write_count(&mut bytes, value);
+        }
+        let mut input = bytes.as_slice();
+        for value in values {
+            assert_eq!(read_count(&mut input), Some(value));
+        }
+        assert!(input.is_empty());
+        assert_eq!(read_count(&mut &[0x80][..]), None);
+        assert_eq!(read_count(&mut &[0xff; 10][..]), None);
+    }
 }

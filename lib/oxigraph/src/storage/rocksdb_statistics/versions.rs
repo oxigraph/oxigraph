@@ -1,7 +1,8 @@
 //! Keep the minimum key hash in each of 128 slots. Every version of a
 //! winning key survives sampling, regardless of how SSTs are partitioned.
 
-use super::{ObjectFrequencies, PredicateCounts, read_count};
+use super::{ObjectFrequencies, PredicateCounts, read_count, read_hash, write_count};
+use crate::model::vocab::rdf;
 use crate::storage::binary_encoder::{TermReader, write_term};
 use crate::storage::numeric_encoder::{EncodedTerm, StrHash};
 use rustc_hash::FxHashMap;
@@ -22,12 +23,19 @@ impl Default for Versions {
 
 struct Entry {
     hash: u64,
-    object_hash: u64,
+    key: SampledKey,
     // The low bit records whether the newest version is a put.
     latest: u64,
     puts: u64,
-    predicate: Option<EncodedTerm>,
-    class: Option<EncodedTerm>,
+}
+
+enum SampledKey {
+    Graph,
+    Type(EncodedTerm),
+    Triple {
+        predicate: StrHash,
+        object_hash: u64,
+    },
 }
 
 impl Versions {
@@ -43,28 +51,30 @@ impl Versions {
         // Bulk SSTs are written at sequence zero. A bulk reinsertion after
         // a transactional delete can be underestimated until compaction.
         let latest = (sequence << 1) | u64::from(is_put);
-        self.insert(hash, object_hash, latest, u64::from(is_put), || {
-            // The graphs index has no terms after the subject.
+        self.insert(hash, latest, u64::from(is_put), || {
             if tail.is_empty() {
-                return Some((None, None));
+                return Some(SampledKey::Graph);
             }
             let predicate = tail.read_term().ok()?;
-            let class = if predicate == *rdf_type {
-                Some(tail.read_term().ok()?)
+            if predicate == *rdf_type {
+                Some(SampledKey::Type(tail.read_term().ok()?))
+            } else if let EncodedTerm::NamedNode { iri_id } = predicate {
+                Some(SampledKey::Triple {
+                    predicate: iri_id,
+                    object_hash,
+                })
             } else {
                 None
-            };
-            Some((Some(predicate), class))
+            }
         })
     }
 
     fn insert(
         &mut self,
         hash: u64,
-        object_hash: u64,
         latest: u64,
         puts: u64,
-        terms: impl FnOnce() -> Option<(Option<EncodedTerm>, Option<EncodedTerm>)>,
+        key: impl FnOnce() -> Option<SampledKey>,
     ) -> Option<()> {
         let slot = &mut self.entries[usize::from(hash.to_le_bytes()[0]) % SAMPLE_SIZE];
         if let Some(old) = slot {
@@ -77,60 +87,71 @@ impl Versions {
                 return Some(());
             }
         }
-        let (predicate, class) = terms()?;
         *slot = Some(Entry {
             hash,
-            object_hash,
+            key: key()?,
             latest,
             puts,
-            predicate,
-            class,
         });
         Some(())
     }
 
+    // Tags 0 and 1 denote graphs and rdf:type. Other tags index predicates
+    // in order of first use. At most SAMPLE_SIZE predicates can occur.
     pub(super) fn encode(&self, bytes: &mut Vec<u8>) {
+        let mut predicates = FxHashMap::default();
         for entry in self.entries.iter().flatten() {
             bytes.extend(entry.hash.to_be_bytes());
-            bytes.extend(entry.latest.to_be_bytes());
-            bytes.extend(entry.puts.to_be_bytes());
-            bytes.push(u8::from(entry.predicate.is_some()) + u8::from(entry.class.is_some()));
-            if let Some(predicate) = &entry.predicate {
-                write_term(bytes, predicate);
-            }
-            if let Some(class) = &entry.class {
-                write_term(bytes, class);
-            } else if entry.predicate.is_some() {
-                bytes.extend(entry.object_hash.to_be_bytes());
+            write_count(bytes, entry.latest);
+            write_count(bytes, entry.puts);
+            match &entry.key {
+                SampledKey::Graph => bytes.push(0),
+                SampledKey::Type(class) => {
+                    bytes.push(1);
+                    write_term(bytes, class);
+                }
+                SampledKey::Triple {
+                    predicate,
+                    object_hash,
+                } => {
+                    let next = u8::try_from(predicates.len() + 2).unwrap();
+                    let tag = *predicates.entry(*predicate).or_insert(next);
+                    bytes.push(tag);
+                    if tag == next {
+                        bytes.extend(predicate.to_be_bytes());
+                    }
+                    bytes.extend(object_hash.to_be_bytes());
+                }
             }
         }
     }
 
     pub(super) fn merge(&mut self, mut input: &[u8]) -> Option<()> {
+        let mut predicates = Vec::new();
         while !input.is_empty() {
-            let hash = read_count(&mut input)?;
+            let hash = read_hash(&mut input)?;
             let latest = read_count(&mut input)?;
             let puts = read_count(&mut input)?;
-            let terms = *input.split_off_first()?;
-            if terms > 2 || (puts == 0 && latest & 1 != 0) {
+            if puts == 0 && latest & 1 != 0 {
                 return None;
             }
-            let predicate = if terms >= 1 {
-                Some(input.read_term().ok()?)
-            } else {
-                None
+            let key = match *input.split_off_first()? {
+                0 => SampledKey::Graph,
+                1 => SampledKey::Type(input.read_term().ok()?),
+                tag => {
+                    let index = usize::from(tag - 2);
+                    if index == predicates.len() {
+                        predicates.push(StrHash::from_be_bytes(
+                            input.split_off(..16)?.try_into().ok()?,
+                        ));
+                    }
+                    SampledKey::Triple {
+                        predicate: *predicates.get(index)?,
+                        object_hash: read_hash(&mut input)?,
+                    }
+                }
             };
-            let class = if terms == 2 {
-                Some(input.read_term().ok()?)
-            } else {
-                None
-            };
-            let object_hash = if terms == 1 {
-                read_count(&mut input)?
-            } else {
-                0
-            };
-            self.insert(hash, object_hash, latest, puts, || Some((predicate, class)))?;
+            self.insert(hash, latest, puts, || Some(key))?;
         }
         Some(())
     }
@@ -143,10 +164,12 @@ impl Versions {
         let mut sample = Vec::with_capacity(SAMPLE_SIZE);
         for entry in self.entries.iter().flatten() {
             if entry.latest & 1 != 0
-                && entry.class.is_none()
-                && let Some(EncodedTerm::NamedNode { iri_id }) = &entry.predicate
+                && let SampledKey::Triple {
+                    predicate,
+                    object_hash,
+                } = entry.key
             {
-                sample.push((iri_id.to_be_bytes(), entry.object_hash));
+                sample.push((predicate.to_be_bytes(), object_hash));
             }
         }
         sample.sort_unstable();
@@ -210,24 +233,30 @@ impl Versions {
                 continue; // Deleting an absent key has no effect.
             }
             let live = entry.latest & 1;
-            if let Some(predicate) = &entry.predicate {
-                result.total.record(entry.puts, live);
-                result
-                    .predicates
-                    .entry(predicate.clone())
-                    .or_default()
-                    .record(entry.puts, live);
-                if let Some(class) = &entry.class {
+            let predicate = match &entry.key {
+                SampledKey::Graph => {
+                    // Named graphs are already deduplicated by their distinct sketch.
+                    result.total.record(1, live);
+                    continue;
+                }
+                SampledKey::Type(class) => {
                     result
                         .classes
                         .entry(class.clone())
                         .or_default()
                         .record(entry.puts, live);
+                    EncodedTerm::from(&rdf::TYPE)
                 }
-            } else {
-                // Named graphs are already deduplicated by their distinct sketch.
-                result.total.record(1, live);
-            }
+                SampledKey::Triple { predicate, .. } => {
+                    EncodedTerm::NamedNode { iri_id: *predicate }
+                }
+            };
+            result.total.record(entry.puts, live);
+            result
+                .predicates
+                .entry(predicate)
+                .or_default()
+                .record(entry.puts, live);
         }
         result
     }
