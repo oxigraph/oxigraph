@@ -1,9 +1,9 @@
 //! Keep the minimum key hash in each of 128 slots. Every version of a
 //! winning key survives sampling, regardless of how SSTs are partitioned.
 
-use super::read_count;
+use super::{ObjectFrequencies, PredicateCounts, read_count};
 use crate::storage::binary_encoder::{TermReader, write_term};
-use crate::storage::numeric_encoder::EncodedTerm;
+use crate::storage::numeric_encoder::{EncodedTerm, StrHash};
 use rustc_hash::FxHashMap;
 
 const SAMPLE_SIZE: usize = 128;
@@ -22,6 +22,7 @@ impl Default for Versions {
 
 struct Entry {
     hash: u64,
+    object_hash: u64,
     // The low bit records whether the newest version is a put.
     latest: u64,
     puts: u64,
@@ -33,6 +34,7 @@ impl Versions {
     pub(super) fn add(
         &mut self,
         hash: u64,
+        object_hash: u64,
         is_put: bool,
         sequence: u64,
         mut tail: &[u8],
@@ -41,7 +43,7 @@ impl Versions {
         // Bulk SSTs are written at sequence zero. A bulk reinsertion after
         // a transactional delete can be underestimated until compaction.
         let latest = (sequence << 1) | u64::from(is_put);
-        self.insert(hash, latest, u64::from(is_put), || {
+        self.insert(hash, object_hash, latest, u64::from(is_put), || {
             // The graphs index has no terms after the subject.
             if tail.is_empty() {
                 return Some((None, None));
@@ -59,6 +61,7 @@ impl Versions {
     fn insert(
         &mut self,
         hash: u64,
+        object_hash: u64,
         latest: u64,
         puts: u64,
         terms: impl FnOnce() -> Option<(Option<EncodedTerm>, Option<EncodedTerm>)>,
@@ -77,6 +80,7 @@ impl Versions {
         let (predicate, class) = terms()?;
         *slot = Some(Entry {
             hash,
+            object_hash,
             latest,
             puts,
             predicate,
@@ -96,6 +100,8 @@ impl Versions {
             }
             if let Some(class) = &entry.class {
                 write_term(bytes, class);
+            } else if entry.predicate.is_some() {
+                bytes.extend(entry.object_hash.to_be_bytes());
             }
         }
     }
@@ -119,9 +125,74 @@ impl Versions {
             } else {
                 None
             };
-            self.insert(hash, latest, puts, || Some((predicate, class)))?;
+            let object_hash = if terms == 1 {
+                read_count(&mut input)?
+            } else {
+                0
+            };
+            self.insert(hash, object_hash, latest, puts, || Some((predicate, class)))?;
         }
         Some(())
+    }
+
+    pub(super) fn frequent_objects(
+        &self,
+        predicates: &FxHashMap<EncodedTerm, PredicateCounts>,
+    ) -> FxHashMap<EncodedTerm, ObjectFrequencies> {
+        // Only live keys contribute. rdf:type already has its own class counts.
+        let mut sample = Vec::with_capacity(SAMPLE_SIZE);
+        for entry in self.entries.iter().flatten() {
+            if entry.latest & 1 != 0
+                && entry.class.is_none()
+                && let Some(EncodedTerm::NamedNode { iri_id }) = &entry.predicate
+            {
+                sample.push((iri_id.to_be_bytes(), entry.object_hash));
+            }
+        }
+        sample.sort_unstable();
+        let mut result = FxHashMap::default();
+        for group in sample.chunk_by(|a, b| a.0 == b.0) {
+            let size = group.len() as u64;
+            if size < 16 {
+                continue;
+            }
+            let predicate = EncodedTerm::NamedNode {
+                iri_id: StrHash::from_be_bytes(group[0].0),
+            };
+            let Some(counts) = predicates.get(&predicate) else {
+                continue;
+            };
+            if counts.objects <= 1 || counts.objects >= counts.quads {
+                continue;
+            }
+            let expected = size.div_ceil(counts.objects);
+            let mut frequent = FxHashMap::default();
+            let mut remaining = counts.quads;
+            let mut distinct = counts.objects;
+            for run in group.chunk_by(|a, b| a.1 == b.1) {
+                let hits = run.len() as u64;
+                // Require repeated observations well above the uniform expectation
+                // (roughly three standard deviations for a small probability).
+                if hits < 5 || hits.saturating_sub(expected).pow(2) < 9 * expected {
+                    continue;
+                }
+                // Reserve at least one row for each remaining distinct object.
+                distinct -= 1;
+                let rows = scale(counts.quads, hits, size).min(remaining - distinct);
+                frequent.insert(run[0].1, rows);
+                remaining -= rows;
+            }
+            if !frequent.is_empty() {
+                result.insert(
+                    predicate,
+                    ObjectFrequencies {
+                        frequent,
+                        other: scale(remaining, 1, distinct),
+                    },
+                );
+            }
+        }
+        result
     }
 
     pub(super) fn corrections(&self) -> Corrections {
@@ -188,7 +259,13 @@ impl Ratio {
         if self.live == self.puts || (self.keys < 16 && self.puts != count) {
             return count;
         }
-        let scaled = u128::from(count) * u128::from(self.live) + u128::from(self.puts / 2);
-        u64::try_from(scaled / u128::from(self.puts)).unwrap()
+        scale(count, self.live, self.puts)
     }
+}
+
+// Round sampled estimates to the nearest row so a small sampling error
+// does not turn a single-row lookup into two.
+fn scale(count: u64, numerator: u64, denominator: u64) -> u64 {
+    let scaled = u128::from(count) * u128::from(numerator) + u128::from(denominator / 2);
+    u64::try_from(scaled / u128::from(denominator)).unwrap()
 }

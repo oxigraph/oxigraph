@@ -9,8 +9,10 @@ pub(super) use table::{SpoCollector, SpogCollector, TableStatistics};
 use crate::model::vocab::rdf;
 use crate::model::{GraphName, NamedNode, Term};
 use crate::storage::Statistic;
+use crate::storage::binary_encoder::encode_term;
 use crate::storage::numeric_encoder::{EncodedTerm, StrHash};
 use crate::storage::rocksdb::RocksDbStorageReader;
+use distinct::Distinct;
 use rustc_hash::FxHashMap;
 use spareval::Precision;
 use std::sync::Arc;
@@ -29,6 +31,12 @@ pub(super) struct GraphStatistics {
     distinct_subjects: u64,
     predicates: Option<FxHashMap<EncodedTerm, PredicateCounts>>,
     classes: Option<FxHashMap<EncodedTerm, u64>>,
+    object_frequencies: FxHashMap<EncodedTerm, ObjectFrequencies>,
+}
+
+struct ObjectFrequencies {
+    frequent: FxHashMap<u64, u64>,
+    other: u64,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -68,6 +76,20 @@ impl GraphStatistics {
             && let Some(classes) = &self.classes
         {
             return Some(classes.get(&EncodedTerm::from(class)).copied().unwrap_or(0));
+        }
+        if subject.is_none()
+            && let Some(object) = object
+            && !self.object_frequencies.is_empty()
+            && let Some(frequencies) = self.object_frequencies.get(&EncodedTerm::from(predicate))
+        {
+            let hash = Distinct::hash(&encode_term(&EncodedTerm::from(object)));
+            return Some(
+                frequencies
+                    .frequent
+                    .get(&hash)
+                    .copied()
+                    .unwrap_or(frequencies.other),
+            );
         }
         let counts = self.counts(predicate)?;
         Some(match (subject, object) {

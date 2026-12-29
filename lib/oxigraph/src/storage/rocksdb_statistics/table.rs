@@ -125,6 +125,7 @@ impl<const SPOG: bool> TableCollector<SPOG> {
             if tail.is_empty() {
                 return stats.versions.as_mut()?.add(
                     subject,
+                    0,
                     false,
                     sequence,
                     tail,
@@ -147,6 +148,7 @@ impl<const SPOG: bool> TableCollector<SPOG> {
                 if input.is_empty() {
                     return stats.versions.as_mut()?.add(
                         self.subject_hash,
+                        0,
                         true,
                         sequence,
                         input,
@@ -202,7 +204,7 @@ impl<const SPOG: bool> TableCollector<SPOG> {
         stats
             .versions
             .as_mut()?
-            .add(hash, is_put, sequence, tail, &self.rdf_type)?;
+            .add(hash, object_hash, is_put, sequence, tail, &self.rdf_type)?;
         if !is_put {
             return Some(());
         }
@@ -419,30 +421,38 @@ impl TableStatistics {
                 }
             }
         }
+        let predicates = self.counts.predicates.map(|predicates| {
+            predicates
+                .into_iter()
+                .map(|(predicate, p)| {
+                    let quads = corrections
+                        .predicates
+                        .get(&predicate)
+                        .map_or(p.quads, |ratio| ratio.adjust(p.quads))
+                        .min(quads);
+                    (
+                        predicate,
+                        PredicateCounts {
+                            quads,
+                            subjects: p.subjects(disjoint).min(quads),
+                            objects: p.objects.count().min(quads),
+                        },
+                    )
+                })
+                .filter(|(_, counts)| counts.quads > 0)
+                .collect()
+        });
+        let object_frequencies =
+            if let (Some(versions), Some(predicates)) = (&self.counts.versions, &predicates) {
+                versions.frequent_objects(predicates)
+            } else {
+                FxHashMap::default()
+            };
         GraphStatistics {
             quads,
             distinct_subjects: self.counts.subjects.count().min(quads),
-            predicates: self.counts.predicates.map(|predicates| {
-                predicates
-                    .into_iter()
-                    .map(|(predicate, p)| {
-                        let quads = corrections
-                            .predicates
-                            .get(&predicate)
-                            .map_or(p.quads, |ratio| ratio.adjust(p.quads))
-                            .min(quads);
-                        (
-                            predicate,
-                            PredicateCounts {
-                                quads,
-                                subjects: p.subjects(disjoint).min(quads),
-                                objects: p.objects.count().min(quads),
-                            },
-                        )
-                    })
-                    .filter(|(_, counts)| counts.quads > 0)
-                    .collect()
-            }),
+            predicates,
+            object_frequencies,
             classes: self.counts.classes,
         }
     }
@@ -581,6 +591,56 @@ mod tests {
         let graph = merged.into_graph();
         assert_eq!(graph.quads, 1);
         assert_eq!(graph.classes.unwrap()[&class], 1);
+    }
+
+    #[test]
+    fn frequent_objects_follow_live_sampled_keys() {
+        let predicate = NamedNode::new_unchecked("urn:p");
+        let p = EncodedTerm::from(&predicate);
+        let object = |i| NamedNode::new_unchecked(format!("urn:o{i}"));
+        let mut puts = SpoCollector::default();
+        let mut deletes = SpoCollector::default();
+        for i in 0_u128..2048 {
+            let subject = EncodedTerm::NumericalBlankNode {
+                id: i.to_be_bytes(),
+            };
+            let value = if i < 1024 {
+                0
+            } else if i < 1536 {
+                1
+            } else {
+                i
+            };
+            let key = encode_term_triple(&subject, &p, &EncodedTerm::from(&object(value)));
+            puts.add_user_key(&key, true, 0);
+            if value == 0 {
+                deletes.add_user_key(&key, false, 1);
+            }
+        }
+        let puts = puts.finish().unwrap();
+        let deletes = deletes.finish().unwrap();
+        for deleted in [false, true] {
+            let mut merged = TableStatistics::default();
+            if deleted {
+                merged.merge(deletes).unwrap();
+            }
+            // Loading the same data twice must not double the frequencies.
+            merged.merge(puts).unwrap();
+            merged.merge(puts).unwrap();
+            let graph = merged.into_graph();
+            let estimate = |value| {
+                graph
+                    .quad_count(None, Some(&predicate), Some(&object(value).into()))
+                    .unwrap()
+            };
+            if deleted {
+                assert!(estimate(0) <= 2);
+            } else {
+                assert!((700..=1350).contains(&estimate(0)));
+            }
+            assert!((300..=750).contains(&estimate(1)));
+            assert!(estimate(2000) <= 2);
+        }
     }
 
     #[test]
