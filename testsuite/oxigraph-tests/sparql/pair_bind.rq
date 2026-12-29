@@ -1,0 +1,11 @@
+ASK {
+    {
+        SELECT (COUNT(*) AS ?pairs) (COUNT(?inverse) AS ?bound) (SUM(COALESCE(?inverse, 0)) AS ?sum) WHERE {
+            VALUES ?x { 0 1 1 2 }
+            VALUES ?y { 0 1 2 3 }
+            FILTER(?x < ?y)
+            BIND(2 / ?x AS ?inverse)
+        }
+    }
+    FILTER(?pairs = 8 && ?bound = 5 && ?sum = 9)
+}
