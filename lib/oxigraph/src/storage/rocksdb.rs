@@ -17,7 +17,7 @@ use crate::storage::numeric_encoder::{
     insert_term,
 };
 use crate::storage::rocksdb_statistics::{
-    RocksDbStatistics, SpoCollector, SpogCollector, TableStatistics,
+    GraphStatistics, RocksDbStatistics, SpoCollector, SpogCollector, TableStatistics,
 };
 use crate::storage::rocksdb_wrapper::{
     ColumnFamily, ColumnFamilyDefinition, Db, DbOptions, Iter, ReadableTransaction, Reader,
@@ -92,8 +92,36 @@ pub struct RocksDbStorage {
 
 #[derive(Default)]
 struct StatisticsCache {
-    versions: Option<[u64; 3]>,
-    summary: Option<Arc<RocksDbStatistics>>,
+    default_graph: ColumnFamilyStatistics<Arc<GraphStatistics>>,
+    named_graphs: ColumnFamilyStatistics<Arc<GraphStatistics>>,
+    named_graph_count: ColumnFamilyStatistics<u64>,
+}
+
+#[derive(Default)]
+struct ColumnFamilyStatistics<T> {
+    version: Option<u64>,
+    summary: Option<T>,
+}
+
+impl<T: Clone> ColumnFamilyStatistics<T> {
+    fn get(
+        &mut self,
+        db: &Db,
+        cf: &ColumnFamily,
+        summarize: impl FnOnce(TableStatistics) -> T,
+    ) -> Option<T> {
+        // Read the SuperVersion before the properties so a concurrent flush,
+        // compaction or ingestion triggers another refresh on the next lookup.
+        let version = db.super_version(cf);
+        if version.is_none() || self.version != version {
+            let mut statistics = TableStatistics::default();
+            self.summary = db
+                .for_each_table_property(cf, SpoCollector::NAME, |value| statistics.merge(value))
+                .map(|()| summarize(statistics));
+            self.version = version;
+        }
+        self.summary.clone()
+    }
 }
 
 impl RocksDbStorage {
@@ -490,44 +518,22 @@ impl RocksDbStorage {
         self.db.flush()
     }
 
-    fn statistics_versions(&self) -> Option<[u64; 3]> {
-        Some([
-            self.db.super_version(&self.dspo_cf)?,
-            self.db.super_version(&self.spog_cf)?,
-            self.db.super_version(&self.graphs_cf)?,
-        ])
-    }
-
-    fn table_statistics(&self) -> Option<RocksDbStatistics> {
-        let collect = |cf| {
-            let mut statistics = TableStatistics::default();
-            self.db
-                .for_each_table_property(cf, SpoCollector::NAME, |value| statistics.merge(value))?;
-            Some(statistics)
-        };
-        Some(RocksDbStatistics {
-            default_graph: collect(&self.dspo_cf)?.into_graph(),
-            named_graphs: collect(&self.spog_cf)?.into_graph(),
-            named_graph_count: collect(&self.graphs_cf)?.distinct_subjects(),
-        })
-    }
-
-    fn statistics(&self) -> Option<Arc<RocksDbStatistics>> {
+    fn statistics(&self) -> Option<RocksDbStatistics> {
         let mut cache = self
             .statistics
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        // SuperVersions change on flush, compaction and ingestion. Read them
-        // before the properties so a concurrent change triggers another refresh.
-        let versions = self.statistics_versions();
-        if versions.is_none() || cache.versions != versions {
-            cache.summary = self
-                .table_statistics()
-                .filter(|summary| !summary.is_empty())
-                .map(Arc::new);
-            cache.versions = versions;
-        }
-        cache.summary.clone()
+        let graph = |tables: TableStatistics| Arc::new(tables.into_graph());
+        let summary = RocksDbStatistics {
+            default_graph: cache.default_graph.get(&self.db, &self.dspo_cf, graph)?,
+            named_graphs: cache.named_graphs.get(&self.db, &self.spog_cf, graph)?,
+            named_graph_count: cache.named_graph_count.get(
+                &self.db,
+                &self.graphs_cf,
+                |tables| tables.distinct_subjects(),
+            )?,
+        };
+        (!summary.is_empty()).then_some(summary)
     }
 
     pub fn compact(&self) -> Result<(), StorageError> {
@@ -573,7 +579,7 @@ type StrCache = LruCache<StrHash, OxString, BuildHasherDefault<StrHashHasher>>;
 pub struct RocksDbStorageReader<'a> {
     // Only clones of this reader share its view of the string table.
     str_cache: Arc<Mutex<StrCache>>,
-    statistics: OnceLock<Option<Arc<RocksDbStatistics>>>,
+    statistics: OnceLock<Option<RocksDbStatistics>>,
     reader: Reader<'a>,
     storage: RocksDbStorage,
 }
@@ -588,7 +594,7 @@ impl<'a> RocksDbStorageReader<'a> {
     pub(super) fn statistics(&self) -> Option<&RocksDbStatistics> {
         self.statistics
             .get_or_init(|| self.storage.statistics())
-            .as_deref()
+            .as_ref()
     }
 
     pub fn len(&self) -> Result<usize, StorageError> {
@@ -1967,6 +1973,40 @@ mod tests {
     use super::*;
     use crate::model::NamedNode;
     use tempfile::TempDir;
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn statistics_reuse_unchanged_column_families() -> Result<(), StorageError> {
+        let dir = TempDir::new()?;
+        let storage = RocksDbStorage::open(dir.path())?;
+        let node = NamedNode::new_unchecked("urn:s");
+        let load = |graph| -> Result<(), StorageError> {
+            let mut loader = storage.bulk_loader();
+            loader.load_batch(
+                vec![Quad::new(node.clone(), node.clone(), node.clone(), graph)],
+                1,
+            )?;
+            loader.commit()
+        };
+        load(GraphName::DefaultGraph)?;
+        let first = storage.statistics().unwrap();
+        load(node.clone().into())?;
+        let second = storage.statistics().unwrap();
+        assert!(Arc::ptr_eq(&first.default_graph, &second.default_graph));
+        assert!(!Arc::ptr_eq(&first.named_graphs, &second.named_graphs));
+        assert_eq!(first.named_graph_count, 0);
+        assert_eq!(second.named_graph_count, 1);
+
+        let mut tx = storage.start_transaction()?;
+        tx.insert_named_graph(NamedNode::new_unchecked("urn:empty").into());
+        tx.commit()?;
+        storage.flush()?;
+        let third = storage.statistics().unwrap();
+        assert!(Arc::ptr_eq(&second.default_graph, &third.default_graph));
+        assert!(Arc::ptr_eq(&second.named_graphs, &third.named_graphs));
+        assert_eq!(third.named_graph_count, 2);
+        Ok(())
+    }
 
     #[test]
     #[expect(clippy::panic_in_result_fn)]

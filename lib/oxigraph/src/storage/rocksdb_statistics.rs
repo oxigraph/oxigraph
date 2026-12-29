@@ -12,11 +12,13 @@ use crate::storage::numeric_encoder::{EncodedTerm, StrHash};
 use crate::storage::rocksdb::RocksDbStorageReader;
 use rustc_hash::FxHashMap;
 use spareval::Precision;
+use std::sync::Arc;
 
+#[derive(Clone)]
 pub(super) struct RocksDbStatistics {
-    pub default_graph: GraphStatistics,
+    pub default_graph: Arc<GraphStatistics>,
     /// Counts quads across all named graphs, including repeated triples in different graphs.
-    pub named_graphs: GraphStatistics,
+    pub named_graphs: Arc<GraphStatistics>,
     pub named_graph_count: u64,
 }
 
