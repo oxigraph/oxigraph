@@ -3,7 +3,7 @@
 mod distinct;
 mod table;
 
-pub(super) use table::{TableCollector, TableStatistics};
+pub(super) use table::{SpoCollector, SpogCollector, TableStatistics};
 
 use crate::model::vocab::rdf;
 use crate::model::{GraphName, NamedNode, Term};

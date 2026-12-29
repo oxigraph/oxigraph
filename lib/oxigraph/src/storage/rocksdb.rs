@@ -16,7 +16,9 @@ use crate::storage::numeric_encoder::{
     Decoder, EncodedQuad, EncodedTerm, EncodedTriple, StrHash, StrHashHasher, StrLookup,
     insert_term,
 };
-use crate::storage::rocksdb_statistics::{RocksDbStatistics, TableCollector, TableStatistics};
+use crate::storage::rocksdb_statistics::{
+    RocksDbStatistics, SpoCollector, SpogCollector, TableStatistics,
+};
 use crate::storage::rocksdb_wrapper::{
     ColumnFamily, ColumnFamilyDefinition, Db, DbOptions, Iter, ReadableTransaction, Reader,
     TablePropertyCollector, TablePropertyCollectorFactory, Transaction,
@@ -115,7 +117,7 @@ impl RocksDbStorage {
     }
 
     fn column_families() -> Vec<ColumnFamilyDefinition> {
-        let statistics = Some(TablePropertyCollectorFactory::new::<TableCollector>());
+        let statistics = Some(TablePropertyCollectorFactory::new::<SpoCollector>());
         vec![
             ColumnFamilyDefinition {
                 name: ID2STR_CF,
@@ -129,7 +131,9 @@ impl RocksDbStorage {
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
-                table_property_collector: statistics,
+                table_property_collector: Some(
+                    TablePropertyCollectorFactory::new::<SpogCollector>(),
+                ),
             },
             ColumnFamilyDefinition {
                 name: POSG_CF,
@@ -498,9 +502,7 @@ impl RocksDbStorage {
         let collect = |cf| {
             let mut statistics = TableStatistics::default();
             self.db
-                .for_each_table_property(cf, TableCollector::NAME, |value| {
-                    statistics.merge(value)
-                })?;
+                .for_each_table_property(cf, SpoCollector::NAME, |value| statistics.merge(value))?;
             Some(statistics)
         };
         Some(RocksDbStatistics {

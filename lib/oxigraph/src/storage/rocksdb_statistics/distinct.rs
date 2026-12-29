@@ -1,6 +1,7 @@
 //! Mergeable distinct counts. Small sets of hashes are cheaper to store verbatim
 //! and keep low cardinalities stable, even when a value occurs in several SSTs.
 
+use crate::storage::binary_encoder::TYPE_NAMED_NODE_ID;
 use siphasher::sip::SipHasher13;
 use std::hash::Hasher;
 
@@ -23,6 +24,12 @@ impl Default for Distinct {
 impl Distinct {
     // Hash the on-disk bytes with fixed keys. Rust's Hash is not stable across builds.
     pub(super) fn hash(term: &[u8]) -> u64 {
+        // Named nodes already store a 128-bit hash of the IRI.
+        if let [TYPE_NAMED_NODE_ID, id @ ..] = term
+            && let Some(hash) = id.first_chunk()
+        {
+            return u64::from_be_bytes(*hash);
+        }
         let mut hasher = SipHasher13::new();
         hasher.write(term);
         hasher.finish()
