@@ -2671,6 +2671,8 @@ enum LiteralSortKey<'a> {
     Calendar(NamedNode, i128, bool),
     #[cfg(feature = "sep-0002")]
     Duration(i128, Decimal),
+    #[cfg(feature = "binary-ext")]
+    Binary(&'a [u8]),
     Lexical(&'a str, NamedNode, Option<&'a str>, Option<&'static str>),
 }
 
@@ -2717,6 +2719,10 @@ impl<'a> LiteralSortKey<'a> {
             ExpressionTerm::YearMonthDurationLiteral(value) => Self::duration((*value).into()),
             #[cfg(feature = "sep-0002")]
             ExpressionTerm::DayTimeDurationLiteral(value) => Self::duration((*value).into()),
+            #[cfg(feature = "binary-ext")]
+            ExpressionTerm::HexBinaryLiteral(value) => Self::Binary(value.as_ref()),
+            #[cfg(feature = "binary-ext")]
+            ExpressionTerm::Base64BinaryLiteral(value) => Self::Binary(value.as_ref()),
             ExpressionTerm::StringLiteral(value) => Self::Lexical(value, xsd::STRING, None, None),
             ExpressionTerm::LangStringLiteral { value, language } => {
                 Self::Lexical(value, rdf::LANG_STRING, Some(language), None)

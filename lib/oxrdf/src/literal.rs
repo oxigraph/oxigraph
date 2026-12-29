@@ -584,6 +584,22 @@ impl From<DayTimeDuration> for Literal {
     }
 }
 
+#[cfg(feature = "oxsdatatypes")]
+impl From<HexBinary> for Literal {
+    #[inline]
+    fn from(value: HexBinary) -> Self {
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::HEX_BINARY)
+    }
+}
+
+#[cfg(feature = "oxsdatatypes")]
+impl From<Base64Binary> for Literal {
+    #[inline]
+    fn from(value: Base64Binary) -> Self {
+        Self::new_typed_unchecked(oxformat!("{value}"), xsd::BASE_64_BINARY)
+    }
+}
+
 fn parse_language_tag(mut language: OxString) -> Result<OxString, LanguageTagParseError> {
     if language.bytes().any(|b| b.is_ascii_uppercase()) {
         language.make_mut().make_ascii_lowercase();

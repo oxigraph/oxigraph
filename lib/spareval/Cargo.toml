@@ -19,7 +19,7 @@ sep-0006 = ["sparopt/sep-0006"]
 calendar-ext = [
   "sep-0002",
 ] # Extended calendar arithmetic: gYear, gYearMonth, gMonth, gMonthDay, gDay
-
+binary-ext = [] # hexBinary and base64Binary comparisons
 
 [dependencies]
 hex.workspace = true

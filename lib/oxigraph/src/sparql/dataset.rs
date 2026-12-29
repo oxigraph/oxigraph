@@ -172,6 +172,8 @@ impl<'a> QueryableDataset<'a> for DatasetView<'a> {
             EncodedTerm::GDayLiteral(value) => ExpressionTerm::GDayLiteral(value),
             EncodedTerm::GMonthLiteral(value) => ExpressionTerm::GMonthLiteral(value),
             EncodedTerm::DurationLiteral(value) => ExpressionTerm::DurationLiteral(value),
+            EncodedTerm::HexBinaryLiteral(value) => ExpressionTerm::HexBinaryLiteral(value),
+            EncodedTerm::Base64BinaryLiteral(value) => ExpressionTerm::Base64BinaryLiteral(value),
             EncodedTerm::YearMonthDurationLiteral(value) => {
                 ExpressionTerm::YearMonthDurationLiteral(value)
             }
@@ -209,6 +211,8 @@ impl<'a> QueryableDataset<'a> for DatasetView<'a> {
             ExpressionTerm::GDayLiteral(value) => EncodedTerm::GDayLiteral(value),
             ExpressionTerm::GMonthLiteral(value) => EncodedTerm::GMonthLiteral(value),
             ExpressionTerm::DurationLiteral(value) => EncodedTerm::DurationLiteral(value),
+            ExpressionTerm::HexBinaryLiteral(value) => EncodedTerm::HexBinaryLiteral(value),
+            ExpressionTerm::Base64BinaryLiteral(value) => EncodedTerm::Base64BinaryLiteral(value),
             ExpressionTerm::YearMonthDurationLiteral(value) => {
                 EncodedTerm::YearMonthDurationLiteral(value)
             }

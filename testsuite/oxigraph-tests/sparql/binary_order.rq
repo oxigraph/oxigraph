@@ -1,0 +1,6 @@
+PREFIX : <http://example.org/>
+
+SELECT ?item WHERE {
+    ?item :binary ?value .
+}
+ORDER BY ?value
