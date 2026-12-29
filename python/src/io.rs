@@ -135,23 +135,7 @@ pub fn serialize<'py>(
     PyWritable::do_write(
         |output, file_path| {
             let format = lookup_rdf_format(format, file_path.as_deref())?;
-            let mut serializer = RdfSerializer::from_format(format);
-            if let Some(prefixes) = prefixes {
-                for (prefix_name, prefix_iri) in &prefixes {
-                    serializer = serializer
-                        .with_prefix(prefix_name, prefix_iri)
-                        .map_err(|e| {
-                            PyValueError::new_err(format!(
-                                "Could not set prefix {prefix_name:?} to {prefix_iri:?}: {e}"
-                            ))
-                        })?;
-                }
-            }
-            if let Some(base_iri) = base_iri {
-                serializer = serializer.with_base_iri(base_iri).map_err(|e| {
-                    PyValueError::new_err(format!("Invalid base IRI '{base_iri}', {e}"))
-                })?;
-            }
+            let serializer = rdf_serializer(format, prefixes, base_iri)?;
             let mut serializer = serializer.for_writer(output);
             for i in input.try_iter()? {
                 let i = i?;
@@ -173,6 +157,31 @@ pub fn serialize<'py>(
         output,
         py,
     )
+}
+
+pub(crate) fn rdf_serializer(
+    format: RdfFormat,
+    prefixes: Option<BTreeMap<String, String>>,
+    base_iri: Option<&str>,
+) -> PyResult<RdfSerializer> {
+    let mut serializer = RdfSerializer::from_format(format);
+    if let Some(prefixes) = prefixes {
+        for (prefix_name, prefix_iri) in prefixes {
+            serializer = serializer
+                .with_prefix(&prefix_name, &prefix_iri)
+                .map_err(|e| {
+                    PyValueError::new_err(format!(
+                        "Could not set prefix {prefix_name:?} to {prefix_iri:?}: {e}"
+                    ))
+                })?;
+        }
+    }
+    if let Some(base_iri) = base_iri {
+        serializer = serializer
+            .with_base_iri(base_iri)
+            .map_err(|e| PyValueError::new_err(format!("Invalid base IRI '{base_iri}', {e}")))?;
+    }
+    Ok(serializer)
 }
 
 /// An iterator of :py:class:`Quad` returned by :py:func:`parse`.

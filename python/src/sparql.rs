@@ -88,15 +88,11 @@ pub fn sparql_evaluator_from_python(
         for (name, function) in custom_functions {
             evaluator = evaluator.with_custom_function(name.into(), move |args| {
                 Python::attach(|py| {
+                    let args =
+                        PyTuple::new(py, args.iter().cloned().map(Term::from).map(PyTerm::from))
+                            .ok()?;
                     function
-                        .call1(
-                            py,
-                            PyTuple::new(
-                                py,
-                                args.iter().map(|t| PyTerm::from(Term::from(t.clone()))),
-                            )
-                            .ok()?,
-                        )
+                        .call1(py, args)
                         .ok()?
                         .extract::<Option<PyTerm>>(py)
                         .ok()?
@@ -145,12 +141,13 @@ struct PyAggregateFunctionAccumulator {
 impl AggregateFunctionAccumulator for PyAggregateFunctionAccumulator {
     fn accumulate(&mut self, element: ExpressionTerm) {
         Python::attach(|py| {
-            self.inner = self.inner.take().and_then(|inner| {
-                inner
+            if let Some(inner) = &self.inner
+                && inner
                     .call_method1(py, "accumulate", (PyTerm::from(Term::from(element)),))
-                    .ok()?;
-                Some(inner)
-            })
+                    .is_err()
+            {
+                self.inner = None;
+            }
         })
     }
 

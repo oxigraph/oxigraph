@@ -1,0 +1,4 @@
+SELECT * WHERE {
+    ?a <urn:p> ?b
+    OPTIONAL { GRAPH ?g { ?s ?p ?o } }
+}

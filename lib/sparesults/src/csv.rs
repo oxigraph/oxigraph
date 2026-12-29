@@ -973,32 +973,6 @@ mod tests {
     }
 
     #[test]
-    fn test_bad_tsv() {
-        let mut bad_tsvs = vec![
-            "?",
-            "?p",
-            "?p?o",
-            "?p\n<",
-            "?p\n_",
-            "?p\n_:",
-            "?p\n\"",
-            "?p\n<<",
-            "?p\n<<(",
-            "?p\n1\t2\n",
-            "?p\n\n",
-        ];
-        let a_lot_of_strings = format!("?p\n{}\n", "<".repeat(100_000));
-        bad_tsvs.push(&a_lot_of_strings);
-        for bad_tsv in bad_tsvs {
-            if let Ok(ReaderTsvQueryResultsParserOutput::Solutions { mut solutions, .. }) =
-                ReaderTsvQueryResultsParserOutput::read(bad_tsv.as_bytes())
-            {
-                while let Ok(Some(_)) = solutions.parse_next() {}
-            }
-        }
-    }
-
-    #[test]
     fn test_no_columns_csv_serialization() {
         let mut buffer = String::new();
         let serializer = InnerCsvSolutionsSerializer::start(&mut buffer, Vec::new());

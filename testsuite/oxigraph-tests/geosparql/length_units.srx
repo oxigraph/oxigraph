@@ -1,0 +1,74 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+    <head>
+        <variable name="metres"/>
+        <variable name="case"/>
+    </head>
+    <results>
+        <result>
+            <binding name="metres">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#double">111195E0</literal>
+            </binding>
+            <binding name="case">
+                <literal>metre</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="metres">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#double">111195E0</literal>
+            </binding>
+            <binding name="case">
+                <literal>meter</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="metres">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#double">111195E0</literal>
+            </binding>
+            <binding name="case">
+                <literal>kilometre</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="metres">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#double">111195E0</literal>
+            </binding>
+            <binding name="case">
+                <literal>kilometer</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="metres">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#double">111195E0</literal>
+            </binding>
+            <binding name="case">
+                <literal>anyURI literal</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="case">
+                <literal>plain string</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="case">
+                <literal>area unit</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="case">
+                <literal>angle unit</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="case">
+                <literal>unknown prefix</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="case">
+                <literal>unknown unit</literal>
+            </binding>
+        </result>
+    </results>
+</sparql>

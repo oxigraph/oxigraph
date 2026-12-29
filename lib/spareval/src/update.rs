@@ -37,13 +37,13 @@ impl<'a, 'b> DeleteInsertIter<'a, 'b> {
         insert: &'b [QuadTemplate],
         without_optimizations: bool,
     ) -> Self {
+        let empty_solution = QuerySolution::default();
         let mut ground_delete = Vec::new();
         let mut variable_delete = Vec::new();
         for quad_pattern in delete {
-            let empty_solution = QuerySolution::default();
-            if without_optimizations {
-                variable_delete.push(quad_pattern);
-            } else if let Some(quad) = fill_ground_quad_pattern(quad_pattern, &empty_solution) {
+            if !without_optimizations
+                && let Some(quad) = fill_ground_quad_pattern(quad_pattern, &empty_solution)
+            {
                 ground_delete.push(quad);
             } else {
                 variable_delete.push(quad_pattern);
@@ -53,19 +53,14 @@ impl<'a, 'b> DeleteInsertIter<'a, 'b> {
         let mut ground_insert = Vec::new();
         let mut variable_insert = Vec::new();
         for quad_pattern in insert {
-            let empty_solution = QuerySolution::default();
             let mut blank_nodes = FxHashMap::default();
-            if without_optimizations {
-                variable_insert.push(quad_pattern);
-            } else if let Some(quad) =
-                fill_quad_pattern(quad_pattern, &empty_solution, &mut blank_nodes)
+            if !without_optimizations
+                && let Some(quad) =
+                    fill_quad_pattern(quad_pattern, &empty_solution, &mut blank_nodes)
+                && blank_nodes.is_empty()
             {
-                if blank_nodes.is_empty() {
-                    // We do this check to ensure we don't have to emit a new blank node for each solution.
-                    ground_insert.push(quad);
-                } else {
-                    variable_insert.push(quad_pattern);
-                }
+                // Templates containing blank nodes need fresh nodes for every solution.
+                ground_insert.push(quad);
             } else {
                 variable_insert.push(quad_pattern);
             }
@@ -123,13 +118,9 @@ fn fill_quad_pattern(
     bnodes: &mut FxHashMap<BlankNode, BlankNode>,
 ) -> Option<Quad> {
     Some(Quad {
-        subject: match fill_term_or_var(&quad.subject, solution, bnodes)? {
-            Term::NamedNode(node) => node.into(),
-            Term::BlankNode(node) => node.into(),
-            #[cfg(feature = "sparql-12")]
-            Term::Triple(_) => return None,
-            Term::Literal(_) => return None,
-        },
+        subject: fill_term_or_var(&quad.subject, solution, bnodes)?
+            .try_into()
+            .ok()?,
         predicate: fill_named_node_or_var(&quad.predicate, solution)?,
         object: fill_term_or_var(&quad.object, solution, bnodes)?,
         graph_name: fill_graph_name_or_var(&quad.graph_name, solution)?,
@@ -185,26 +176,18 @@ fn fill_triple_pattern(
     bnodes: &mut FxHashMap<BlankNode, BlankNode>,
 ) -> Option<Triple> {
     Some(Triple {
-        subject: match fill_term_or_var(&triple.subject, solution, bnodes)? {
-            Term::NamedNode(node) => node.into(),
-            Term::BlankNode(node) => node.into(),
-            #[cfg(feature = "sparql-12")]
-            Term::Triple(_) => return None,
-            Term::Literal(_) => return None,
-        },
+        subject: fill_term_or_var(&triple.subject, solution, bnodes)?
+            .try_into()
+            .ok()?,
         predicate: fill_named_node_or_var(&triple.predicate, solution)?,
         object: fill_term_or_var(&triple.object, solution, bnodes)?,
     })
 }
 fn fill_ground_quad_pattern(quad: &QuadPattern, solution: &QuerySolution) -> Option<Quad> {
     Some(Quad {
-        subject: match fill_ground_term_or_var(&quad.subject, solution)? {
-            Term::NamedNode(node) => node.into(),
-            Term::BlankNode(node) => node.into(),
-            #[cfg(feature = "sparql-12")]
-            Term::Triple(_) => return None,
-            Term::Literal(_) => return None,
-        },
+        subject: fill_ground_term_or_var(&quad.subject, solution)?
+            .try_into()
+            .ok()?,
         predicate: fill_named_node_or_var(&quad.predicate, solution)?,
         object: fill_ground_term_or_var(&quad.object, solution)?,
         graph_name: fill_graph_name_or_var(&quad.graph_name, solution)?,
@@ -224,13 +207,9 @@ fn fill_ground_term_or_var(term: &TermPattern, solution: &QuerySolution) -> Opti
 #[cfg(feature = "sparql-12")]
 fn fill_ground_triple_pattern(triple: &TriplePattern, solution: &QuerySolution) -> Option<Triple> {
     Some(Triple {
-        subject: match fill_ground_term_or_var(&triple.subject, solution)? {
-            Term::NamedNode(node) => node.into(),
-            Term::BlankNode(node) => node.into(),
-            #[cfg(feature = "sparql-12")]
-            Term::Triple(_) => return None,
-            Term::Literal(_) => return None,
-        },
+        subject: fill_ground_term_or_var(&triple.subject, solution)?
+            .try_into()
+            .ok()?,
         predicate: fill_named_node_or_var(&triple.predicate, solution)?,
         object: fill_ground_term_or_var(&triple.object, solution)?,
     })

@@ -13,7 +13,7 @@ use spargebra::term::{NamedNodePattern, TermPattern};
 use spargebra::vocab::sparql;
 use std::borrow::Cow;
 use std::cmp::min;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod dpccp;
 
@@ -55,26 +55,7 @@ impl Optimizer {
         input_types: &VariableTypes,
     ) -> QueryExpression {
         match query_expression {
-            QueryExpression::QuadPattern {
-                subject,
-                predicate,
-                object,
-                graph_name,
-            } => QueryExpression::QuadPattern {
-                subject,
-                predicate,
-                object,
-                graph_name,
-            },
-            QueryExpression::Path {
-                subject,
-                path,
-                object,
-            } => QueryExpression::Path {
-                subject,
-                path,
-                object,
-            },
+            QueryExpression::QuadPattern { .. } | QueryExpression::Path { .. } => query_expression,
             QueryExpression::Graph { graph_name, inner } => {
                 QueryExpression::graph(Self::normalize_pattern(*inner, input_types), graph_name)
             }
@@ -330,7 +311,10 @@ impl Optimizer {
                 }
                 values.push(QueryExpression::values(
                     vec![variable.clone()],
-                    iris.into_iter().map(|iri| vec![Some(iri.into())]).collect(),
+                    iris.into_iter()
+                        .cloned()
+                        .map(|iri| vec![Some(iri.into())])
+                        .collect(),
                 ));
                 true
             });
@@ -358,9 +342,9 @@ impl Optimizer {
 
     fn normalize_expression(expression: Expression, types: &VariableTypes) -> Expression {
         match expression {
-            Expression::NamedNode(node) => node.into(),
-            Expression::Literal(literal) => literal.into(),
-            Expression::Variable(variable) => variable.into(),
+            Expression::NamedNode(_) | Expression::Literal(_) | Expression::Variable(_) => {
+                expression
+            }
             Expression::Or(inner) => Expression::or_all(
                 inner
                     .into_iter()
@@ -371,44 +355,30 @@ impl Optimizer {
                     .into_iter()
                     .map(|e| Self::normalize_expression(e, types)),
             ),
-            Expression::FunctionCall(name, args) if name == sparql::EQUALS && args.len() == 2 => {
-                let [left, right] = args.try_into().unwrap(); // TODO: collapse in if after bumping MSRV (and same below)
-                let left = Self::normalize_expression(left, types);
-                let left_types = infer_expression_type(&left, types);
-                let right = Self::normalize_expression(right, types);
-                let right_types = infer_expression_type(&right, types);
-                #[cfg_attr(not(feature = "sparql-12"), expect(unused_mut))]
-                let mut must_use_equal =
-                    left_types.may_be_literal() && right_types.may_be_literal();
-                #[cfg(feature = "sparql-12")]
-                {
-                    must_use_equal = must_use_equal || left_types.triple && right_types.triple;
-                }
-                if must_use_equal {
-                    Expression::equal(left, right)
-                } else {
-                    Expression::same_term(left, right)
-                }
-            }
             Expression::FunctionCall(name, args)
-                if name == sparql::NOT_EQUALS && args.len() == 2 =>
+                if (name == sparql::EQUALS || name == sparql::NOT_EQUALS) && args.len() == 2 =>
             {
                 let [left, right] = args.try_into().unwrap();
                 let left = Self::normalize_expression(left, types);
                 let left_types = infer_expression_type(&left, types);
                 let right = Self::normalize_expression(right, types);
                 let right_types = infer_expression_type(&right, types);
-                #[cfg_attr(not(feature = "sparql-12"), expect(unused_mut))]
-                let mut must_use_equal =
-                    left_types.may_be_literal() && right_types.may_be_literal();
+                let must_use_equal = left_types.may_be_literal() && right_types.may_be_literal();
                 #[cfg(feature = "sparql-12")]
-                {
-                    must_use_equal = must_use_equal || left_types.triple && right_types.triple;
-                }
+                let must_use_equal = must_use_equal || left_types.triple && right_types.triple;
                 if must_use_equal {
-                    Expression::not_equal(left, right)
+                    if name == sparql::EQUALS {
+                        Expression::equal(left, right)
+                    } else {
+                        Expression::not_equal(left, right)
+                    }
                 } else {
-                    !Expression::same_term(left, right)
+                    let same_term = Expression::same_term(left, right);
+                    if name == sparql::EQUALS {
+                        same_term
+                    } else {
+                        !same_term
+                    }
                 }
             }
             Expression::FunctionCall(name, args)
@@ -473,17 +443,8 @@ impl Optimizer {
             algorithm,
         } = expression
         {
-            // Check if the join is actually joining anything or is just a cartesian product
-            // If it's a cartesian product we can rewrite it as the && of two EXISTS
-            let mut has_shared_variable_not_set_by_parent = false;
-            left.lookup_used_variables(&mut |left_variable| {
-                right.lookup_used_variables(&mut |right_variable| {
-                    if left_variable == right_variable && input_types.get(left_variable).undef {
-                        has_shared_variable_not_set_by_parent = true;
-                    }
-                });
-            });
-            if !has_shared_variable_not_set_by_parent {
+            // A Cartesian product can be split into two EXISTS tests.
+            if !shares_variable_not_bound_by_input(&left, &right, input_types) {
                 return Expression::and_all([
                     Self::optimize_exists(*left, input_types),
                     Self::optimize_exists(*right, input_types),
@@ -622,24 +583,12 @@ impl Optimizer {
                 algorithm,
             ),
             QueryExpression::Graph { inner, graph_name } => {
-                let mut filter_to_push = Vec::with_capacity(filters.len());
-                let mut filters_to_write = Vec::with_capacity(filters.len());
-                for filter in filters {
-                    if !does_contain_exists(&filter)
-                        && if let NamedNodePattern::Variable(v) = &graph_name {
-                            !filter.used_variables().contains(v)
-                        } else {
-                            true
-                        }
-                    {
-                        // The graph variable and EXISTS are not used, we can push the EXPRESSION further
-                        filter_to_push.push(filter);
-                    } else {
-                        filters_to_write.push(filter);
-                    }
-                }
+                let (filters_to_push, filters_to_write): (Vec<_>, Vec<_>) =
+                    filters.into_iter().partition(|filter| {
+                        can_move_expression_across_graph(filter, Some(&graph_name))
+                    });
                 let mut pattern = QueryExpression::graph(
-                    Self::push_filters(*inner, filter_to_push, input_types),
+                    Self::push_filters(*inner, filters_to_push, input_types),
                     graph_name,
                 );
                 if !filters_to_write.is_empty() {
@@ -655,7 +604,7 @@ impl Optimizer {
             } => {
                 let (final_filters, inner_filters): (Vec<_>, Vec<_>) = filters
                     .into_iter()
-                    .partition(|filter| filter.used_variables().contains(&variable));
+                    .partition(|filter| expression_uses_variable(filter, &variable));
                 if !final_filters.is_empty()
                     && let Some(target) = bind_input(
                         &mut inner,
@@ -851,16 +800,7 @@ impl Optimizer {
                 }
             }
             QueryExpression::Filter { inner, expression } => {
-                if !does_contain_exists(&expression)
-                    && current_graph.as_ref().is_none_or(|pattern| {
-                        if let NamedNodePattern::Variable(v) = pattern {
-                            !expression.used_variables().contains(v)
-                        } else {
-                            true
-                        }
-                    })
-                {
-                    // The graph variable is not used, we can push the GRAPH operator further
+                if can_move_expression_across_graph(&expression, current_graph.as_ref()) {
                     QueryExpression::filter(
                         Self::push_graph(*inner, current_graph, input_types),
                         expression,
@@ -886,18 +826,11 @@ impl Optimizer {
                 expression,
                 algorithm,
             } => {
-                if !does_contain_exists(&expression)
-                    && current_graph.as_ref().is_none_or(|pattern| {
-                        if let NamedNodePattern::Variable(v) = pattern {
-                            !expression.used_variables().contains(v)
-                                && infer_query_expression_types(&right, input_types.clone()).get(v)
-                                    == VariableType::UNDEF
-                        } else {
-                            true
-                        }
-                    })
+                if can_move_expression_across_graph(&expression, current_graph.as_ref())
+                    && !matches!(&current_graph, Some(NamedNodePattern::Variable(v))
+                        if infer_query_expression_types(&right, input_types.clone()).get(v)
+                            != VariableType::UNDEF)
                 {
-                    // Expression is safe and the graph variable is not used in right
                     QueryExpression::left_join(
                         Self::push_graph(*left, current_graph.clone(), input_types),
                         Self::push_graph(*right, current_graph, input_types),
@@ -929,16 +862,9 @@ impl Optimizer {
                 variable,
                 expression,
             } => {
-                if !does_contain_exists(&expression)
-                    && current_graph.as_ref().is_none_or(|pattern| {
-                        if let NamedNodePattern::Variable(v) = pattern {
-                            variable != *v && !expression.used_variables().contains(v)
-                        } else {
-                            true
-                        }
-                    })
+                if !matches!(&current_graph, Some(NamedNodePattern::Variable(v)) if variable == *v)
+                    && can_move_expression_across_graph(&expression, current_graph.as_ref())
                 {
-                    // The graph variable is not used, we can push the GRAPH operator further
                     QueryExpression::extend(
                         Self::push_graph(*inner, current_graph, input_types),
                         variable,
@@ -1298,12 +1224,8 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                                     hash_join_rows(
                                         left_rows,
                                         hash.rows,
-                                        join_key_variables(
-                                            &output_types,
-                                            &to_reorder_types[i],
-                                            input_types,
-                                        )
-                                        .len(),
+                                        join_keys(&output_types, &to_reorder_types[i], input_types)
+                                            .count(),
                                     )
                                 };
                                 (i, cost, None)
@@ -1426,10 +1348,10 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                         } else {
                             // Pattern-shape estimates alone do not distinguish a rare predicate
                             // from a common one. Keep the existing preference for indexed lookups.
-                            let keys =
-                                join_key_variables(&left_types, &initial_right_types, input_types);
+                            let key_count =
+                                join_keys(&left_types, &initial_right_types, input_types).count();
                             left_estimate.rows.saturating_mul(bound.rows)
-                                <= hash_join_rows(left_estimate.rows, hash.rows, keys.len())
+                                <= hash_join_rows(left_estimate.rows, hash.rows, key_count)
                                     .saturating_mul(100)
                         };
                         let entry = ForLoopInput::new(&left_types, Some(&left));
@@ -1715,9 +1637,7 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
         // Do not expose the new binding to a correlated EXISTS or change
         // a filter, another BIND or the compatibility check of a MINUS.
         let can_cross = |expr: &Expression| {
-            let mut used = false;
-            expr.lookup_used_variables(&mut |v| used |= v == variable);
-            !used && !does_contain_exists(expr)
+            !expression_uses_variable(expr, variable) && !does_contain_exists(expr)
         };
         let mut filters = Vec::new();
         loop {
@@ -2701,6 +2621,39 @@ fn uses_variable(pattern: &QueryExpression, variable: &Variable) -> bool {
     used
 }
 
+fn expression_uses_variable(expression: &Expression, variable: &Variable) -> bool {
+    let mut used = false;
+    expression.lookup_used_variables(&mut |v| used |= v == variable);
+    used
+}
+
+fn can_move_expression_across_graph(
+    expression: &Expression,
+    graph_name: Option<&NamedNodePattern>,
+) -> bool {
+    !does_contain_exists(expression)
+        && !matches!(graph_name, Some(NamedNodePattern::Variable(v))
+            if expression_uses_variable(expression, v))
+}
+
+fn shares_variable_not_bound_by_input(
+    left: &QueryExpression,
+    right: &QueryExpression,
+    input_types: &VariableTypes,
+) -> bool {
+    let mut variables = HashSet::new();
+    left.lookup_used_variables(&mut |v| {
+        if input_types.get(v).undef {
+            variables.insert(v);
+        }
+    });
+    let mut shared = false;
+    if !variables.is_empty() {
+        right.lookup_used_variables(&mut |v| shared = shared || variables.contains(v));
+    }
+    shared
+}
+
 fn can_push_filter(
     filter: &Expression,
     input: &QueryExpression,
@@ -2866,7 +2819,7 @@ fn has_iri_lookup(pattern: &QueryExpression, variable: &Variable) -> bool {
 
 /// An IN list of IRIs normalizes to a disjunction of sameTerm comparisons.
 /// Keep literals out: value equality need not imply term identity.
-fn iri_disjunction(expression: &Expression) -> Option<(&Variable, BTreeSet<NamedNode>)> {
+fn iri_disjunction(expression: &Expression) -> Option<(&Variable, BTreeSet<&NamedNode>)> {
     let Expression::Or(disjuncts) = expression else {
         return None;
     };
@@ -2886,7 +2839,7 @@ fn iri_disjunction(expression: &Expression) -> Option<(&Variable, BTreeSet<Named
             return None;
         }
         variable = Some(v);
-        iris.insert(iri.clone());
+        iris.insert(iri);
     }
     Some((variable?, iris))
 }
@@ -3678,42 +3631,5 @@ mod tests {
                 "expected indexed lookups for query: {sparql}, got: {optimized:?}"
             );
         }
-    }
-
-    #[cfg(feature = "sep-0006")]
-    #[test]
-    fn optional_with_bound_graph_optimizes_to_lateral() {
-        use spargebra::{Query, SparqlParser};
-
-        let optimize = |sparql: &str| {
-            let Query::Select(query) = SparqlParser::new().parse_query(sparql).unwrap() else {
-                unreachable!()
-            };
-            let optimized = Optimizer::optimize_query_expression((&query.expression).into());
-            if let QueryExpression::Project { inner, .. } = optimized {
-                *inner
-            } else {
-                optimized
-            }
-        };
-
-        for sparql in [
-            "SELECT * WHERE { BIND(<urn:g:0> AS ?g) OPTIONAL { GRAPH ?g { ?s ?p ?o } } }",
-            "SELECT * WHERE { VALUES ?g { <urn:g:0> } OPTIONAL { GRAPH ?g { ?s ?p ?o } } }",
-            "SELECT * WHERE { BIND(<urn:g:0> AS ?g) OPTIONAL { GRAPH ?g { ?s ?p ?o . ?s <urn:q> ?o2 } } }",
-        ] {
-            let optimized = optimize(sparql);
-            assert!(
-                matches!(optimized, QueryExpression::Lateral { .. }),
-                "expected Lateral for query: {sparql}, got: {optimized:?}"
-            );
-        }
-
-        let unbound_graph = "SELECT * WHERE { ?a <urn:p> ?b OPTIONAL { GRAPH ?g { ?s ?p ?o } } }";
-        let optimized = optimize(unbound_graph);
-        assert!(
-            matches!(optimized, QueryExpression::LeftJoin { .. }),
-            "expected LeftJoin for unbound graph query, got: {optimized:?}"
-        );
     }
 }

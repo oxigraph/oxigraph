@@ -52,6 +52,8 @@
         :difference
         :sym_difference
         :mixed_geometry_result_datatype
+        :geometry_literals
+        :length_units
         :area
         :distance
         :length
@@ -309,8 +311,18 @@
     mf:action [ qt:query <mixed_geometry_result_datatype.rq> ] ;
     mf:result <mixed_geometry_result_datatype.srx> .
 
+:geometry_literals a mf:QueryEvaluationTest ;
+    mf:name "Recognize WKT and GeoJSON geometry literals and reparse a WKT result" ;
+    mf:action [ qt:query <geometry_literals.rq> ] ;
+    mf:result <../sparql/true.srx> .
+
+:length_units a mf:QueryEvaluationTest ;
+    mf:name "Length unit conversion, aliases and invalid arguments" ;
+    mf:action [ qt:query <length_units.rq> ] ;
+    mf:result <length_units.srx> .
+
 :area rdf:type mf:QueryEvaluationTest ;
-    mf:name "area of unit-edge polygon within tolerance" ;
+    mf:name "Area unit conversion, aliases and invalid arguments" ;
     mf:feature geof:area ;
     mf:action [ qt:query <area.rq> ] ;
     mf:result <area.srx> .

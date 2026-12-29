@@ -284,11 +284,10 @@ pub(super) fn search(
         }
         // Each variable contributes one key even if several operands
         // on either side bind it.
-        let key_count = || {
-            keys.iter()
-                .filter(|&&key| key & a != 0 && key & b != 0)
-                .count()
-        };
+        let key_count = keys
+            .iter()
+            .filter(|&&key| key & a != 0 && key & b != 0)
+            .count();
         if !a.is_power_of_two() && !b.is_power_of_two() {
             // Build and probe give a lower bound before counting output rows.
             let cost = first
@@ -303,7 +302,7 @@ pub(super) fn search(
             } else {
                 (b, a)
             };
-            let estimate = first.estimate.hash_join(second.estimate, key_count());
+            let estimate = first.estimate.hash_join(second.estimate, key_count);
             SubsetPlan::record(&mut best, left, right, estimate, false);
             return Some(());
         }
@@ -324,7 +323,7 @@ pub(super) fn search(
                 let (estimate, use_for_loop) =
                     outer
                         .estimate
-                        .join(inner.estimate, key_count(), bound, left_is_values)?;
+                        .join(inner.estimate, key_count, bound, left_is_values)?;
                 SubsetPlan::record(&mut best, left, right, estimate, use_for_loop);
             }
         }

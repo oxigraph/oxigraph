@@ -99,6 +99,8 @@
     :count_skips_errors
     :boolean_comparison
     :duration_date_arithmetic
+    :substring_bounds
+    :uuid_version_and_variant
     :duration_scaling
     :duplicate_from_named
     :duplicate_from_named_empty
@@ -572,6 +574,16 @@
 :duration_date_arithmetic rdf:type mf:QueryEvaluationTest ;
     mf:name "Duration and date/time addition works in both operand orders while subtraction does not" ;
     mf:action [ qt:query <duration_date_arithmetic.rq> ] ;
+    mf:result <true.srx> .
+
+:substring_bounds a mf:QueryEvaluationTest ;
+    mf:name "SUBSTR handles out-of-range positions and counts Unicode characters" ;
+    mf:action [ qt:query <substring_bounds.rq> ] ;
+    mf:result <substring_bounds.srx> .
+
+:uuid_version_and_variant a mf:QueryEvaluationTest ;
+    mf:name "UUID and STRUUID return lowercase version 4 UUIDs with the RFC variant" ;
+    mf:action [ qt:query <uuid_version_and_variant.rq> ] ;
     mf:result <true.srx> .
 
 :duration_scaling rdf:type mf:QueryEvaluationTest ;

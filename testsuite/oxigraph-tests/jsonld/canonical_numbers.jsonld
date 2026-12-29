@@ -1,0 +1,33 @@
+{
+  "@context": {
+    "@vocab": "http://example.org/",
+    "double": {"@type": "http://www.w3.org/2001/XMLSchema#double"}
+  },
+  "@graph": [
+    {"@id": "http://example.org/number/12", "number": 12},
+    {"@id": "http://example.org/number/-12", "number": -12},
+    {"@id": "http://example.org/double/1", "double": 1},
+    {"@id": "http://example.org/double/-1", "double": -1},
+    {"@id": "http://example.org/double/12", "double": 12},
+    {"@id": "http://example.org/double/-12", "double": -12},
+    {"@id": "http://example.org/number/12.3456E3", "number": 12.3456E3},
+    {"@id": "http://example.org/number/12.3456e3", "number": 12.3456e3},
+    {"@id": "http://example.org/number/-12.3456E3", "number": -12.3456E3},
+    {"@id": "http://example.org/number/12.34E-3", "number": 12.34E-3},
+    {"@id": "http://example.org/number/12.340E-3", "number": 12.340E-3},
+    {"@id": "http://example.org/number/0.01234E-1", "number": 0.01234E-1},
+    {"@id": "http://example.org/number/1.0", "number": 1.0},
+    {"@id": "http://example.org/number/1.0E0", "number": 1.0E0},
+    {"@id": "http://example.org/number/0.01E2", "number": 0.01E2},
+    {"@id": "http://example.org/number/1E2", "number": 1E2},
+    {"@id": "http://example.org/number/1E20", "number": 1E20},
+    {"@id": "http://example.org/number/10.0E19", "number": 10.0E19},
+    {"@id": "http://example.org/number/-1E20", "number": -1E20},
+    {"@id": "http://example.org/number/-1E21", "number": -1E21},
+    {"@id": "http://example.org/number/1E21", "number": 1E21},
+    {"@id": "http://example.org/number/0", "number": 0},
+    {"@id": "http://example.org/double/0", "double": 0},
+    {"@id": "http://example.org/double/-0", "double": -0},
+    {"@id": "http://example.org/double/0E-10", "double": 0E-10}
+  ]
+}
