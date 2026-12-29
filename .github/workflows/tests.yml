@@ -363,7 +363,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
       - uses: astral-sh/setup-uv@v10.4.0
         with:
-          python-version: "3.14"
+          python-version: "3.15"
       - run: uv run --locked -m unittest
         working-directory: ./python/tests
       - run: uv run --locked sphinx-build -M html . build

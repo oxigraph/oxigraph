@@ -36,8 +36,6 @@ use rustc_hash::FxHashSet;
 use spargebra::Query;
 use spargebra::algebra::QueryDatasetSpecification as AlQueryDatasetSpecification;
 use spargebra::update::DeleteInsertOperation;
-#[cfg(feature = "geosparql")]
-use spargeo::GEOSPARQL_EXTENSION_FUNCTIONS;
 use sparopt::Optimizer;
 pub use sparopt::Precision;
 use sparopt::algebra::QueryExpression;
@@ -91,12 +89,7 @@ impl Default for QueryEvaluator {
 impl QueryEvaluator {
     #[must_use]
     pub fn new() -> Self {
-        #[cfg_attr(not(feature = "geosparql"), expect(unused_mut))]
-        let mut custom_functions = CustomFunctionRegistry::default();
-        #[cfg(feature = "geosparql")]
-        for (name, implementation) in GEOSPARQL_EXTENSION_FUNCTIONS.iter().cloned() {
-            custom_functions.insert(name, Arc::new(implementation));
-        }
+        let custom_functions = CustomFunctionRegistry::default();
         Self {
             service_handler: ServiceHandlerRegistry::default(),
             custom_functions,
@@ -155,24 +148,29 @@ impl QueryEvaluator {
 
     /// Adds a custom SPARQL evaluation function.
     ///
-    /// Example with a function serializing terms to N-Triples:
+    /// Example with a function converting string literals to upper case:
     /// ```
     /// use oxrdf::{Dataset, Literal, NamedNode};
-    /// use spareval::{QueryEvaluator, QueryResults};
+    /// use spareval::{ExpressionTerm, QueryEvaluator, QueryResults};
     /// use spargebra::SparqlParser;
     ///
     /// let evaluator = QueryEvaluator::new().with_custom_function(
-    ///     NamedNode::new("http://www.w3.org/ns/formats/N-Triples")?,
-    ///     |args| args.get(0).map(|t| Literal::from(t.to_string()).into()),
+    ///     NamedNode::new("http://example.com/upper-case")?,
+    ///     |args| {
+    ///         let [ExpressionTerm::StringLiteral(value)] = args else {
+    ///             return None;
+    ///         };
+    ///         Some(ExpressionTerm::StringLiteral(value.to_uppercase().into()))
+    ///     },
     /// );
     /// let query = SparqlParser::new()
-    ///     .parse_query("SELECT (<http://www.w3.org/ns/formats/N-Triples>(1) AS ?nt) WHERE {}")?;
+    ///     .parse_query("SELECT (<http://example.com/upper-case>('foo') AS ?r) WHERE {}")?;
     /// if let QueryResults::Solutions(mut solutions) =
     ///     evaluator.prepare(&query).execute(&Dataset::new())?
     /// {
     ///     assert_eq!(
-    ///         solutions.next().unwrap()?.get("nt"),
-    ///         Some(&Literal::from("\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>").into())
+    ///         solutions.next().unwrap()?.get("r"),
+    ///         Some(&Literal::from("FOO").into())
     ///     );
     /// }
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
@@ -182,7 +180,7 @@ impl QueryEvaluator {
     pub fn with_custom_function(
         mut self,
         name: NamedNode,
-        evaluator: impl Fn(&[Term]) -> Option<Term> + Send + Sync + 'static,
+        evaluator: impl Fn(&[ExpressionTerm]) -> Option<ExpressionTerm> + Send + Sync + 'static,
     ) -> Self {
         self.custom_functions.insert(name, Arc::new(evaluator));
         self
@@ -191,18 +189,23 @@ impl QueryEvaluator {
     /// Returns the list of custom functions currently registered in the evaluator.
     ///
     /// ```
-    /// use oxrdf::{Literal, NamedNode};
-    /// use spareval::QueryEvaluator;
+    /// use oxrdf::NamedNode;
+    /// use spareval::{ExpressionTerm, QueryEvaluator};
     ///
     /// let evaluator = QueryEvaluator::new().with_custom_function(
-    ///     NamedNode::new("http://www.w3.org/ns/formats/N-Triples")?,
-    ///     |args| args.get(0).map(|t| Literal::from(t.to_string()).into()),
+    ///     NamedNode::new("http://example.com/upper-case")?,
+    ///     |args| {
+    ///         let [ExpressionTerm::StringLiteral(value)] = args else {
+    ///             return None;
+    ///         };
+    ///         Some(ExpressionTerm::StringLiteral(value.to_uppercase().into()))
+    ///     },
     /// );
     /// assert!(
     ///     evaluator
     ///         .custom_functions()
     ///         .collect::<Vec<_>>()
-    ///         .contains(&&NamedNode::new("http://www.w3.org/ns/formats/N-Triples")?)
+    ///         .contains(&&NamedNode::new("http://example.com/upper-case")?)
     /// );
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
@@ -216,8 +219,10 @@ impl QueryEvaluator {
     ///
     /// Example with a function doing concatenation:
     /// ```
-    /// use oxrdf::{Dataset, Literal, NamedNode, Term};
-    /// use spareval::{AggregateFunctionAccumulator, QueryEvaluator, QueryResults};
+    /// use oxrdf::{Dataset, Literal, NamedNode};
+    /// use spareval::{
+    ///     AggregateFunctionAccumulator, ExpressionTerm, QueryEvaluator, QueryResults,
+    /// };
     /// use spargebra::SparqlParser;
     /// use std::mem::take;
     ///
@@ -226,17 +231,17 @@ impl QueryEvaluator {
     /// }
     ///
     /// impl AggregateFunctionAccumulator for ConcatAccumulator {
-    ///     fn accumulate(&mut self, element: Term) {
-    ///         if let Term::Literal(v) = element {
+    ///     fn accumulate(&mut self, element: ExpressionTerm) {
+    ///         if let ExpressionTerm::StringLiteral(v) = element {
     ///             if !self.value.is_empty() {
     ///                 self.value.push(' ');
     ///             }
-    ///             self.value.push_str(v.value());
+    ///             self.value.push_str(&v);
     ///         }
     ///     }
     ///
-    ///     fn finish(&mut self) -> Option<Term> {
-    ///         Some(Literal::from(take(&mut self.value)).into())
+    ///     fn finish(&mut self) -> Option<ExpressionTerm> {
+    ///         Some(ExpressionTerm::StringLiteral(take(&mut self.value).into()))
     ///     }
     /// }
     ///
@@ -251,14 +256,14 @@ impl QueryEvaluator {
     /// let query = SparqlParser::new()
     ///     .with_custom_aggregate_function(NamedNode::new("http://example.com/concat")?)
     ///     .parse_query(
-    ///         "SELECT (<http://example.com/concat>(?v) AS ?r) WHERE { VALUES ?v { 1 2 3 } }",
+    ///         "SELECT (<http://example.com/concat>(?v) AS ?r) WHERE { VALUES ?v { \"a\" \"b\" \"c\" } }",
     ///     )?;
     /// if let QueryResults::Solutions(mut solutions) =
     ///     evaluator.prepare(&query).execute(&Dataset::new())?
     /// {
     ///     assert_eq!(
     ///         solutions.next().unwrap()?.get("r"),
-    ///         Some(&Literal::from("1 2 3").into())
+    ///         Some(&Literal::from("a b c").into())
     ///     );
     /// }
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
@@ -858,15 +863,15 @@ pub(crate) type CustomAggregateFunctionRegistry = HashMap<
     Arc<dyn (Fn() -> Box<dyn AggregateFunctionAccumulator + Send + Sync>) + Send + Sync>,
 >;
 
-/// A trait for custom aggregate function implementation.
+/// A trait for aggregate function implementation.
 ///
 /// The accumulator accumulates values using the [`accumulate`](Self::accumulate) method
 /// and returns a final aggregated value (or an error) using [`finish`](Self::finish).
 ///
 /// See [`QueryEvaluator::with_custom_aggregate_function`] for an example.
 pub trait AggregateFunctionAccumulator {
-    fn accumulate(&mut self, element: Term);
-    fn finish(&mut self) -> Option<Term>;
+    fn accumulate(&mut self, element: ExpressionTerm);
+    fn finish(&mut self) -> Option<ExpressionTerm>;
 }
 
 /// An extended SPARQL query [dataset specification](https://www.w3.org/TR/sparql11-query/#specifyingDataset).

@@ -39,12 +39,14 @@ impl Optimizer {
         let input_types = VariableTypes::default();
         let query_expression = Self::normalize_pattern(query_expression, &input_types);
         let query_expression = Self::push_graph(query_expression, None, &input_types);
-        let query_expression = JoinReorderer {
+        let planner = JoinReorderer {
             statistics,
             use_cost_model: true,
-        }
-        .reorder_joins(query_expression, &input_types, true);
-        Self::push_filters(query_expression, Vec::new(), &input_types)
+        };
+        let query_expression = planner.reorder_joins(query_expression, &input_types, true);
+        let mut query_expression = Self::push_filters(query_expression, Vec::new(), &input_types);
+        planner.rewrite_filtered_joins(&mut query_expression, &VariableTypes::default);
+        query_expression
     }
 
     /// Normalize the pattern, discarding any join ordering information
@@ -376,7 +378,8 @@ impl Optimizer {
                 let right = Self::normalize_expression(right, types);
                 let right_types = infer_expression_type(&right, types);
                 #[cfg_attr(not(feature = "sparql-12"), expect(unused_mut))]
-                let mut must_use_equal = left_types.literal && right_types.literal;
+                let mut must_use_equal =
+                    left_types.may_be_literal() && right_types.may_be_literal();
                 #[cfg(feature = "sparql-12")]
                 {
                     must_use_equal = must_use_equal || left_types.triple && right_types.triple;
@@ -396,7 +399,8 @@ impl Optimizer {
                 let right = Self::normalize_expression(right, types);
                 let right_types = infer_expression_type(&right, types);
                 #[cfg_attr(not(feature = "sparql-12"), expect(unused_mut))]
-                let mut must_use_equal = left_types.literal && right_types.literal;
+                let mut must_use_equal =
+                    left_types.may_be_literal() && right_types.may_be_literal();
                 #[cfg(feature = "sparql-12")]
                 {
                     must_use_equal = must_use_equal || left_types.triple && right_types.triple;
@@ -653,7 +657,7 @@ impl Optimizer {
                     .into_iter()
                     .partition(|filter| filter.used_variables().contains(&variable));
                 if !final_filters.is_empty()
-                    && let Some(target) = filtered_bind_input(
+                    && let Some(target) = bind_input(
                         &mut inner,
                         &variable,
                         &expression,
@@ -1206,7 +1210,7 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                                                     && estimates[i].is_data_based)
                                         }),
                                         input_types,
-                                        &output_types,
+                                        ForLoopInput::new(&output_types, Some(&output)),
                                     )
                                     .map(|plan| {
                                         let estimate =
@@ -1216,6 +1220,37 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                                 (i, bound)
                             })
                             .collect::<Vec<_>>();
+                        // Under FILTER the greedy plan may reach a whole star through
+                        // a single high fan-out lookup. Let the next iteration start
+                        // that star independently and join the two branches by hash.
+                        if !self.use_cost_model
+                            && left_estimate.is_data_based
+                            && let [(id, Some((_, lookup)))] = candidates.as_slice()
+                            && lookup.is_data_based
+                            && lookup.rows > 1
+                            && let QueryExpression::QuadPattern {
+                                subject: TermPattern::Variable(subject),
+                                ..
+                            } = &to_reorder[*id]
+                            && output_types.get(subject) == VariableType::UNDEF
+                            && (JoinOrderSearch {
+                                reorderer: self,
+                                operands: &to_reorder,
+                                originals: &not_reordered,
+                                types: &to_reorder_types,
+                                estimates: &estimates,
+                                input_types,
+                            })
+                            .prefer_star_scan(
+                                subject,
+                                *id,
+                                &not_yet_reordered_ids,
+                                left_rows,
+                                *lookup,
+                            )
+                        {
+                            break;
+                        }
                         // Compare candidates in the same units. Missing estimates for either
                         // an unbound scan or a bound lookup require the legacy heuristic.
                         let use_cost_model = self.use_cost_model
@@ -1242,12 +1277,11 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                                         if let Some(cost) = lookup_cost() {
                                             return (i, cost, Some(bound));
                                         }
-                                    } else if !left_estimate.is_data_based
-                                        || !matches!(
-                                            bound.as_ref(),
-                                            QueryExpression::Project { .. }
-                                        )
-                                        || lookup_cost().is_some()
+                                    } else if !needs_lookup_cost_check(
+                                        &output,
+                                        left_estimate,
+                                        &bound,
+                                    ) || lookup_cost().is_some()
                                     {
                                         // Even without a group count we can rule out costly
                                         // repeated scans. Still rank all candidates by rows.
@@ -1280,15 +1314,15 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                         let original = not_reordered[next_id].take();
                         output = match bound_plan {
                             #[cfg(feature = "sep-0006")]
-                            Some(bound) => QueryExpression::lateral(
-                                output,
-                                self.plan_for_loop_join_right(
+                            Some(bound) => {
+                                let right = self.plan_for_loop_join_right(
                                     bound.into_owned(),
                                     original,
                                     input_types,
-                                    &output_types,
-                                ),
-                            ),
+                                    ForLoopInput::new(&output_types, Some(&output)),
+                                );
+                                QueryExpression::lateral(output, right)
+                            }
                             _ => {
                                 let next = self.plan_join_operand(
                                     to_reorder[next_id].clone(),
@@ -1378,9 +1412,10 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                             )
                         };
                         let use_for_loop = if self.use_cost_model
-                            && left_estimate.is_data_based
-                            && ((hash.is_data_based && bound.is_data_based)
-                                || matches!(right.as_ref(), QueryExpression::Project { .. }))
+                            && ((left_estimate.is_data_based
+                                && hash.is_data_based
+                                && bound.is_data_based)
+                                || needs_lookup_cost_check(&left, left_estimate, &right))
                         {
                             hash.cheaper_for_loop(
                                 left_estimate.rows,
@@ -1397,29 +1432,36 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                                 <= hash_join_rows(left_estimate.rows, hash.rows, keys.len())
                                     .saturating_mul(100)
                         };
-                        if use_for_loop {
-                            let right_for_lateral = self.reorder_joins(
+                        let entry = ForLoopInput::new(&left_types, Some(&left));
+                        let mut lookup = if use_for_loop {
+                            let plan = self.reorder_joins(
                                 (*right).clone(),
                                 &left_types,
                                 replan_for_loop_join_right,
                             );
-                            if is_fit_for_for_loop_join(
-                                &right_for_lateral,
+                            is_fit_for_for_loop_join(&plan, input_types, entry).then_some(plan)
+                        } else {
+                            None
+                        };
+                        if lookup.is_none() && !self.use_cost_model && replan_for_loop_join_right {
+                            lookup = self.filtered_optional_lookup(
+                                &right,
                                 input_types,
-                                &left_types,
-                            ) {
-                                return QueryExpression::lateral(
-                                    left,
-                                    QueryExpression::left_join(
-                                        QueryExpression::empty_singleton(),
-                                        right_for_lateral,
-                                        expression,
-                                        LeftJoinAlgorithm::HashBuildRightProbeLeft {
-                                            keys: Vec::new(),
-                                        },
-                                    ),
-                                );
-                            }
+                                entry,
+                                left_estimate,
+                                right_estimate,
+                            );
+                        }
+                        if let Some(lookup) = lookup {
+                            return QueryExpression::lateral(
+                                left,
+                                QueryExpression::left_join(
+                                    QueryExpression::empty_singleton(),
+                                    lookup,
+                                    expression,
+                                    LeftJoinAlgorithm::HashBuildRightProbeLeft { keys: Vec::new() },
+                                ),
+                            );
                         }
                     }
                 }
@@ -1523,6 +1565,302 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
         }
     }
 
+    /// Filters are pushed down later and may reduce the number of outer rows.
+    /// Keep existing lookups and replace a hash join only if a lookup is cheaper
+    /// even with the unfiltered left input.
+    #[cfg(feature = "sep-0006")]
+    fn filtered_optional_lookup(
+        &self,
+        right: &QueryExpression,
+        input_types: &VariableTypes,
+        entry: ForLoopInput<'_>,
+        left: Estimate,
+        right_estimate: Estimate,
+    ) -> Option<QueryExpression> {
+        // Compare preliminary plans. Only the selected plan finalizes nested joins.
+        let cost = |pattern: &QueryExpression, types: &VariableTypes| {
+            let plan = self.reorder_joins(pattern.clone(), types, false);
+            estimate(&plan, types, self.statistics)
+        };
+        if let QueryExpression::Project { inner, variables } = right
+            && let QueryExpression::Group { inner: pattern, .. } = inner.as_ref()
+            && matches!(pattern.as_ref(), QueryExpression::Join { .. })
+        {
+            // We do not know the number of groups. Compare the work on the
+            // input alone, without charging for grouping or building a hash table.
+            let input_types = input_types.restricted_to(variables);
+            let left_types = entry.types.restricted_to(variables);
+            let hash = cost(pattern, &input_types);
+            let bound = cost(pattern, &left_types);
+            if !hash.is_data_based
+                || !bound.is_data_based
+                || bound.rows >= hash.rows
+                || bound.for_loop_cost(left.rows) > hash.cost
+            {
+                return None;
+            }
+            let plan = self.reorder_joins((**inner).clone(), &left_types, true);
+            return is_subquery_fit_for_for_loop_join(
+                &plan,
+                &input_types,
+                ForLoopInput {
+                    types: &left_types,
+                    ..entry
+                },
+                true,
+            )
+            .then(|| QueryExpression::project(plan, variables.clone()));
+        }
+        if !left.is_data_based || !right_estimate.is_data_based {
+            return None;
+        }
+        let hash = cost(right, input_types);
+        let bound = cost(right, entry.types);
+        if !hash.is_data_based || !bound.is_data_based {
+            return None;
+        }
+        hash.cheaper_for_loop(
+            left.rows,
+            matches!(entry.left, Some(QueryExpression::Values { .. })),
+            bound,
+        )?;
+        let plan = self.reorder_joins(right.clone(), entry.types, true);
+        is_fit_for_for_loop_join(&plan, input_types, entry).then_some(plan)
+    }
+
+    /// Look for Cartesian products once filters have reached their final inputs.
+    /// Infer bindings from enclosing LATERAL joins only when we find a candidate.
+    fn rewrite_filtered_joins(
+        &self,
+        pattern: &mut QueryExpression,
+        input_types: &dyn Fn() -> VariableTypes,
+    ) {
+        match pattern {
+            QueryExpression::QuadPattern { .. }
+            | QueryExpression::Path { .. }
+            | QueryExpression::Values { .. }
+            | QueryExpression::Service { .. } => {}
+            QueryExpression::Join { left, right, .. }
+            | QueryExpression::LeftJoin { left, right, .. }
+            | QueryExpression::Minus { left, right, .. } => {
+                self.rewrite_filtered_joins(left, input_types);
+                self.rewrite_filtered_joins(right, input_types);
+            }
+            #[cfg(feature = "sep-0006")]
+            QueryExpression::Lateral { left, right } => {
+                self.rewrite_filtered_joins(left, input_types);
+                self.rewrite_filtered_joins(right, &|| {
+                    infer_query_expression_types(left, input_types())
+                });
+            }
+            QueryExpression::Project { inner, variables } => {
+                self.rewrite_filtered_joins(inner, &|| input_types().restricted_to(variables));
+            }
+            QueryExpression::Union { inner } => {
+                for child in inner {
+                    self.rewrite_filtered_joins(child, input_types);
+                }
+            }
+            QueryExpression::Filter { inner, expression } => {
+                self.rewrite_filtered_joins(inner, input_types);
+                if does_contain_exists(expression)
+                    && self.rewrite_pair_exclusions(inner, expression, &input_types())
+                {
+                    // Simplify the filter if some or all of its conjuncts were removed.
+                    *pattern = QueryExpression::filter(
+                        std::mem::replace(inner.as_mut(), QueryExpression::empty()),
+                        std::mem::replace(expression, true.into()),
+                    );
+                }
+            }
+            QueryExpression::Extend {
+                inner,
+                variable,
+                expression,
+            } => {
+                self.rewrite_filtered_joins(inner, input_types);
+                if let Some(target) =
+                    self.product_bind_input(inner, variable, expression, input_types)
+                {
+                    *target = QueryExpression::extend(
+                        std::mem::replace(target, QueryExpression::empty()),
+                        variable.clone(),
+                        std::mem::replace(expression, true.into()),
+                    );
+                    *pattern = std::mem::replace(inner.as_mut(), QueryExpression::empty());
+                }
+            }
+            QueryExpression::Graph { inner, .. }
+            | QueryExpression::OrderBy { inner, .. }
+            | QueryExpression::Distinct { inner }
+            | QueryExpression::Reduced { inner }
+            | QueryExpression::Slice { inner, .. }
+            | QueryExpression::Group { inner, .. } => {
+                self.rewrite_filtered_joins(inner, input_types)
+            }
+        }
+    }
+
+    /// Compute a BIND once per input row if we expect to reuse it across pairs.
+    fn product_bind_input<'a>(
+        &self,
+        mut inner: &'a mut QueryExpression,
+        variable: &Variable,
+        expression: &Expression,
+        input_types: &dyn Fn() -> VariableTypes,
+    ) -> Option<&'a mut QueryExpression> {
+        if !matches!(expression, Expression::FunctionCall(_, _)) {
+            return None;
+        }
+        // Do not expose the new binding to a correlated EXISTS or change
+        // a filter, another BIND or the compatibility check of a MINUS.
+        let can_cross = |expr: &Expression| {
+            let mut used = false;
+            expr.lookup_used_variables(&mut |v| used |= v == variable);
+            !used && !does_contain_exists(expr)
+        };
+        let mut filters = Vec::new();
+        loop {
+            match inner {
+                QueryExpression::Filter {
+                    inner: child,
+                    expression: filter,
+                } => {
+                    if !can_cross(filter) {
+                        return None;
+                    }
+                    filters.push(filter);
+                    inner = child;
+                }
+                QueryExpression::Extend {
+                    inner: child,
+                    expression: bind,
+                    variable: bound,
+                } => {
+                    if bound == variable || !can_cross(bind) {
+                        return None;
+                    }
+                    inner = child;
+                }
+                QueryExpression::Minus { left, right, .. } => {
+                    if uses_variable(right, variable) {
+                        return None;
+                    }
+                    inner = left;
+                }
+                QueryExpression::Join {
+                    algorithm: JoinAlgorithm::HashBuildLeftProbeRight { keys },
+                    ..
+                } if keys.is_empty() => break,
+                _ => return None,
+            }
+        }
+        let input_types = input_types();
+        let pairs = estimate(inner, &input_types, self.statistics);
+        if !pairs.is_data_based {
+            return None;
+        }
+        // Apply the filters in evaluation order, as in estimate_plan.
+        let mut rows = pairs.rows;
+        for filter in filters.into_iter().rev() {
+            rows = estimate_filtered_rows(rows, filter);
+        }
+        let target = bind_input(inner, variable, expression, &[], &input_types)?;
+        (estimate(target, &input_types, self.statistics).rows < rows).then_some(target)
+    }
+
+    /// Replace the eligible NOT EXISTS conjuncts with a MINUS per set of keys.
+    fn rewrite_pair_exclusions(
+        &self,
+        inner: &mut QueryExpression,
+        expression: &mut Expression,
+        input_types: &VariableTypes,
+    ) -> bool {
+        // Filter pushdown lifts a filter on the right input above its LATERAL.
+        // The exclusion table still belongs inside that input, once per left row.
+        #[cfg(feature = "sep-0006")]
+        if let QueryExpression::Lateral { left, right } = inner {
+            let left_types = infer_query_expression_types(left, input_types.clone());
+            return self.rewrite_pair_exclusions(right, expression, &left_types);
+        }
+        let QueryExpression::Join {
+            left,
+            right,
+            algorithm: JoinAlgorithm::HashBuildLeftProbeRight { keys },
+        } = &*inner
+        else {
+            return false;
+        };
+        if !keys.is_empty() {
+            return false;
+        }
+        let pairs = estimate(inner, input_types, self.statistics);
+        if !pairs.is_data_based {
+            return false;
+        }
+        let left = infer_query_expression_types(left, input_types.clone());
+        let right = infer_query_expression_types(right, input_types.clone());
+        let mut exclusions = BTreeMap::<Vec<Variable>, Vec<QueryExpression>>::new();
+        remove_conjuncts(expression, |filter| {
+            let Some((keys, plan)) =
+                self.pair_exclusions(filter, &left, &right, input_types, pairs.rows)
+            else {
+                return false;
+            };
+            exclusions.entry(keys).or_default().push(plan);
+            true
+        });
+        if exclusions.is_empty() {
+            return false;
+        }
+        let mut join = std::mem::replace(inner, QueryExpression::empty());
+        for (keys, plans) in exclusions {
+            join = QueryExpression::minus(
+                join,
+                QueryExpression::union_all(plans),
+                MinusAlgorithm::HashBuildRightProbeLeft { keys },
+            );
+        }
+        *inner = join;
+        true
+    }
+
+    /// Reuse the matches of a mandatory graph pattern across the entire product.
+    /// Keys from both sides must be bound, otherwise MINUS can keep a disjoint
+    /// mapping that a correlated NOT EXISTS would reject.
+    fn pair_exclusions(
+        &self,
+        filter: &Expression,
+        left: &VariableTypes,
+        right: &VariableTypes,
+        input_types: &VariableTypes,
+        pairs: u64,
+    ) -> Option<(Vec<Variable>, QueryExpression)> {
+        let Expression::FunctionCall(name, args) = filter else {
+            return None;
+        };
+        let [Expression::Exists(pattern)] = args.as_slice() else {
+            return None;
+        };
+        if *name != sparql::LOGICAL_NOT || !is_simple_bgp(pattern) {
+            return None;
+        }
+        let types = infer_query_expression_types(pattern, VariableTypes::default());
+        let mut keys = join_key_variables(left, &types, input_types);
+        let other = join_key_variables(right, &types, input_types);
+        if keys.is_empty() || other.is_empty() {
+            return None;
+        }
+        let plan = self.reorder_joins(*pattern.clone(), input_types, false);
+        let cost = estimate(&plan, input_types, self.statistics);
+        if !cost.is_data_based || cost.cost.saturating_add(cost.rows) >= pairs {
+            return None;
+        }
+        keys.extend(other);
+        keys.sort_unstable();
+        Some((keys, plan))
+    }
+
     fn plan_join_operand(
         &self,
         planned: QueryExpression,
@@ -1564,21 +1902,17 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
                             continue;
                         }
                         let left_types = infer_query_expression_types(&output, input_types.clone());
-                        if let Some(bound) = self.for_loop_plan(
-                            &operands[id],
-                            original.as_ref(),
-                            input_types,
-                            &left_types,
-                        ) {
-                            output = QueryExpression::lateral(
-                                output,
-                                self.plan_for_loop_join_right(
-                                    bound.into_owned(),
-                                    original,
-                                    input_types,
-                                    &left_types,
-                                ),
+                        let entry = ForLoopInput::new(&left_types, Some(&output));
+                        if let Some(bound) =
+                            self.for_loop_plan(&operands[id], original.as_ref(), input_types, entry)
+                        {
+                            let right = self.plan_for_loop_join_right(
+                                bound.into_owned(),
+                                original,
+                                input_types,
+                                entry,
                             );
+                            output = QueryExpression::lateral(output, right);
                             continue;
                         }
                     }
@@ -1607,7 +1941,7 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
         planned: &'p QueryExpression,
         original: Option<&QueryExpression>,
         input_types: &VariableTypes,
-        left_types: &VariableTypes,
+        entry: ForLoopInput<'_>,
     ) -> Option<Cow<'p, QueryExpression>> {
         if !cfg!(feature = "sep-0006") {
             return None;
@@ -1615,12 +1949,12 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
         if let Some(original) = original
             && is_for_loop_join_candidate(original)
         {
-            let bound = self.reorder_joins(original.clone(), left_types, false);
-            if is_fit_for_for_loop_join(&bound, input_types, left_types) {
+            let bound = self.reorder_joins(original.clone(), entry.types, false);
+            if is_fit_for_for_loop_join(&bound, input_types, entry) {
                 return Some(Cow::Owned(bound));
             }
         }
-        is_fit_for_for_loop_join(planned, input_types, left_types).then_some(Cow::Borrowed(planned))
+        is_fit_for_for_loop_join(planned, input_types, entry).then_some(Cow::Borrowed(planned))
     }
 
     #[cfg(feature = "sep-0006")]
@@ -1629,11 +1963,11 @@ impl<S: Statistics + ?Sized> JoinReorderer<'_, S> {
         planned: QueryExpression,
         not_reordered: Option<QueryExpression>,
         input_types: &VariableTypes,
-        left_types: &VariableTypes,
+        entry: ForLoopInput<'_>,
     ) -> QueryExpression {
         if let Some(not_reordered) = not_reordered {
-            let replanned = self.reorder_joins(not_reordered, left_types, true);
-            if is_fit_for_for_loop_join(&replanned, input_types, left_types) {
+            let replanned = self.reorder_joins(not_reordered, entry.types, true);
+            if is_fit_for_for_loop_join(&replanned, input_types, entry) {
                 return replanned;
             }
         }
@@ -1698,6 +2032,45 @@ struct JoinOrderSearch<'a, 's, S: ?Sized> {
 }
 
 impl<S: Statistics + ?Sized> JoinOrderSearch<'_, '_, S> {
+    fn prefer_star_scan(
+        &self,
+        subject: &Variable,
+        bridge: usize,
+        pending: &[bool],
+        left_rows: u64,
+        lookup: Estimate,
+    ) -> bool {
+        let remaining = (0..self.operands.len()).filter(|&i| pending[i]);
+        let Some(first) = remaining.clone().min_by_key(|&i| self.estimates[i].rows) else {
+            return false;
+        };
+        if self.estimates[first].rows >= self.estimates[bridge].rows
+            || !remaining.clone().all(|i| {
+                self.estimates[i].is_data_based
+                    && matches!(
+                        &self.operands[i], QueryExpression::QuadPattern {
+                            subject: TermPattern::Variable(v), ..
+                        } if v == subject
+                    )
+            })
+        {
+            return false;
+        }
+        // Charge for all lookups of the star and the final hash join. Only split
+        // if this already beats the first lookup of the current plan.
+        let types = &self.types[first];
+        let mut star = self.estimates[first];
+        for i in remaining.filter(|&i| i != first) {
+            let bound = estimate(&self.operands[i], types, self.reorderer.statistics);
+            if !bound.is_data_based || (i == bridge && bound.rows >= lookup.rows) {
+                return false;
+            }
+            star.cost = star.cost.saturating_add(bound.for_loop_cost(star.rows));
+            star.rows = star.rows.saturating_mul(bound.rows);
+        }
+        star.hash_cost(left_rows) < lookup.for_loop_cost(left_rows)
+    }
+
     fn search(&self, component: &[usize]) -> Option<JoinPlan> {
         if component.len() <= dpccp::MAX_DP_OPERANDS {
             return dpccp::search(self, component);
@@ -1776,7 +2149,8 @@ impl<S: Statistics + ?Sized> JoinOrderSearch<'_, '_, S> {
                     &self.operands[id],
                     self.originals[id].as_ref(),
                     self.input_types,
-                    types,
+                    // The subset search only has types, not a materialized left plan.
+                    ForLoopInput::new(types, None),
                 )
                 .map(|bound| estimate(&bound, types, self.reorderer.statistics))
         })
@@ -1889,23 +2263,40 @@ fn can_lift_expression(
     }
 }
 
+#[derive(Clone, Copy)]
+struct ForLoopInput<'a> {
+    types: &'a VariableTypes,
+    left: Option<&'a QueryExpression>,
+    graph_name: Option<&'a NamedNodePattern>,
+}
+
+impl<'a> ForLoopInput<'a> {
+    fn new(types: &'a VariableTypes, left: Option<&'a QueryExpression>) -> Self {
+        Self {
+            types,
+            left,
+            graph_name: None,
+        }
+    }
+}
+
 fn is_fit_for_for_loop_join(
     query_expression: &QueryExpression,
     global_input_types: &VariableTypes,
-    entry_types: &VariableTypes,
+    entry: ForLoopInput<'_>,
 ) -> bool {
-    // TODO: think more about it
+    let entry_types = entry.types;
     match query_expression {
         QueryExpression::Values { .. } | QueryExpression::QuadPattern { .. } => true,
         QueryExpression::Path {
             subject,
             path,
             object,
-        } => is_path_fit_for_for_loop_join(subject, path, object, entry_types),
+        } => is_path_fit_for_for_loop_join(subject, path, object, entry),
         #[cfg(feature = "sep-0006")]
         QueryExpression::Lateral { left, right } => {
-            is_fit_for_for_loop_join(left, global_input_types, entry_types)
-                && is_fit_for_for_loop_join(right, global_input_types, entry_types)
+            is_fit_for_for_loop_join(left, global_input_types, entry)
+                && is_fit_for_for_loop_join(right, global_input_types, entry)
         }
         QueryExpression::LeftJoin {
             left,
@@ -1913,7 +2304,7 @@ fn is_fit_for_for_loop_join(
             expression,
             ..
         } => {
-            if !is_fit_for_for_loop_join(left, global_input_types, entry_types) {
+            if !is_fit_for_for_loop_join(left, global_input_types, entry) {
                 return false;
             }
 
@@ -1934,17 +2325,17 @@ fn is_fit_for_for_loop_join(
 
             // We don't forget the final expression
             left_types.intersect_with(right_types);
-            is_expression_fit_for_for_loop_join(expression, &left_types, entry_types)
+            is_expression_fit_for_for_loop_join(expression, &left_types, entry)
         }
         QueryExpression::Union { inner } => inner
             .iter()
-            .all(|i| is_fit_for_for_loop_join(i, global_input_types, entry_types)),
+            .all(|i| is_fit_for_for_loop_join(i, global_input_types, entry)),
         QueryExpression::Filter { inner, expression } => {
-            is_fit_for_for_loop_join(inner, global_input_types, entry_types)
+            is_fit_for_for_loop_join(inner, global_input_types, entry)
                 && is_expression_fit_for_for_loop_join(
                     expression,
                     &infer_query_expression_types(inner, global_input_types.clone()),
-                    entry_types,
+                    entry,
                 )
         }
         QueryExpression::Extend {
@@ -1952,21 +2343,27 @@ fn is_fit_for_for_loop_join(
             expression,
             variable,
         } => {
-            is_fit_for_for_loop_join(inner, global_input_types, entry_types)
+            is_fit_for_for_loop_join(inner, global_input_types, entry)
                 && entry_types.get(variable) == VariableType::UNDEF
                 && is_expression_fit_for_for_loop_join(
                     expression,
                     &infer_query_expression_types(inner, global_input_types.clone()),
-                    entry_types,
+                    entry,
                 )
         }
         QueryExpression::Graph { inner, graph_name } => {
-            is_fit_for_for_loop_join(inner, global_input_types, entry_types)
-                && if let NamedNodePattern::Variable(variable) = graph_name {
-                    entry_types.get(variable) == VariableType::UNDEF
-                } else {
-                    true
-                }
+            is_fit_for_for_loop_join(
+                inner,
+                global_input_types,
+                ForLoopInput {
+                    graph_name: Some(graph_name),
+                    ..entry
+                },
+            ) && if let NamedNodePattern::Variable(variable) = graph_name {
+                entry_types.get(variable) == VariableType::UNDEF
+            } else {
+                true
+            }
         }
         QueryExpression::Project { inner, variables } => {
             // The evaluator passes only projected bindings to the subquery and
@@ -1978,7 +2375,11 @@ fn is_fit_for_for_loop_join(
                 && is_subquery_fit_for_for_loop_join(
                     inner,
                     &global_input_types.restricted_to(variables),
-                    &entry_types,
+                    ForLoopInput {
+                        types: &entry_types,
+                        ..entry
+                    },
+                    false,
                 )
         }
         QueryExpression::Join { .. }
@@ -1997,12 +2398,14 @@ fn is_fit_for_for_loop_join(
 fn is_subquery_fit_for_for_loop_join(
     pattern: &QueryExpression,
     input_types: &VariableTypes,
-    entry_types: &VariableTypes,
+    entry: ForLoopInput<'_>,
+    allow_group_join: bool,
 ) -> bool {
-    let check = |inner| is_subquery_fit_for_for_loop_join(inner, input_types, entry_types);
+    let entry_types = entry.types;
+    let check = |inner| is_subquery_fit_for_for_loop_join(inner, input_types, entry, false);
     match pattern {
         QueryExpression::QuadPattern { .. } | QueryExpression::Path { .. } => {
-            is_fit_for_for_loop_join(pattern, input_types, entry_types)
+            is_fit_for_for_loop_join(pattern, input_types, entry)
         }
         #[cfg(feature = "sep-0006")]
         QueryExpression::Lateral { left, right } => check(left) && check(right),
@@ -2027,17 +2430,16 @@ fn is_subquery_fit_for_for_loop_join(
             variables,
             aggregates,
         } => {
-            // We do not estimate the number of groups yet. Allow an indexed
-            // lookup, but avoid repeating an entire join for each outer row.
+            // Only repeat a join if we compared its cost with and without the group key.
             let scan = if let QueryExpression::Filter { inner: scan, .. } = inner.as_ref() {
                 scan
             } else {
                 inner
             };
-            if !matches!(scan.as_ref(), QueryExpression::QuadPattern { .. }) {
+            if !allow_group_join && !matches!(scan.as_ref(), QueryExpression::QuadPattern { .. }) {
                 return false;
             }
-            // Only keys already bound by the scan can select whole groups.
+            // Only keys already bound by the input can select whole groups.
             // Filling an unbound key could merge two groups.
             let inner_types = infer_query_expression_types(inner, input_types.clone());
             if entry_types
@@ -2123,21 +2525,106 @@ fn has_for_loop_join_candidate(query_expression: &QueryExpression) -> bool {
     }
 }
 
+// Even with incomplete statistics, compare repeated traversals with computing
+// the closure once. For paths that can match zero edges, an unbound traversal
+// may have to enumerate every node in the graph, so prefer a safe lookup.
+fn needs_lookup_cost_check(
+    left_plan: &QueryExpression,
+    left: Estimate,
+    mut right: &QueryExpression,
+) -> bool {
+    if let QueryExpression::Project { .. } = right {
+        return left.is_data_based;
+    }
+    // Without statistics, fan-out estimates compound across joins and can
+    // make a selective input look larger than a full scan of the path.
+    if !left.is_data_based && !matches!(left_plan, QueryExpression::QuadPattern { .. }) {
+        return false;
+    }
+    while let QueryExpression::Graph { inner, .. } | QueryExpression::Filter { inner, .. } = right {
+        right = inner;
+    }
+    matches!(right, QueryExpression::Path { path, .. } if !can_path_match_zero_length(path))
+}
+
 fn is_path_fit_for_for_loop_join(
     subject: &TermPattern,
     path: &PropertyPathExpression,
     object: &TermPattern,
-    entry_types: &VariableTypes,
+    entry: ForLoopInput<'_>,
 ) -> bool {
-    // We don't want to set the left or right side of a zero-length path from
-    // the input because it could be returned even if it is not a node in the
-    // active graph.
-    if let (TermPattern::Variable(subject), TermPattern::Variable(object)) = (subject, object) {
-        can_path_match_zero_length(path)
-            && entry_types.get(subject) == VariableType::UNDEF
-            && entry_types.get(object) == VariableType::UNDEF
+    // A fully bound path is an existence check. Sequences and negated
+    // property sets can return the same endpoints more than once.
+    if let PropertyPathExpression::Inv(inner) = path {
+        return is_path_fit_for_for_loop_join(object, inner, subject, entry);
+    }
+    if matches!(
+        path,
+        PropertyPathExpression::Seq(..) | PropertyPathExpression::Nps(_)
+    ) {
+        return false;
+    }
+    // With two variables, a zero-length path only matches nodes of the active
+    // graph. Starting from an arbitrary binding could add an identity pair.
+    if let (TermPattern::Variable(subject), TermPattern::Variable(object)) = (subject, object)
+        && can_path_match_zero_length(path)
+    {
+        let unbound_or_node = |v| {
+            entry.types.get(v) == VariableType::UNDEF
+                || entry
+                    .left
+                    .is_some_and(|left| binds_graph_node(left, v, entry.graph_name))
+        };
+        unbound_or_node(subject) && unbound_or_node(object)
     } else {
         true
+    }
+}
+
+/// Does every solution bind this variable as a subject or object in the
+/// graph of the path? A predicate or graph name alone is not a graph node.
+fn binds_graph_node(
+    pattern: &QueryExpression,
+    variable: &Variable,
+    graph_name: Option<&NamedNodePattern>,
+) -> bool {
+    let check = |inner| binds_graph_node(inner, variable, graph_name);
+    match pattern {
+        QueryExpression::QuadPattern {
+            subject,
+            object,
+            graph_name: graph,
+            ..
+        } => {
+            graph.as_ref() == graph_name
+                && !matches!(graph_name, Some(NamedNodePattern::Variable(_)))
+                && [subject, object]
+                    .into_iter()
+                    .any(|term| matches!(term, TermPattern::Variable(v) if v == variable))
+        }
+        QueryExpression::Join { left, right, .. } => check(left) || check(right),
+        #[cfg(feature = "sep-0006")]
+        QueryExpression::Lateral { left, right } => check(left) || check(right),
+        QueryExpression::LeftJoin { left, .. } | QueryExpression::Minus { left, .. } => check(left),
+        QueryExpression::Filter { inner, .. }
+        | QueryExpression::OrderBy { inner, .. }
+        | QueryExpression::Distinct { inner }
+        | QueryExpression::Reduced { inner }
+        | QueryExpression::Slice { inner, .. } => check(inner),
+        QueryExpression::Extend {
+            inner,
+            variable: bound,
+            ..
+        } => bound != variable && check(inner),
+        QueryExpression::Project { inner, variables } => {
+            variables.contains(variable) && check(inner)
+        }
+        QueryExpression::Union { inner } => inner.iter().all(check),
+        QueryExpression::Path { .. }
+        | QueryExpression::Graph { .. }
+        | QueryExpression::Values { .. }
+        | QueryExpression::Group { .. }
+        | QueryExpression::Service { .. } => false,
     }
 }
 
@@ -2160,7 +2647,7 @@ fn can_path_match_zero_length(path: &PropertyPathExpression) -> bool {
 }
 
 /// Find a join input that provides all variables needed by both the BIND and its filters.
-fn filtered_bind_input<'a>(
+fn bind_input<'a>(
     inner: &'a mut QueryExpression,
     variable: &Variable,
     expression: &Expression,
@@ -2184,6 +2671,10 @@ fn filtered_bind_input<'a>(
                 inputs.insert(v);
             }
         });
+    }
+    if filters.is_empty() && inputs.iter().all(|v| !input_types.get(v).undef) {
+        // No input from either side of the join.
+        return None;
     }
     let has_inputs = |pattern: &QueryExpression| {
         let types = infer_query_expression_types(pattern, input_types.clone());
@@ -2255,25 +2746,25 @@ fn are_no_expression_variables_bound(
 fn is_expression_fit_for_for_loop_join(
     expression: &Expression,
     input_types: &VariableTypes,
-    entry_types: &VariableTypes,
+    entry: ForLoopInput<'_>,
 ) -> bool {
     match expression {
         Expression::NamedNode(_) | Expression::Literal(_) => true,
         Expression::Variable(v) | Expression::Bound(v) => {
-            !input_types.get(v).undef || entry_types.get(v) == VariableType::UNDEF
+            !input_types.get(v).undef || entry.types.get(v) == VariableType::UNDEF
         }
         Expression::Or(inner)
         | Expression::And(inner)
         | Expression::Coalesce(inner)
         | Expression::FunctionCall(_, inner) => inner
             .iter()
-            .all(|e| is_expression_fit_for_for_loop_join(e, input_types, entry_types)),
+            .all(|e| is_expression_fit_for_for_loop_join(e, input_types, entry)),
         Expression::If(a, b, c) => {
-            is_expression_fit_for_for_loop_join(a, input_types, entry_types)
-                && is_expression_fit_for_for_loop_join(b, input_types, entry_types)
-                && is_expression_fit_for_for_loop_join(c, input_types, entry_types)
+            is_expression_fit_for_for_loop_join(a, input_types, entry)
+                && is_expression_fit_for_for_loop_join(b, input_types, entry)
+                && is_expression_fit_for_for_loop_join(c, input_types, entry)
         }
-        Expression::Exists(inner) => is_fit_for_for_loop_join(inner, input_types, entry_types),
+        Expression::Exists(inner) => is_fit_for_for_loop_join(inner, input_types, entry),
     }
 }
 
@@ -2519,23 +3010,29 @@ fn estimate(
     input_types: &VariableTypes,
     statistics: &(impl Statistics + ?Sized),
 ) -> Estimate {
-    estimate_plan::<false>(expression, input_types, statistics)
+    estimate_plan::<false>(
+        expression,
+        input_types,
+        statistics,
+        Some(&GraphName::DefaultGraph),
+    )
 }
 
 // The shape-based estimator for an OPTIONAL historically counts its right side
 // with its output variables bound. In this mode each child is visited once.
 fn heuristic_optional_matches(right: &QueryExpression, input_types: &VariableTypes) -> u64 {
     let bound = infer_query_expression_types(right, input_types.clone());
-    estimate_plan::<true>(right, &bound, &NoStatistics).rows
+    estimate_plan::<true>(right, &bound, &NoStatistics, None).rows
 }
 
 fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
     expression: &QueryExpression,
     input_types: &VariableTypes,
     statistics: &(impl Statistics + ?Sized),
+    active_graph: Option<&GraphName>,
 ) -> Estimate {
     let child = |p: &QueryExpression, types: &VariableTypes| {
-        estimate_plan::<HEURISTIC_ROWS_ONLY>(p, types, statistics)
+        estimate_plan::<HEURISTIC_ROWS_ONLY>(p, types, statistics, active_graph)
     };
     match expression {
         QueryExpression::Values { bindings, .. } => Estimate {
@@ -2583,13 +3080,48 @@ fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
             path,
             object,
             ..
-        } => Estimate::scan(estimate_path_size(
-            is_term_pattern_bound(subject, input_types),
-            path,
-            is_term_pattern_bound(object, input_types),
-        )),
+        } => {
+            let start_bound = is_term_pattern_bound(subject, input_types);
+            let end_bound = is_term_pattern_bound(object, input_types);
+            let mut rows = estimate_path_size(start_bound, path, end_bound);
+            // Each pair in p+ starts at a subject of p and ends at an object
+            // of p. Apply the same bound to a lookup and to the full closure,
+            // counting only one possible value for a bound endpoint.
+            if let PropertyPathExpression::OneOrMorePath(inner) = path
+                && let PropertyPathExpression::Link(predicate) = inner.as_ref()
+            {
+                let subjects = if start_bound {
+                    Some(1)
+                } else {
+                    statistics
+                        .distinct_subject_count(Some(predicate), active_graph)
+                        .value()
+                };
+                let objects = if end_bound {
+                    Some(1)
+                } else {
+                    statistics
+                        .distinct_object_count(Some(predicate), active_graph)
+                        .value()
+                };
+                if let (Some(subjects), Some(objects)) = (subjects, objects) {
+                    rows = rows.min(subjects.saturating_mul(objects).max(1));
+                }
+            }
+            Estimate::scan(rows)
+        }
         QueryExpression::Graph { graph_name, inner } => {
-            let inner = child(inner, input_types);
+            let graph = if let NamedNodePattern::NamedNode(name) = graph_name {
+                Some(GraphName::from(name.clone()))
+            } else {
+                None
+            };
+            let inner = estimate_plan::<HEURISTIC_ROWS_ONLY>(
+                inner,
+                input_types,
+                statistics,
+                graph.as_ref(),
+            );
             let graphs = if is_named_node_pattern_bound(graph_name, input_types) {
                 1
             } else {
@@ -2728,7 +3260,7 @@ fn estimate_plan<const HEURISTIC_ROWS_ONLY: bool>(
             child(inner, input_types)
         }
         QueryExpression::Service { inner, .. } => {
-            estimate_plan::<HEURISTIC_ROWS_ONLY>(inner, input_types, &NoStatistics)
+            estimate_plan::<HEURISTIC_ROWS_ONLY>(inner, input_types, &NoStatistics, None)
         }
         QueryExpression::Slice {
             inner,
@@ -2991,6 +3523,23 @@ fn wrap_in_possible_graph(
         QueryExpression::graph(expression, graph_name)
     } else {
         expression
+    }
+}
+
+fn is_simple_bgp(pattern: &QueryExpression) -> bool {
+    let triple = |p: &QueryExpression| {
+        matches!(
+            p,
+            QueryExpression::QuadPattern {
+                graph_name: None,
+                ..
+            }
+        )
+    };
+    if let QueryExpression::Join { left, right, .. } = pattern {
+        triple(left) && triple(right)
+    } else {
+        triple(pattern)
     }
 }
 

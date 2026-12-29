@@ -16,12 +16,15 @@ use crate::storage::numeric_encoder::{
     Decoder, EncodedQuad, EncodedTerm, EncodedTriple, StrHash, StrHashHasher, StrLookup,
     insert_term,
 };
-use crate::storage::rocksdb_statistics::{GraphStatistics, RocksDbStatistics};
+use crate::storage::rocksdb_statistics::{
+    GraphStatistics, RocksDbStatistics, TableCollector, TableStatistics,
+};
 use crate::storage::rocksdb_wrapper::{
     ColumnFamily, ColumnFamilyDefinition, Db, DbOptions, Iter, ReadableTransaction, Reader,
-    Transaction,
+    TablePropertyCollector, TablePropertyCollectorFactory, Transaction,
 };
 use crate::storage::{DEFAULT_BULK_LOAD_BATCH_SIZE, map_thread_result};
+use hashlink::LruCache;
 use oxstr::OxString;
 use rustc_hash::{FxBuildHasher, FxHashSet};
 #[cfg(feature = "rdf-12")]
@@ -34,8 +37,7 @@ use std::hash::BuildHasherDefault;
 use std::hash::Hash;
 use std::mem::take;
 use std::path::{Path, PathBuf};
-use std::str::Utf8Error;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::{io, thread};
 
@@ -86,7 +88,13 @@ pub struct RocksDbStorage {
     dpos_cf: ColumnFamily,
     dosp_cf: ColumnFamily,
     graphs_cf: ColumnFamily,
-    statistics: Arc<Mutex<Option<Arc<RocksDbStatistics>>>>,
+    statistics: Arc<Mutex<StatisticsCache>>,
+}
+
+#[derive(Default)]
+struct StatisticsCache {
+    versions: Option<[u64; 3]>,
+    summary: Option<Arc<RocksDbStatistics>>,
 }
 
 impl RocksDbStorage {
@@ -110,85 +118,93 @@ impl RocksDbStorage {
     }
 
     fn column_families() -> Vec<ColumnFamilyDefinition> {
+        let statistics = Some(TablePropertyCollectorFactory::new::<TableCollector>());
         vec![
             ColumnFamilyDefinition {
                 name: ID2STR_CF,
                 use_iter: false,
                 min_prefix_size: 0,
                 unordered_writes: true,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: SPOG_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
+                table_property_collector: statistics,
             },
             ColumnFamilyDefinition {
                 name: POSG_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named node start
                 unordered_writes: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: OSPG_CF,
                 use_iter: true,
                 min_prefix_size: 0, // There are small literals...
                 unordered_writes: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: GSPO_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: GPOS_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: GOSP_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: DSPO_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
+                table_property_collector: statistics,
             },
             ColumnFamilyDefinition {
                 name: DPOS_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: DOSP_CF,
                 use_iter: true,
                 min_prefix_size: 0, // There are small literals...
                 unordered_writes: false,
+                table_property_collector: None,
             },
             ColumnFamilyDefinition {
                 name: GRAPHS_CF,
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
+                table_property_collector: statistics,
             },
         ]
     }
 
     fn setup(db: Db) -> Result<Self, StorageError> {
         let default_cf = db.column_family(DEFAULT_CF)?;
-        let statistics = db
-            .get(&default_cf, STATISTICS_KEY)?
-            .and_then(|value| RocksDbStatistics::decode(&value))
-            .map(Arc::new);
         let this = Self {
             default_cf,
-            statistics: Arc::new(Mutex::new(statistics)),
+            statistics: Arc::default(),
             id2str_cf: db.column_family(ID2STR_CF)?,
             spog_cf: db.column_family(SPOG_CF)?,
             posg_cf: db.column_family(POSG_CF)?,
@@ -227,7 +243,7 @@ impl RocksDbStorage {
                 .map(|g| encode_term(&g))
                 .collect::<Vec<_>>();
             graph_names.sort_unstable();
-            let mut stt_file = self.db.new_sst_file()?;
+            let mut stt_file = self.db.new_sst_file(&self.graphs_cf)?;
             for k in graph_names {
                 stt_file.insert_empty(&k)?;
             }
@@ -442,11 +458,11 @@ impl RocksDbStorage {
     fn reader<'a>(&self, reader: Reader<'a>) -> RocksDbStorageReader<'a> {
         RocksDbStorageReader {
             reader,
-            statistics: self
-                .statistics
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
+            str_cache: Arc::new(Mutex::new(LruCache::with_hasher(
+                STR_CACHE_CAPACITY,
+                BuildHasherDefault::default(),
+            ))),
+            statistics: OnceLock::new(),
             storage: self.clone(),
         }
     }
@@ -473,9 +489,98 @@ impl RocksDbStorage {
         self.db.flush()
     }
 
-    pub fn update_statistics(&self) -> Result<(), StorageError> {
-        let reader = self.snapshot();
+    fn statistics_versions(&self) -> Option<[u64; 3]> {
+        Some([
+            self.db.super_version(&self.dspo_cf)?,
+            self.db.super_version(&self.spog_cf)?,
+            self.db.super_version(&self.graphs_cf)?,
+        ])
+    }
+
+    fn table_statistics(&self) -> Option<(RocksDbStatistics, bool)> {
+        let mut has_deletions = false;
+        let mut collect = |cf| {
+            let mut statistics = TableStatistics::default();
+            self.db
+                .for_each_table_property(cf, TableCollector::NAME, |value, num_deletions| {
+                    has_deletions |= num_deletions != 0;
+                    statistics.merge(value?)
+                })?;
+            Some(statistics)
+        };
         let summary = RocksDbStatistics {
+            default_graph: collect(&self.dspo_cf)?.into_graph(),
+            named_graphs: collect(&self.spog_cf)?.into_graph(),
+            named_graph_count: collect(&self.graphs_cf)?.distinct_subjects(),
+        };
+        Some((summary, has_deletions))
+    }
+
+    fn statistics(&self) -> Option<Arc<RocksDbStatistics>> {
+        let mut cache = self
+            .statistics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // SuperVersions change on flush, compaction and ingestion. Read them
+        // before the properties so a concurrent change triggers another refresh.
+        let versions = self.statistics_versions();
+        if versions.is_none() || cache.versions != versions {
+            let tables = self.table_statistics();
+            // If a table predates the collector, or tombstones still hide old
+            // keys, prefer a summary from an explicit refresh. Planning never
+            // scans the indexes and never aggregates a partial set of files.
+            let saved = if matches!(&tables, Some((summary, false)) if !summary.is_empty()) {
+                None
+            } else {
+                self.db
+                    .get(&self.default_cf, STATISTICS_KEY)
+                    .ok()
+                    .flatten()
+                    .and_then(|value| RocksDbStatistics::decode(&value))
+            };
+            let summary = saved.or_else(|| tables.map(|(s, _)| s).filter(|s| !s.is_empty()));
+            cache.summary = summary.map(Arc::new);
+            cache.versions = versions;
+        }
+        cache.summary.clone()
+    }
+
+    pub fn update_statistics(&self) -> Result<(), StorageError> {
+        let flushed = if self.db.is_writable() {
+            self.db.flush()?;
+            true
+        } else {
+            // A read-only store may have recovered writes from the WAL.
+            [&self.dspo_cf, &self.spog_cf, &self.graphs_cf]
+                .into_iter()
+                .all(|cf| self.db.memtables_are_empty(cf))
+        };
+        let versions = self.statistics_versions();
+        let summary = if flushed && let Some((summary, false)) = self.table_statistics() {
+            summary
+        } else {
+            // A tombstone may hide a key in another SST, even after a
+            // compaction that moved the files without rewriting them.
+            let summary = self.scan_statistics()?;
+            if self.db.is_writable() {
+                self.db
+                    .insert(&self.default_cf, STATISTICS_KEY, &summary.encode())?;
+            }
+            summary
+        };
+        *self
+            .statistics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = StatisticsCache {
+            versions,
+            summary: Some(Arc::new(summary)),
+        };
+        Ok(())
+    }
+
+    fn scan_statistics(&self) -> Result<RocksDbStatistics, StorageError> {
+        let reader = self.snapshot();
+        Ok(RocksDbStatistics {
             default_graph: GraphStatistics::collect(
                 reader.dspo_quads(&[]),
                 reader.dpos_quads(&[]),
@@ -486,22 +591,12 @@ impl RocksDbStorage {
                 .len(&self.graphs_cf)?
                 .try_into()
                 .unwrap_or(u64::MAX),
-        };
-        let bytes = self.db.is_writable().then(|| summary.encode());
-        // Publish the same summary to the store and to new readers.
-        let mut statistics = self
-            .statistics
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(bytes) = bytes {
-            self.db.insert(&self.default_cf, STATISTICS_KEY, &bytes)?;
-        }
-        *statistics = Some(Arc::new(summary));
-        Ok(())
+        })
     }
 
     pub fn compact(&self) -> Result<(), StorageError> {
         self.db.compact(&self.default_cf)?;
+        self.db.compact(&self.graphs_cf)?;
         self.db.compact(&self.gspo_cf)?;
         self.db.compact(&self.gpos_cf)?;
         self.db.compact(&self.gosp_cf)?;
@@ -532,17 +627,32 @@ impl RocksDbStorage {
     }
 }
 
+// Limit retained string data to 4 MiB per reader, even for large literals.
+const STR_CACHE_CAPACITY: usize = 4096;
+const MAX_CACHED_STRING_BYTES: usize = 1024;
+type StrCache = LruCache<StrHash, OxString, BuildHasherDefault<StrHashHasher>>;
+
 #[derive(Clone)]
 #[must_use]
 pub struct RocksDbStorageReader<'a> {
-    statistics: Option<Arc<RocksDbStatistics>>,
+    // Only clones of this reader share its view of the string table.
+    str_cache: Arc<Mutex<StrCache>>,
+    statistics: OnceLock<Option<Arc<RocksDbStatistics>>>,
     reader: Reader<'a>,
     storage: RocksDbStorage,
 }
 
 impl<'a> RocksDbStorageReader<'a> {
+    fn str_cache(&self) -> MutexGuard<'_, StrCache> {
+        self.str_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(super) fn statistics(&self) -> Option<&RocksDbStatistics> {
-        self.statistics.as_deref()
+        self.statistics
+            .get_or_init(|| self.storage.statistics())
+            .as_deref()
     }
 
     pub fn len(&self) -> Result<usize, StorageError> {
@@ -1150,12 +1260,21 @@ impl Iterator for RocksDbDecodingGraphIterator<'_> {
 
 impl StrLookup for RocksDbStorageReader<'_> {
     fn get_str(&self, key: &StrHash) -> Result<Option<OxString>, StorageError> {
-        Ok(self
+        if let Some(value) = self.str_cache().get(key) {
+            return Ok(Some(value.clone()));
+        }
+        // Do not hold the cache lock during the RocksDB read.
+        let Some(bytes) = self
             .reader
             .get(&self.storage.id2str_cf, &key.to_be_bytes())?
-            .map(|v| Ok::<_, Utf8Error>(OxString::new_owned(str::from_utf8(&v)?)))
-            .transpose()
-            .map_err(CorruptionError::new)?)
+        else {
+            return Ok(None);
+        };
+        let value = OxString::new_owned(str::from_utf8(&bytes).map_err(CorruptionError::new)?);
+        if value.len() <= MAX_CACHED_STRING_BYTES {
+            self.str_cache().insert(*key, value.clone());
+        }
+        Ok(Some(value))
     }
 }
 
@@ -1795,7 +1914,7 @@ impl<'a> FileBulkLoader<'a> {
                 .map(|(k, v)| (k.to_be_bytes(), v))
                 .collect::<Vec<_>>();
             id2str.sort_unstable();
-            let mut id2str_sst = self.storage.db.new_sst_file()?;
+            let mut id2str_sst = self.storage.db.new_sst_file(&self.storage.id2str_cf)?;
             for (k, v) in id2str {
                 id2str_sst.insert(&k, v.as_bytes())?;
             }
@@ -1804,108 +1923,64 @@ impl<'a> FileBulkLoader<'a> {
 
         if !self.triples.is_empty() {
             self.fail_if_cancelled()?;
-            sst_files.push((
-                self.storage.dspo_cf.clone(),
-                self.build_sst_for_keys(
-                    self.triples.iter().map(|quad| {
-                        encode_term_triple(&quad.subject, &quad.predicate, &quad.object)
-                    }),
-                )?,
-            ));
-            sst_files.push((
-                self.storage.dpos_cf.clone(),
-                self.build_sst_for_keys(
-                    self.triples.iter().map(|quad| {
-                        encode_term_triple(&quad.predicate, &quad.object, &quad.subject)
-                    }),
-                )?,
-            ));
-            sst_files.push((
-                self.storage.dosp_cf.clone(),
-                self.build_sst_for_keys(
-                    self.triples.iter().map(|quad| {
-                        encode_term_triple(&quad.object, &quad.subject, &quad.predicate)
-                    }),
-                )?,
-            ));
+            sst_files.push(self.build_sst_for_keys(
+                &self.storage.dspo_cf,
+                self.triples.iter(),
+                write_spo_quad,
+            )?);
+            sst_files.push(self.build_sst_for_keys(
+                &self.storage.dpos_cf,
+                self.triples.iter(),
+                write_pos_quad,
+            )?);
+            sst_files.push(self.build_sst_for_keys(
+                &self.storage.dosp_cf,
+                self.triples.iter(),
+                write_osp_quad,
+            )?);
             self.triples.clear();
         }
 
         if !self.quads.is_empty() {
             self.fail_if_cancelled()?;
-            sst_files.push((
-                self.storage.graphs_cf.clone(),
-                self.build_sst_for_keys(self.graphs.iter().map(encode_term))?,
-            ));
+            sst_files.push(self.build_sst_for_keys(
+                &self.storage.graphs_cf,
+                self.graphs.iter(),
+                write_term,
+            )?);
             self.graphs.clear();
 
-            sst_files.push((
-                self.storage.gspo_cf.clone(),
-                self.build_sst_for_keys(self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.graph_name,
-                        &quad.subject,
-                        &quad.predicate,
-                        &quad.object,
-                    )
-                }))?,
-            ));
-            sst_files.push((
-                self.storage.gpos_cf.clone(),
-                self.build_sst_for_keys(self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.graph_name,
-                        &quad.predicate,
-                        &quad.object,
-                        &quad.subject,
-                    )
-                }))?,
-            ));
-            sst_files.push((
-                self.storage.gosp_cf.clone(),
-                self.build_sst_for_keys(self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.graph_name,
-                        &quad.object,
-                        &quad.subject,
-                        &quad.predicate,
-                    )
-                }))?,
-            ));
+            sst_files.push(self.build_sst_for_keys(
+                &self.storage.gspo_cf,
+                self.quads.iter(),
+                write_gspo_quad,
+            )?);
+            sst_files.push(self.build_sst_for_keys(
+                &self.storage.gpos_cf,
+                self.quads.iter(),
+                write_gpos_quad,
+            )?);
+            sst_files.push(self.build_sst_for_keys(
+                &self.storage.gosp_cf,
+                self.quads.iter(),
+                write_gosp_quad,
+            )?);
             self.fail_if_cancelled()?;
-            sst_files.push((
-                self.storage.spog_cf.clone(),
-                self.build_sst_for_keys(self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.subject,
-                        &quad.predicate,
-                        &quad.object,
-                        &quad.graph_name,
-                    )
-                }))?,
-            ));
-            sst_files.push((
-                self.storage.posg_cf.clone(),
-                self.build_sst_for_keys(self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.predicate,
-                        &quad.object,
-                        &quad.subject,
-                        &quad.graph_name,
-                    )
-                }))?,
-            ));
-            sst_files.push((
-                self.storage.ospg_cf.clone(),
-                self.build_sst_for_keys(self.quads.iter().map(|quad| {
-                    encode_term_quad(
-                        &quad.object,
-                        &quad.subject,
-                        &quad.predicate,
-                        &quad.graph_name,
-                    )
-                }))?,
-            ));
+            sst_files.push(self.build_sst_for_keys(
+                &self.storage.spog_cf,
+                self.quads.iter(),
+                write_spog_quad,
+            )?);
+            sst_files.push(self.build_sst_for_keys(
+                &self.storage.posg_cf,
+                self.quads.iter(),
+                write_posg_quad,
+            )?);
+            sst_files.push(self.build_sst_for_keys(
+                &self.storage.ospg_cf,
+                self.quads.iter(),
+                write_ospg_quad,
+            )?);
             self.quads.clear();
         }
         self.fail_if_cancelled()
@@ -1919,17 +1994,30 @@ impl<'a> FileBulkLoader<'a> {
         })
     }
 
-    fn build_sst_for_keys(
+    fn build_sst_for_keys<T>(
         &self,
-        values: impl Iterator<Item = Vec<u8>>,
-    ) -> Result<PathBuf, StorageError> {
-        let mut values = values.collect::<Vec<_>>();
-        values.sort_unstable();
-        let mut sst = self.storage.db.new_sst_file()?;
-        for value in values {
-            sst.insert_empty(&value)?;
+        cf: &ColumnFamily,
+        items: impl ExactSizeIterator<Item = T>,
+        mut write_key: impl FnMut(&mut Vec<u8>, T),
+    ) -> Result<(ColumnFamily, PathBuf), StorageError> {
+        let mut arena = Vec::new();
+        let mut ranges = Vec::with_capacity(items.len());
+
+        for item in items {
+            let start = arena.len();
+            write_key(&mut arena, item);
+            ranges.push(start..arena.len());
         }
-        sst.finish()
+
+        ranges.sort_unstable_by(|a, b| arena[a.clone()].cmp(&arena[b.clone()]));
+
+        let mut sst = self.storage.db.new_sst_file(cf)?;
+
+        for range in ranges {
+            sst.insert_empty(&arena[range])?;
+        }
+
+        Ok((cf.clone(), sst.finish()?))
     }
 
     fn fail_if_cancelled(&self) -> Result<(), StorageError> {
@@ -1945,12 +2033,108 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn missing_table_properties_require_a_complete_summary() -> Result<(), StorageError> {
+        let dir = TempDir::new()?;
+        let s = NamedNode::new_unchecked("urn:s");
+        let quad = Quad::new(s.clone(), s.clone(), s.clone(), GraphName::DefaultGraph);
+        {
+            // Simulate an older store with an SST predating the collector.
+            let mut families = RocksDbStorage::column_families();
+            for cf in &mut families {
+                cf.table_property_collector = None;
+            }
+            let storage = RocksDbStorage::setup(Db::open_read_write(
+                dir.path(),
+                families,
+                DbOptions::default(),
+            )?)?;
+            let mut tx = storage.start_transaction()?;
+            tx.insert(quad);
+            tx.commit()?;
+            storage.flush()?;
+        }
+        {
+            let storage = RocksDbStorage::open(dir.path())?;
+            let mut tx = storage.start_transaction()?;
+            tx.insert(Quad::new(s.clone(), s.clone(), s.clone(), s.clone()));
+            tx.commit()?;
+            storage.flush()?;
+            assert!(storage.snapshot().statistics().is_none());
+            storage.update_statistics()?;
+            assert!(storage.snapshot().statistics().is_some());
+        }
+        let storage = RocksDbStorage::open_read_only(dir.path())?;
+        let reader = storage.snapshot();
+        assert_eq!(reader.statistics().map(|s| s.named_graph_count), Some(1));
+        Ok(())
+    }
+
+    #[test]
     fn test_send_sync() {
         fn is_send_sync<T: Send + Sync>() {}
         is_send_sync::<RocksDbStorage>();
         is_send_sync::<RocksDbStorageReader<'static>>();
         is_send_sync::<RocksDbStorageReadableTransaction<'_>>();
         is_send_sync::<RocksDbStorageBulkLoader<'_>>();
+    }
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn string_cache_evicts_least_recently_used() -> Result<(), StorageError> {
+        let path = TempDir::new()?;
+        let storage = RocksDbStorage::open(path.as_ref())?;
+        let before = storage.snapshot();
+        let mut transaction = storage.start_transaction()?;
+        for value in ["first", "second", "third"] {
+            transaction.insert_str(&StrHash::new(value), value);
+        }
+        transaction.commit()?;
+
+        let reader = storage.snapshot();
+        reader.str_cache().set_capacity(2);
+        let first = StrHash::new("first");
+        let second = StrHash::new("second");
+        let third = StrHash::new("third");
+        let original = reader.get_str(&first)?;
+        assert_eq!(original.as_deref(), Some("first"));
+        assert_eq!(reader.get_str(&second)?.as_deref(), Some("second"));
+        // A clone should reuse the decoded string and refresh its place in the LRU.
+        let hit = reader.clone().get_str(&first)?;
+        assert_eq!(
+            hit.as_deref().map(str::as_ptr),
+            original.as_deref().map(str::as_ptr)
+        );
+        assert_eq!(reader.get_str(&third)?.as_deref(), Some("third"));
+        assert!(reader.str_cache().contains_key(&first));
+        assert!(!reader.str_cache().contains_key(&second));
+        assert!(before.get_str(&first)?.is_none());
+        assert_eq!(reader.get_str(&second)?.as_deref(), Some("second"));
+        Ok(())
+    }
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn string_cache_skips_missing_corrupt_and_large_strings() -> Result<(), StorageError> {
+        let path = TempDir::new()?;
+        let storage = RocksDbStorage::open(path.as_ref())?;
+        let corrupt = StrHash::new("corrupt");
+        storage
+            .db
+            .insert(&storage.id2str_cf, &corrupt.to_be_bytes(), &[0xff])?;
+        let large = "x".repeat(MAX_CACHED_STRING_BYTES + 1);
+        let key = StrHash::new(&large);
+        let mut transaction = storage.start_readable_transaction()?;
+        transaction.insert_str(&key, &large);
+        let reader = transaction.reader();
+        assert!(reader.get_str(&StrHash::new("missing"))?.is_none());
+        assert!(matches!(
+            reader.get_str(&corrupt),
+            Err(StorageError::Corruption(_))
+        ));
+        assert_eq!(reader.get_str(&key)?.as_deref(), Some(large.as_str()));
+        assert!(reader.str_cache().is_empty());
+        Ok(())
     }
 
     #[test]

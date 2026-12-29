@@ -30,6 +30,7 @@ use oxttl::trig::{ReaderTriGParser, SliceTriGParser, TriGParser, TriGPrefixesIte
 use oxttl::turtle::TokioAsyncReaderTurtleParser;
 use oxttl::turtle::{ReaderTurtleParser, SliceTurtleParser, TurtleParser, TurtlePrefixesIter};
 use std::collections::HashMap;
+use std::error::Error;
 use std::fs::File;
 use std::io;
 use std::io::{Read, Take};
@@ -713,20 +714,7 @@ impl<R: Read> ReaderQuadParser<R> {
         self.inner = match self.inner {
             ReaderQuadParserKind::JsonLd(p) => {
                 ReaderQuadParserKind::JsonLd(p.with_load_document_callback(move |iri, options| {
-                    let response = loader.load(
-                        iri,
-                        &[RdfFormat::JsonLd {
-                            profile: options.request_profile,
-                        }],
-                    )?;
-                    if !matches!(response.format, RdfFormat::JsonLd { .. }) {
-                        return Err(format!(
-                            "The JSON-LD context format must be JSON-LD, {} found",
-                            response.format
-                        )
-                        .into());
-                    }
-                    Ok(JsonLdRemoteDocument::new(response.content, response.url))
+                    load_json_ld_document(&loader, iri, options.request_profile)
                 }))
             }
             i => i,
@@ -1005,20 +993,7 @@ impl SliceQuadParser<'_> {
         self.inner = match self.inner {
             SliceQuadParserKind::JsonLd(p) => {
                 SliceQuadParserKind::JsonLd(p.with_load_document_callback(move |iri, options| {
-                    let response = loader.load(
-                        iri,
-                        &[RdfFormat::JsonLd {
-                            profile: options.request_profile,
-                        }],
-                    )?;
-                    if !matches!(response.format, RdfFormat::JsonLd { .. }) {
-                        return Err(format!(
-                            "The JSON-LD context format must be JSON-LD, {} found",
-                            response.format
-                        )
-                        .into());
-                    }
-                    Ok(JsonLdRemoteDocument::new(response.content, response.url))
+                    load_json_ld_document(&loader, iri, options.request_profile)
                 }))
             }
             i => i,
@@ -1143,6 +1118,22 @@ impl<'a> Iterator for PrefixesIter<'a> {
     }
 }
 
+fn load_json_ld_document(
+    loader: &impl DocumentLoader,
+    iri: &str,
+    profile: JsonLdProfileSet,
+) -> Result<JsonLdRemoteDocument, Box<dyn Error + Send + Sync>> {
+    let response = loader.load(iri, &[RdfFormat::JsonLd { profile }])?;
+    if !matches!(response.format, RdfFormat::JsonLd { .. }) {
+        return Err(format!(
+            "The JSON-LD context format must be JSON-LD, {} found",
+            response.format
+        )
+        .into());
+    }
+    Ok(JsonLdRemoteDocument::new(response.content, response.url))
+}
+
 /// Mapping from the blank nodes of a document to fresh blank nodes.
 #[derive(Clone)]
 enum BlankNodeMap {
@@ -1191,19 +1182,22 @@ impl QuadMapper {
     }
 
     fn map_subject(&mut self, node: NamedOrBlankNode) -> NamedOrBlankNode {
-        match node {
-            NamedOrBlankNode::NamedNode(node) => node.into(),
-            NamedOrBlankNode::BlankNode(node) => self.map_blank_node(node).into(),
+        if let NamedOrBlankNode::BlankNode(node) = node {
+            self.map_blank_node(node).into()
+        } else {
+            node
         }
     }
 
     fn map_term(&mut self, node: Term) -> Term {
         match node {
-            Term::NamedNode(node) => node.into(),
             Term::BlankNode(node) => self.map_blank_node(node).into(),
-            Term::Literal(literal) => literal.into(),
             #[cfg(feature = "rdf-12")]
-            Term::Triple(triple) => self.map_triple(*triple).into(),
+            Term::Triple(mut triple) if self.blank_node_map.is_some() => {
+                *triple = self.map_triple(*triple);
+                Term::Triple(triple)
+            }
+            _ => node,
         }
     }
 
@@ -1216,22 +1210,16 @@ impl QuadMapper {
     }
 
     fn map_graph_name(&mut self, graph_name: GraphName) -> Result<GraphName, RdfSyntaxError> {
-        match graph_name {
-            GraphName::NamedNode(node) => {
-                if self.without_named_graphs {
-                    Err(RdfSyntaxError::msg("Named graphs are not allowed"))
-                } else {
-                    Ok(node.into())
-                }
-            }
-            GraphName::BlankNode(node) => {
-                if self.without_named_graphs {
-                    Err(RdfSyntaxError::msg("Named graphs are not allowed"))
-                } else {
-                    Ok(self.map_blank_node(node).into())
-                }
-            }
-            GraphName::DefaultGraph => Ok(self.default_graph.clone()),
+        if graph_name.is_default_graph() {
+            return Ok(self.default_graph.clone());
+        }
+        if self.without_named_graphs {
+            return Err(RdfSyntaxError::msg("Named graphs are not allowed"));
+        }
+        if let GraphName::BlankNode(node) = graph_name {
+            Ok(self.map_blank_node(node).into())
+        } else {
+            Ok(graph_name)
         }
     }
 
@@ -1285,7 +1273,7 @@ impl QuadMapper {
                 N3Term::BlankNode(o) => Ok(self.map_blank_node(o).into()),
                 N3Term::Literal(o) => Ok(o.into()),
                 #[cfg(feature = "rdf-12")]
-                N3Term::Triple(o) => Ok(self.map_triple(*o).into()),
+                N3Term::Triple(o) => Ok(self.map_term(Term::Triple(o))),
                 N3Term::Variable(_) => Err(RdfSyntaxError::msg(
                     "variables are not allowed in regular RDF objects",
                 )),

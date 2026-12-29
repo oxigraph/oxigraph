@@ -15,7 +15,7 @@ use std::borrow::Borrow;
 use std::cmp::min;
 use std::collections::HashMap;
 use std::error::Error;
-use std::ffi::CString;
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
@@ -35,11 +35,73 @@ macro_rules! ffi_result {
     }}
 }
 
+/// RocksDB creates a separate collector for each SST and calls it sequentially.
+pub trait TablePropertyCollector: Default + Send + 'static {
+    const NAME: &'static CStr;
+
+    fn add_user_key(&mut self, key: &[u8], is_put: bool);
+    fn finish(&mut self) -> Option<&[u8]>;
+}
+
+#[derive(Clone, Copy)]
+pub struct TablePropertyCollectorFactory(oxrocksdb_table_property_collector_t);
+
+impl TablePropertyCollectorFactory {
+    pub fn new<T: TablePropertyCollector>() -> Self {
+        unsafe extern "C" fn create<T: TablePropertyCollector>() -> *mut c_void {
+            Box::into_raw(Box::<T>::default()).cast()
+        }
+
+        unsafe extern "C" fn add_user_key<T: TablePropertyCollector>(
+            state: *mut c_void,
+            key: *const c_char,
+            size: usize,
+            is_put: u8,
+        ) {
+            // RocksDB lends the key only for the duration of AddUserKey.
+            let collector = unsafe { &mut *state.cast::<T>() };
+            let key = unsafe { slice::from_raw_parts(key.cast(), size) };
+            collector.add_user_key(key, is_put != 0);
+        }
+
+        unsafe extern "C" fn finish<T: TablePropertyCollector>(
+            state: *mut c_void,
+        ) -> oxrocksdb_slice_t {
+            // Finish copies the property before the collector is destroyed.
+            let collector = unsafe { &mut *state.cast::<T>() };
+            if let Some(bytes) = collector.finish() {
+                oxrocksdb_slice_t {
+                    data: bytes.as_ptr().cast(),
+                    size: bytes.len(),
+                }
+            } else {
+                oxrocksdb_slice_t {
+                    data: ptr::null(),
+                    size: 0,
+                }
+            }
+        }
+
+        unsafe extern "C" fn destroy<T: TablePropertyCollector>(state: *mut c_void) {
+            unsafe { drop(Box::from_raw(state.cast::<T>())) }
+        }
+
+        Self(oxrocksdb_table_property_collector_t {
+            name: T::NAME.as_ptr(),
+            create: Some(create::<T>),
+            add_user_key: Some(add_user_key::<T>),
+            finish: Some(finish::<T>),
+            destroy: Some(destroy::<T>),
+        })
+    }
+}
+
 pub struct ColumnFamilyDefinition {
     pub name: &'static str,
     pub use_iter: bool,
     pub min_prefix_size: usize,
     pub unordered_writes: bool,
+    pub table_property_collector: Option<TablePropertyCollectorFactory>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -379,6 +441,7 @@ impl Db {
                 use_iter: true,
                 min_prefix_size: 0,
                 unordered_writes: false,
+                table_property_collector: None,
             })
         }
         let column_family_names = column_families.iter().map(|c| c.name).collect::<Vec<_>>();
@@ -391,6 +454,9 @@ impl Db {
             .into_iter()
             .map(|cf| unsafe {
                 let options = rocksdb_options_create_copy(base_options);
+                if let Some(collector) = cf.table_property_collector {
+                    oxrocksdb_options_add_table_property_collector(options, collector.0);
+                }
                 if !cf.use_iter {
                     rocksdb_options_optimize_for_point_lookup(options, 128);
                 }
@@ -603,15 +669,79 @@ impl Db {
         Ok(())
     }
 
-    pub fn new_sst_file(&self) -> Result<SstFileWriter, StorageError> {
+    fn handle(&self) -> *mut rocksdb_t {
+        match &self.inner {
+            DbKind::ReadWrite(db) => db.db,
+            DbKind::ReadOnly(db) => db.db,
+        }
+    }
+
+    fn int_property(&self, cf: &ColumnFamily, name: &CStr) -> Option<u64> {
+        let mut value = 0;
+        let status =
+            unsafe { rocksdb_property_int_cf(self.handle(), cf.0, name.as_ptr(), &raw mut value) };
+        (status == 0).then_some(value)
+    }
+
+    pub fn super_version(&self, cf: &ColumnFamily) -> Option<u64> {
+        if self.is_writable() {
+            self.int_property(cf, c"rocksdb.current-super-version-number")
+        } else {
+            Some(0) // A read-only instance never changes its set of files.
+        }
+    }
+
+    pub fn memtables_are_empty(&self, cf: &ColumnFamily) -> bool {
+        self.int_property(cf, c"rocksdb.num-entries-active-mem-table") == Some(0)
+            && self.int_property(cf, c"rocksdb.num-entries-imm-mem-tables") == Some(0)
+    }
+
+    pub fn for_each_table_property<F: FnMut(Option<&[u8]>, u64) -> Option<()>>(
+        &self,
+        cf: &ColumnFamily,
+        name: &CStr,
+        mut visitor: F,
+    ) -> Option<()> {
+        unsafe extern "C" fn visit<F: FnMut(Option<&[u8]>, u64) -> Option<()>>(
+            state: *mut c_void,
+            data: *const c_char,
+            size: usize,
+            num_deletions: u64,
+        ) -> u8 {
+            // The callback runs synchronously and RocksDB owns the property.
+            let visitor = unsafe { &mut *state.cast::<F>() };
+            let value =
+                (!data.is_null()).then(|| unsafe { slice::from_raw_parts(data.cast(), size) });
+            u8::from(visitor(value, num_deletions).is_some())
+        }
+
+        let complete = unsafe {
+            oxrocksdb_for_each_table_property(
+                self.handle(),
+                cf.0,
+                name.as_ptr(),
+                (&raw mut visitor).cast(),
+                Some(visit::<F>),
+            )
+        };
+        (complete != 0).then_some(())
+    }
+
+    pub fn new_sst_file(&self, cf: &ColumnFamily) -> Result<SstFileWriter, StorageError> {
         let DbKind::ReadWrite(db) = &self.inner else {
             return Err(StorageError::Other(
                 "SST creation is only possible on read-write instances".into(),
             ));
         };
         let path = db.path.join(format!("bulk-{}.sst", random::<u128>()));
+        // External SSTs must run the same collectors as a regular flush.
+        let index = db
+            .cf_handles
+            .iter()
+            .position(|handle| *handle == cf.0)
+            .ok_or_else(|| StorageError::Other("Unknown SST column family".into()))?;
         unsafe {
-            let writer = rocksdb_sstfilewriter_create(db.env_options, db.options);
+            let writer = rocksdb_sstfilewriter_create(db.env_options, db.cf_options[index]);
             ffi_result!(rocksdb_sstfilewriter_open(
                 writer,
                 path_to_cstring(&path)?.as_ptr()
@@ -843,19 +973,7 @@ impl<'a> Reader<'a> {
     }
 
     pub fn scan_prefix(&self, column_family: &ColumnFamily, prefix: &[u8]) -> Iter<'a> {
-        // We generate the upper bound
-        let upper_bound = {
-            let mut bound = prefix.to_vec();
-            let mut found = false;
-            for c in bound.iter_mut().rev() {
-                if *c < u8::MAX {
-                    *c += 1;
-                    found = true;
-                    break;
-                }
-            }
-            found.then_some(bound)
-        };
+        let upper_bound = prefix_upper_bound(prefix);
 
         unsafe {
             let options = oxrocksdb_readoptions_create_copy(self.options);
@@ -1289,6 +1407,16 @@ fn path_to_cstring(path: &Path) -> Result<CString, StorageError> {
             format!("The DB path contains null bytes: {e}"),
         )
     })?)
+}
+
+fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
+    let index = prefix.iter().rposition(|x| *x != u8::MAX)?;
+
+    let mut bound = prefix[..=index].to_vec();
+
+    bound[index] += 1;
+
+    Some(bound)
 }
 
 #[cfg(unix)]

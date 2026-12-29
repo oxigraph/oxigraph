@@ -110,6 +110,48 @@ fn optional_chain_with_partial_statistics_uses_indexed_lookups()
 
 #[test]
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+fn bulk_load_provides_join_statistics_without_an_index_scan()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    {
+        let store = Store::open(dir.path())?;
+        let common = NamedNode::new("urn:common")?;
+        let mut loader = store.bulk_loader();
+        loader.load_quads((0..1_000).map(|i| {
+            Quad::new(
+                NamedNode::new_unchecked(format!("urn:s:{i}")),
+                common.clone(),
+                Literal::from(i),
+                GraphName::DefaultGraph,
+            )
+        }))?;
+        loader.load_quads([Quad::new(
+            NamedNode::new("urn:s:0")?,
+            NamedNode::new("urn:rare")?,
+            Literal::from(true),
+            GraphName::DefaultGraph,
+        )])?;
+        loader.commit()?;
+    }
+    let store = Store::open_read_only(dir.path())?;
+    let (results, explanation) = SparqlEvaluator::new()
+        .parse_query("SELECT ?s WHERE { ?s <urn:common> ?v . ?s <urn:rare> ?r }")?
+        .on_store(&store)
+        .compute_statistics()
+        .explain();
+    let QueryResults::Solutions(solutions) = results? else {
+        panic!("expected solutions");
+    };
+    assert_eq!(solutions.collect::<Result<Vec<_>, _>>()?.len(), 1);
+    let mut buffer = Vec::new();
+    explanation.write_in_json(&mut buffer)?;
+    let explanation: Value = serde_json::from_slice(&buffer)?;
+    assert_eq!(max_quad_pattern_exec_count(&explanation["plan"]), 1);
+    Ok(())
+}
+
+#[test]
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 fn optional_on_foreign_key_with_disk_statistics() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     {

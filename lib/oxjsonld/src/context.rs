@@ -45,11 +45,7 @@ impl JsonLdContext {
         JsonLdContext {
             base_iri: original_base_url.clone(),
             original_base_url,
-            vocabulary_mapping: None,
-            default_language: None,
-            default_direction: None,
-            term_definitions: HashMap::new(),
-            previous_context: None,
+            ..Self::default()
         }
     }
 }
@@ -195,7 +191,6 @@ impl JsonLdContextProcessor {
                         ));
                         continue;
                     }
-                    remote_contexts.push(context.clone());
                     let (loaded_context_base, loaded_context_content) =
                         match self.load_remote_context(context.clone()) {
                             Ok(r) => r,
@@ -205,6 +200,7 @@ impl JsonLdContextProcessor {
                             }
                         };
                     // 5.2.6)
+                    remote_contexts.push(context.clone());
                     result = self.process_context(
                         &result,
                         loaded_context_content,
@@ -784,9 +780,6 @@ impl JsonLdContextProcessor {
                     definition.iri_mapping = Some(None);
                 }
                 JsonNode::String(id) => {
-                    if *id == term {
-                        return;
-                    }
                     let Some(expanded) = self.expand_iri(
                         active_context,
                         id.clone(),
@@ -1395,25 +1388,20 @@ impl JsonLdContextProcessor {
                 ));
             }
         };
-        let parsed_document = match json_slice_to_node(&context_document.document) {
-            Ok(d) => d,
-            Err(e) => {
-                return Err(JsonLdSyntaxError::msg_and_code(
-                    format!("Failed to parse remote context {url}: {e}"),
-                    JsonLdErrorCode::LoadingRemoteContextFailed,
-                ));
-            }
-        };
-        let JsonNode::Object(parsed_document) = parsed_document else {
+        let events = SliceJsonParser::new(&context_document.document);
+        let parsed_document = json_node_from_events(events).map_err(|e| {
+            JsonLdSyntaxError::msg_and_code(
+                format!("Failed to parse remote context {url}: {e}"),
+                JsonLdErrorCode::LoadingRemoteContextFailed,
+            )
+        })?;
+        let JsonNode::Object(mut parsed_document) = parsed_document else {
             return Err(JsonLdSyntaxError::msg_and_code(
                 format!("Remote context {url} must be a map"),
                 JsonLdErrorCode::InvalidRemoteContext,
             ));
         };
-        let Some(loaded_context) = parsed_document
-            .into_iter()
-            .find_map(|(k, v)| (k == "@context").then_some(v))
-        else {
+        let Some(loaded_context) = parsed_document.remove("@context") else {
             return Err(JsonLdSyntaxError::msg_and_code(
                 format!("Remote context {url} must be contain a @context key"),
                 JsonLdErrorCode::InvalidRemoteContext,
@@ -1505,13 +1493,11 @@ pub fn is_keyword(value: &str) -> bool {
     )
 }
 
-fn json_slice_to_node(data: &[u8]) -> Result<JsonNode, JsonSyntaxError> {
-    json_node_from_events(SliceJsonParser::new(data))
-}
-
 enum BuildingObjectOrArrayNode {
-    Object(HashMap<OxString, JsonNode>),
-    ObjectWithPendingKey(HashMap<OxString, JsonNode>, OxString),
+    Object {
+        entries: HashMap<OxString, JsonNode>,
+        pending_key: Option<OxString>,
+    },
     Array(Vec<JsonNode>),
 }
 
@@ -1520,68 +1506,52 @@ pub fn json_node_from_events<'a>(
 ) -> Result<JsonNode, JsonSyntaxError> {
     let mut stack = Vec::new();
     for event in events {
-        if let Some(result) = match event? {
-            JsonEvent::String(value) => after_to_node_event(
-                &mut stack,
-                JsonNode::String(OxStr::from(value).into_owned()),
-            ),
-            JsonEvent::Number(value) => after_to_node_event(
-                &mut stack,
-                JsonNode::Number(OxStr::from(value).into_owned()),
-            ),
-            JsonEvent::Boolean(value) => after_to_node_event(&mut stack, JsonNode::Boolean(value)),
-            JsonEvent::Null => after_to_node_event(&mut stack, JsonNode::Null),
-            JsonEvent::EndArray | JsonEvent::EndObject => {
-                let value = match stack.pop() {
-                    Some(BuildingObjectOrArrayNode::Object(object)) => JsonNode::Object(object),
-                    Some(BuildingObjectOrArrayNode::Array(array)) => JsonNode::Array(array),
-                    _ => unreachable!(),
-                };
-                after_to_node_event(&mut stack, value)
-            }
+        let node = match event? {
+            JsonEvent::String(value) => JsonNode::String(OxStr::from(value).into_owned()),
+            JsonEvent::Number(value) => JsonNode::Number(OxStr::from(value).into_owned()),
+            JsonEvent::Boolean(value) => JsonNode::Boolean(value),
+            JsonEvent::Null => JsonNode::Null,
+            JsonEvent::EndArray | JsonEvent::EndObject => match stack.pop() {
+                Some(BuildingObjectOrArrayNode::Object {
+                    entries,
+                    pending_key: None,
+                }) => JsonNode::Object(entries),
+                Some(BuildingObjectOrArrayNode::Array(array)) => JsonNode::Array(array),
+                _ => unreachable!(),
+            },
             JsonEvent::StartArray => {
                 stack.push(BuildingObjectOrArrayNode::Array(Vec::new()));
-                None
+                continue;
             }
             JsonEvent::StartObject => {
-                stack.push(BuildingObjectOrArrayNode::Object(HashMap::new()));
-                None
+                stack.push(BuildingObjectOrArrayNode::Object {
+                    entries: HashMap::new(),
+                    pending_key: None,
+                });
+                continue;
             }
             JsonEvent::ObjectKey(key) => {
-                if let Some(BuildingObjectOrArrayNode::Object(object)) = stack.pop() {
-                    stack.push(BuildingObjectOrArrayNode::ObjectWithPendingKey(
-                        object,
-                        OxStr::from(key).into_owned(),
-                    ));
-                }
-                None
+                let Some(BuildingObjectOrArrayNode::Object { pending_key, .. }) = stack.last_mut()
+                else {
+                    unreachable!();
+                };
+                *pending_key = Some(OxStr::from(key).into_owned());
+                continue;
             }
-        } {
-            return Ok(result);
+        };
+        match stack.last_mut() {
+            Some(BuildingObjectOrArrayNode::Object {
+                entries,
+                pending_key,
+            }) => {
+                let Some(key) = pending_key.take() else {
+                    unreachable!();
+                };
+                entries.insert(key, node);
+            }
+            Some(BuildingObjectOrArrayNode::Array(array)) => array.push(node),
+            None => return Ok(node),
         }
     }
-    unreachable!("The JSON emitted by the parser mut be valid")
-}
-
-fn after_to_node_event(
-    stack: &mut Vec<BuildingObjectOrArrayNode>,
-    new_value: JsonNode,
-) -> Option<JsonNode> {
-    match stack.pop() {
-        Some(BuildingObjectOrArrayNode::ObjectWithPendingKey(mut object, key)) => {
-            object.insert(key, new_value);
-            stack.push(BuildingObjectOrArrayNode::Object(object));
-            None
-        }
-        Some(BuildingObjectOrArrayNode::Object(object)) => {
-            stack.push(BuildingObjectOrArrayNode::Object(object));
-            None
-        }
-        Some(BuildingObjectOrArrayNode::Array(mut array)) => {
-            array.push(new_value);
-            stack.push(BuildingObjectOrArrayNode::Array(array));
-            None
-        }
-        None => Some(new_value),
-    }
+    unreachable!("The JSON emitted by the parser must be valid")
 }

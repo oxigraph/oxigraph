@@ -627,9 +627,10 @@ impl InnerJsonLdWriter {
                         ));
                     }
                 } else if *literal.datatype() != xsd::STRING {
+                    // TODO: use prefixes?
                     self.serialize_iri_value(
                         "@type",
-                        Self::named_node_type_value(literal.datatype()).into(),
+                        literal.datatype().as_str().into(),
                         disabled_prefixes,
                         output,
                     );
@@ -680,10 +681,6 @@ impl InnerJsonLdWriter {
             }
         }
         iri.as_str().into()
-    }
-
-    fn named_node_type_value(iri: &NamedNode) -> &str {
-        iri.as_str() // TODO: use prefixes?
     }
 
     fn finish(&mut self, output: &mut Vec<JsonEvent<'static>>) {

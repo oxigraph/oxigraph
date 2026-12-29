@@ -338,17 +338,16 @@ impl TryFrom<Term> for NamedOrBlankNode {
 
     #[inline]
     fn try_from(term: Term) -> Result<Self, Self::Error> {
+        #[cfg_attr(
+            not(feature = "rdf-12"),
+            expect(clippy::match_wildcard_for_single_variants)
+        )]
         match term {
             Term::NamedNode(term) => Ok(Self::NamedNode(term)),
             Term::BlankNode(term) => Ok(Self::BlankNode(term)),
-            Term::Literal(_) => Err(TryFromTermError {
+            _ => Err(TryFromTermError {
                 term,
                 target: "NamedOrBlankNode",
-            }),
-            #[cfg(feature = "rdf-12")]
-            Term::Triple(_) => Err(TryFromTermError {
-                term,
-                target: "Triple",
             }),
         }
     }

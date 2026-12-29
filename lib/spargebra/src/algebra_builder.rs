@@ -105,7 +105,7 @@ impl<'a> AlgebraBuilder<'a> {
         });
         let template = self.build_triple_template(query.template.inner)?;
         Ok(ConstructQuery {
-            template: template.clone(),
+            template,
             dataset: self.build_dataset(query.dataset_clause)?,
             expression: self.build_select(
                 ast::SelectClause {
@@ -190,18 +190,15 @@ impl<'a> AlgebraBuilder<'a> {
         query: ast::AskQuery<'a>,
         values_clause: Option<ast::ValuesClause<'a>>,
     ) -> Result<AskQuery, AlgebraBuilderError> {
+        let dataset = self.build_dataset(query.dataset_clause)?;
+        find_graph_pattern_blank_node_ids_and_validate_syntax_restrictions(&query.where_clause)?;
+        let mut expression = self.build_graph_pattern(query.where_clause)?;
+        if let Some(values_clause) = values_clause {
+            expression = new_join(expression, self.build_values_clause(values_clause)?);
+        }
         Ok(AskQuery {
-            dataset: self.build_dataset(query.dataset_clause)?,
-            expression: self.build_select(
-                ast::SelectClause {
-                    option: ast::SelectionOption::Default,
-                    bindings: SimpleSpan::new((), 0..0).make_wrapped(ast::SelectVariables::Star),
-                },
-                query.where_clause,
-                query.solution_modifier,
-                values_clause,
-                false,
-            )?,
+            dataset,
+            expression,
             base_iri: self.base_iri,
         })
     }
@@ -1485,20 +1482,6 @@ impl<'a> AlgebraBuilder<'a> {
         })
     }
 
-    #[cfg(feature = "sparql-12")]
-    fn build_verb_path(
-        &mut self,
-        verb: ast::Verb<'a>,
-    ) -> Result<SpannedNamedNodePattern, AlgebraBuilderError> {
-        Ok(match verb {
-            ast::Verb::Var(v) => {
-                SpannedNamedNodePattern::Variable(v.span.make_wrapped(Self::build_variable(v)))
-            }
-            ast::Verb::Iri(n) => SpannedNamedNodePattern::NamedNode(self.build_named_node(n)?),
-            ast::Verb::A => SpannedNamedNodePattern::NamedNode(rdf::TYPE),
-        })
-    }
-
     fn build_term_pattern_path(
         &mut self,
         var_or_term: ast::VarOrTerm<'a>,
@@ -1530,7 +1513,7 @@ impl<'a> AlgebraBuilder<'a> {
     ) -> Result<SpannedTriplePattern, AlgebraBuilderError> {
         Ok(SpannedTriplePattern {
             subject: self.build_term_pattern_path(triple_term.subject)?,
-            predicate: self.build_verb_path(triple_term.predicate)?,
+            predicate: self.build_verb(triple_term.predicate)?,
             object: self.build_term_pattern_path(triple_term.object)?,
         })
     }
@@ -1555,7 +1538,7 @@ impl<'a> AlgebraBuilder<'a> {
             });
         let triple = SpannedTriplePattern {
             subject: self.build_reified_triple_subject_or_object_path(triple.subject, patterns)?,
-            predicate: self.build_verb_path(triple.predicate)?,
+            predicate: self.build_verb(triple.predicate)?,
             object: self.build_reified_triple_subject_or_object_path(triple.object, patterns)?,
         };
         patterns.push(SpannedTriplePattern {
@@ -1726,11 +1709,11 @@ impl<'a> AlgebraBuilder<'a> {
         iri: Spanned<ast::IriRef<'a>>,
     ) -> Result<OxString, AlgebraBuilderError> {
         let iri_value = unescape_iriref(iri.inner.0, iri.span)?;
-        let iri_ref = IriRef::parse(iri_value.clone()).map_err(|e| {
+        let iri_ref = IriRef::parse(iri_value.as_str()).map_err(|e| {
             AlgebraBuilderError::new(iri.span, format!("Invalid IRI '{iri_value}': {e}"))
         })?;
         if iri_ref.is_absolute() {
-            Ok(iri_ref.into_inner().into_owned())
+            Ok(iri_value.into_owned())
         } else if let Some(base_iri) = &self.base_iri {
             self.buffer.clear();
             base_iri
@@ -1751,7 +1734,7 @@ impl<'a> AlgebraBuilder<'a> {
         valid_update_operation_blank_node_id_syntax_restrictions(&update)?;
         self.blank_node_allocator.reset_with_update(&update);
 
-        let mut operations = Vec::new();
+        let mut operations = Vec::with_capacity(update.operations.len());
         for (prologue, update1) in update.operations {
             self.variable_allocator.reset_with_update1(&update1);
             self.apply_prologue(prologue)?;
@@ -1799,29 +1782,30 @@ impl<'a> AlgebraBuilder<'a> {
                     let delete = self.build_ground_quad_patterns(pattern)?;
 
                     let mut graph_pattern = QueryExpression::default();
-                    let mut current_graph_name = &GraphNamePattern::DefaultGraph;
-                    let mut current_bgp = Vec::new();
-                    for pattern in &delete {
-                        if *current_graph_name != pattern.graph_name {
-                            graph_pattern = new_join(
-                                graph_pattern,
-                                wrap_bpg_in_graph(
-                                    take(&mut current_bgp),
-                                    current_graph_name.clone(),
-                                ),
-                            )
-                        }
-                        current_graph_name = &pattern.graph_name;
-                        current_bgp.push(TriplePattern {
-                            subject: pattern.subject.clone(),
-                            predicate: pattern.predicate.clone(),
-                            object: pattern.object.clone(),
-                        });
+                    for quads in delete.chunk_by(|a, b| a.graph_name == b.graph_name) {
+                        let bgp = QueryExpression::Bgp {
+                            patterns: quads
+                                .iter()
+                                .map(|quad| TriplePattern {
+                                    subject: quad.subject.clone(),
+                                    predicate: quad.predicate.clone(),
+                                    object: quad.object.clone(),
+                                })
+                                .collect(),
+                        };
+                        let graph = match &quads[0].graph_name {
+                            GraphNamePattern::NamedNode(name) => QueryExpression::Graph {
+                                name: name.clone().into(),
+                                inner: Box::new(bgp),
+                            },
+                            GraphNamePattern::Variable(name) => QueryExpression::Graph {
+                                name: name.clone().into(),
+                                inner: Box::new(bgp),
+                            },
+                            GraphNamePattern::DefaultGraph => bgp,
+                        };
+                        graph_pattern = new_join(graph_pattern, graph);
                     }
-                    graph_pattern = new_join(
-                        graph_pattern,
-                        wrap_bpg_in_graph(take(&mut current_bgp), current_graph_name.clone()),
-                    );
 
                     DeleteInsertOperation {
                         base_iri: self.base_iri.clone(),
@@ -2040,10 +2024,7 @@ impl<'a> AlgebraBuilder<'a> {
     fn convert_triple_pattern(&mut self, triple: SpannedTriplePattern) -> TriplePattern {
         TriplePattern::new(
             self.convert_term_pattern(triple.subject),
-            match triple.predicate {
-                SpannedNamedNodePattern::NamedNode(n) => NamedNodePattern::NamedNode(n),
-                SpannedNamedNodePattern::Variable(v) => NamedNodePattern::Variable(v.inner),
-            },
+            triple.predicate.into_pattern(),
             self.convert_term_pattern(triple.object),
         )
     }
@@ -2123,18 +2104,7 @@ fn find_unbound_variable<'a>(
 }
 
 fn new_join(l: QueryExpression, r: QueryExpression) -> QueryExpression {
-    // Avoid to output empty BGPs
-    if let QueryExpression::Bgp { patterns: pl } = &l
-        && pl.is_empty()
-    {
-        return r;
-    }
-    if let QueryExpression::Bgp { patterns: pr } = &r
-        && pr.is_empty()
-    {
-        return l;
-    }
-
+    // Merge BGPs and omit empty BGPs.
     match (l, r) {
         (QueryExpression::Bgp { patterns: mut pl }, QueryExpression::Bgp { patterns: pr }) => {
             pl.extend(pr);
@@ -2148,24 +2118,6 @@ fn new_join(l: QueryExpression, r: QueryExpression) -> QueryExpression {
         (l, r) => QueryExpression::Join {
             left: Box::new(l),
             right: Box::new(r),
-        },
-    }
-}
-
-fn wrap_bpg_in_graph(bgp: Vec<TriplePattern>, graph_name: GraphNamePattern) -> QueryExpression {
-    if bgp.is_empty() {
-        return QueryExpression::default();
-    }
-    let bgp = QueryExpression::Bgp { patterns: bgp };
-    match graph_name {
-        GraphNamePattern::NamedNode(g) => QueryExpression::Graph {
-            name: g.into(),
-            inner: Box::new(bgp),
-        },
-        GraphNamePattern::DefaultGraph => bgp,
-        GraphNamePattern::Variable(g) => QueryExpression::Graph {
-            name: g.into(),
-            inner: Box::new(bgp),
         },
     }
 }
@@ -2199,6 +2151,15 @@ struct SpannedTriplePattern {
 enum SpannedNamedNodePattern {
     NamedNode(NamedNode),
     Variable(Spanned<Variable>),
+}
+
+impl SpannedNamedNodePattern {
+    fn into_pattern(self) -> NamedNodePattern {
+        match self {
+            Self::NamedNode(n) => NamedNodePattern::NamedNode(n),
+            Self::Variable(v) => NamedNodePattern::Variable(v.inner),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -2265,10 +2226,7 @@ fn convert_to_ground_triple_pattern(
 ) -> Result<TriplePattern, AlgebraBuilderError> {
     Ok(TriplePattern::new(
         convert_to_ground_term_pattern(triple.subject)?,
-        match triple.predicate {
-            SpannedNamedNodePattern::NamedNode(n) => NamedNodePattern::NamedNode(n),
-            SpannedNamedNodePattern::Variable(v) => NamedNodePattern::Variable(v.inner),
-        },
+        triple.predicate.into_pattern(),
         convert_to_ground_term_pattern(triple.object)?,
     ))
 }
@@ -2416,10 +2374,7 @@ fn convert_to_ground_term(term: SpannedTermPattern) -> Result<GroundTerm, Algebr
 fn convert_to_triple_template(triple: SpannedTriplePattern) -> TripleTemplate {
     TripleTemplate::new(
         convert_to_term_template(triple.subject),
-        match triple.predicate {
-            SpannedNamedNodePattern::NamedNode(n) => NamedNodePattern::NamedNode(n),
-            SpannedNamedNodePattern::Variable(v) => NamedNodePattern::Variable(v.inner),
-        },
+        triple.predicate.into_pattern(),
         convert_to_term_template(triple.object),
     )
 }
@@ -2845,7 +2800,6 @@ trait TermVisitor<'a> {
             }
             ast::QueryQuery::Ask(query) => {
                 self.visit_graph_pattern(&query.where_clause);
-                self.visit_solution_modifier(&query.solution_modifier);
             }
         }
         if let Some(values_clause) = &query.values_clause {

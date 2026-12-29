@@ -1,0 +1,6 @@
+PREFIX ex: <http://example.org/>
+ASK WHERE {
+    { SELECT (COUNT(*) AS ?joined) WHERE { ?s ex:p ?o . ?s !ex:excluded ?o } }
+    { SELECT (COUNT(*) AS ?all) WHERE { ?s !ex:excluded ?o } }
+    FILTER(?joined = ?all)
+}

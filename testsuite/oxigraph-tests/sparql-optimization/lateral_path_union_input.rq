@@ -1,0 +1,5 @@
+PREFIX ex: <http://example.com/>
+SELECT * WHERE {
+    { ?s ex:p ex:o } UNION { VALUES ?s { ex:a } }
+    ?s ex:q* ?o
+}

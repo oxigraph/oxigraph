@@ -329,158 +329,142 @@ fn read_blank_node(s: &str) -> Result<(BlankNode, &str), TermParseError> {
 fn read_literal(s: &str) -> Result<(Literal, &str), TermParseError> {
     let s = s.trim();
     if let Some(s) = s.strip_prefix('"') {
-        let mut value = String::with_capacity(s.len() + 2 * size_of::<usize>());
-        let mut chars = s.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '"' => {
-                    let remain = chars.as_str().trim();
-                    return if let Some(remain) = remain.strip_prefix('@') {
-                        let end = remain
-                            .find(|v: char| !v.is_ascii_alphanumeric() && v != '-')
-                            .unwrap_or(remain.len());
-                        let (language, remain) = remain.split_at(end);
-                        #[cfg(feature = "rdf-12")]
-                        if let Some((language, direction)) = language.split_once("--") {
-                            let language = OxString::new_owned(language);
-                            return Ok((
-                                Literal::new_directional_language_tagged(value, language.clone(), match direction {
-                                    "ltr" => BaseDirection::Ltr,
-                                    "rtl" => BaseDirection::Rtl,
-                                    _ => return Err(TermParseError(TermParseErrorKind::Msg(format!("The only two possible base directions are 'rtl' and 'ltr', found '{direction}'"))))
-                                }).map_err(
-                                    |error| {
-                                        TermParseError(TermParseErrorKind::LanguageTag {
-                                            value: language,
-                                            error,
-                                        })
-                                    },
-                                )?,
-                                remain,
-                            ));
-                        }
-                        let language = OxString::new_owned(language);
-                        Ok((
-                            Literal::new_language_tagged(value, language.clone()).map_err(
-                                |error| {
-                                    TermParseError(TermParseErrorKind::LanguageTag {
-                                        value: language,
-                                        error,
-                                    })
-                                },
-                            )?,
-                            remain,
-                        ))
-                    } else if let Some(remain) = remain.strip_prefix("^^") {
-                        let (datatype, remain) = read_named_node(remain)?;
-                        let literal = Literal::new_typed(value, datatype)
-                            .map_err(|e| TermParseError::msg(e.to_string()))?;
-                        Ok((literal, remain))
-                    } else {
-                        Ok((value.into(), remain))
-                    };
-                }
-                '\\' => {
-                    if let Some(c) = chars.next() {
-                        value.push(match c {
-                            't' => '\t',
-                            'b' => '\u{08}',
-                            'n' => '\n',
-                            'r' => '\r',
-                            'f' => '\u{0C}',
-                            '"' => '"',
-                            '\'' => '\'',
-                            '\\' => '\\',
-                            'u' => read_hexa_char(&mut chars, 4)?,
-                            'U' => read_hexa_char(&mut chars, 8)?,
-                            _ => return Err(TermParseError::msg("Unexpected escaped char")),
-                        })
-                    } else {
-                        return Err(TermParseError::msg("Unexpected literal end"));
-                    }
-                }
-                _ => value.push(c),
-            }
-        }
-        Err(TermParseError::msg("Unexpected literal end"))
-    } else if let Some(remain) = s.strip_prefix("true") {
-        Ok((Literal::new_typed_unchecked("true", xsd::BOOLEAN), remain))
-    } else if let Some(remain) = s.strip_prefix("false") {
-        Ok((Literal::new_typed_unchecked("false", xsd::BOOLEAN), remain))
-    } else {
-        let input = s.as_bytes();
-        if input.is_empty() {
-            return Err(TermParseError::msg("Empty term serialization"));
-        }
-
-        let mut cursor = match input.first() {
-            Some(b'+' | b'-') => 1,
-            _ => 0,
-        };
-        let mut with_dot = false;
-
-        let mut count_before: usize = 0;
-        while cursor < input.len() && b'0' <= input[cursor] && input[cursor] <= b'9' {
-            count_before += 1;
-            cursor += 1;
-        }
-
-        let mut count_after: usize = 0;
-        if cursor < input.len() && input[cursor] == b'.' {
-            with_dot = true;
-            cursor += 1;
-            while cursor < input.len() && b'0' <= input[cursor] && input[cursor] <= b'9' {
-                count_after += 1;
-                cursor += 1;
-            }
-        }
-
-        if cursor < input.len() && (input[cursor] == b'e' || input[cursor] == b'E') {
-            if count_before == 0 && count_after == 0 {
-                return Err(TermParseError::msg(
-                    "Double serialization without digit before the exponent",
-                ));
-            }
-            cursor += 1;
-            cursor += match input.get(cursor) {
-                Some(b'+' | b'-') => 1,
-                _ => 0,
-            };
-            let mut count_exponent = 0;
-            while cursor < input.len() && b'0' <= input[cursor] && input[cursor] <= b'9' {
-                count_exponent += 1;
-                cursor += 1;
-            }
-            if count_exponent > 0 {
-                Ok((
-                    Literal::new_typed_unchecked(OxString::new_owned(&s[..cursor]), xsd::DOUBLE),
-                    &s[cursor..],
-                ))
-            } else {
-                Err(TermParseError::msg(
-                    "Double serialization with an invalid exponent",
-                ))
-            }
-        } else if with_dot {
-            if count_after > 0 {
-                Ok((
-                    Literal::new_typed_unchecked(OxString::new_owned(&s[..cursor]), xsd::DECIMAL),
-                    &s[cursor..],
-                ))
-            } else {
-                Err(TermParseError::msg(
-                    "Decimal serialization without floating part",
-                ))
-            }
-        } else if count_before > 0 {
-            Ok((
-                Literal::new_typed_unchecked(OxString::new_owned(&s[..cursor]), xsd::INTEGER),
-                &s[cursor..],
-            ))
+        let (value, remain) = read_quoted_value(s)?;
+        let remain = remain.trim();
+        if let Some(remain) = remain.strip_prefix('@') {
+            let end = remain
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .unwrap_or(remain.len());
+            let (language, remain) = remain.split_at(end);
+            Ok((read_language_tagged_literal(value, language)?, remain))
+        } else if let Some(remain) = remain.strip_prefix("^^") {
+            let (datatype, remain) = read_named_node(remain)?;
+            let literal = Literal::new_typed(value, datatype)
+                .map_err(|e| TermParseError::msg(e.to_string()))?;
+            Ok((literal, remain))
         } else {
-            Err(TermParseError::msg("Empty integer serialization"))
+            Ok((value.into(), remain))
         }
+    } else if let Some(remain) = s.strip_prefix("true") {
+        Ok((true.into(), remain))
+    } else if let Some(remain) = s.strip_prefix("false") {
+        Ok((false.into(), remain))
+    } else {
+        read_numeric_literal(s)
     }
+}
+
+fn read_quoted_value(s: &str) -> Result<(OxString, &str), TermParseError> {
+    let end = s
+        .find(['"', '\\'])
+        .ok_or_else(|| TermParseError::msg("Unexpected literal end"))?;
+    let (prefix, remain) = s.split_at(end);
+    if let Some(remain) = remain.strip_prefix('"') {
+        return Ok((OxString::new_owned(prefix), remain));
+    }
+
+    let mut value = prefix.to_owned();
+    let mut chars = remain.chars();
+    while let Some(c) = chars.next() {
+        let c = match c {
+            '"' => return Ok((value.into(), chars.as_str())),
+            '\\' => match chars.next() {
+                Some('t') => '\t',
+                Some('b') => '\u{08}',
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('f') => '\u{0C}',
+                Some('"') => '"',
+                Some('\'') => '\'',
+                Some('\\') => '\\',
+                Some('u') => read_hexa_char(&mut chars, 4)?,
+                Some('U') => read_hexa_char(&mut chars, 8)?,
+                Some(_) => return Err(TermParseError::msg("Unexpected escaped char")),
+                None => return Err(TermParseError::msg("Unexpected literal end")),
+            },
+            _ => c,
+        };
+        value.push(c);
+    }
+    Err(TermParseError::msg("Unexpected literal end"))
+}
+
+fn read_language_tagged_literal(
+    value: OxString,
+    language: &str,
+) -> Result<Literal, TermParseError> {
+    let language_error = |language: &str, error| {
+        TermParseError(TermParseErrorKind::LanguageTag {
+            value: OxString::new_owned(language),
+            error,
+        })
+    };
+    #[cfg(feature = "rdf-12")]
+    if let Some((language, direction)) = language.split_once("--") {
+        let direction = match direction {
+            "ltr" => BaseDirection::Ltr,
+            "rtl" => BaseDirection::Rtl,
+            _ => {
+                return Err(TermParseError::msg(format!(
+                    "The only two possible base directions are 'rtl' and 'ltr', found '{direction}'"
+                )));
+            }
+        };
+        return Literal::new_directional_language_tagged(
+            value,
+            OxString::new_owned(language),
+            direction,
+        )
+        .map_err(|error| language_error(language, error));
+    }
+    Literal::new_language_tagged(value, OxString::new_owned(language))
+        .map_err(|error| language_error(language, error))
+}
+
+fn read_numeric_literal(s: &str) -> Result<(Literal, &str), TermParseError> {
+    if s.is_empty() {
+        return Err(TermParseError::msg("Empty term serialization"));
+    }
+
+    let integer = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let mut remain = integer.trim_start_matches(|c: char| c.is_ascii_digit());
+    let has_integer_digits = remain.len() < integer.len();
+    let fraction = remain.strip_prefix('.');
+    let mut has_fraction_digits = false;
+    if let Some(fraction) = fraction {
+        remain = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
+        has_fraction_digits = remain.len() < fraction.len();
+    }
+
+    let datatype = if let Some(exponent) = remain.strip_prefix(['e', 'E']) {
+        if !has_integer_digits && !has_fraction_digits {
+            return Err(TermParseError::msg(
+                "Double serialization without digit before the exponent",
+            ));
+        }
+        let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        remain = exponent.trim_start_matches(|c: char| c.is_ascii_digit());
+        if remain.len() == exponent.len() {
+            return Err(TermParseError::msg(
+                "Double serialization with an invalid exponent",
+            ));
+        }
+        xsd::DOUBLE
+    } else if fraction.is_some() {
+        if !has_fraction_digits {
+            return Err(TermParseError::msg(
+                "Decimal serialization without floating part",
+            ));
+        }
+        xsd::DECIMAL
+    } else if has_integer_digits {
+        xsd::INTEGER
+    } else {
+        return Err(TermParseError::msg("Empty integer serialization"));
+    };
+
+    let value = OxString::new_owned(&s[..s.len() - remain.len()]);
+    Ok((Literal::new_typed_unchecked(value, datatype), remain))
 }
 
 fn read_term(s: &str, number_of_recursive_calls: usize) -> Result<(Term, &str), TermParseError> {
@@ -555,21 +539,13 @@ fn read_triple(
 fn read_hexa_char(input: &mut Chars<'_>, len: usize) -> Result<char, TermParseError> {
     let mut value = 0;
     for _ in 0..len {
-        if let Some(c) = input.next() {
-            value = value * 16
-                + match c {
-                    '0'..='9' => u32::from(c) - u32::from('0'),
-                    'a'..='f' => u32::from(c) - u32::from('a') + 10,
-                    'A'..='F' => u32::from(c) - u32::from('A') + 10,
-                    _ => {
-                        return Err(TermParseError::msg(format!(
-                            "Unexpected character in a unicode escape: {c}"
-                        )));
-                    }
-                }
-        } else {
-            return Err(TermParseError::msg("Unexpected literal string end"));
-        }
+        let c = input
+            .next()
+            .ok_or_else(|| TermParseError::msg("Unexpected literal string end"))?;
+        let digit = c.to_digit(16).ok_or_else(|| {
+            TermParseError::msg(format!("Unexpected character in a unicode escape: {c}"))
+        })?;
+        value = value * 16 + digit;
     }
     char::from_u32(value).ok_or_else(|| TermParseError::msg("Invalid encoded unicode code point"))
 }

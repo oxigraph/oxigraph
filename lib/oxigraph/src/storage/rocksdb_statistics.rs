@@ -1,4 +1,9 @@
-//! A snapshot of the counts used by the query optimizer. Writes may make any count stale.
+//! Estimates from live RocksDB tables and legacy store summaries.
+
+mod distinct;
+mod table;
+
+pub(super) use table::{TableCollector, TableStatistics};
 
 use crate::model::vocab::rdf;
 use crate::model::{GraphName, NamedNode, Term};
@@ -150,6 +155,10 @@ impl GraphStatistics {
 }
 
 impl RocksDbStatistics {
+    pub fn is_empty(&self) -> bool {
+        self.named_graph_count == 0 && self.default_graph.quads == 0 && self.named_graphs.quads == 0
+    }
+
     fn graph(&self, name: Option<&GraphName>) -> Option<&GraphStatistics> {
         match name {
             Some(GraphName::DefaultGraph) => Some(&self.default_graph),

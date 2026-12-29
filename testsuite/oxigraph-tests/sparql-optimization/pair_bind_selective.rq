@@ -1,0 +1,10 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    {
+        ?x ex:q2 ?a .
+        ?y ex:q10 ?b .
+        FILTER(?a = ?b)
+    }
+    BIND(STR(?b) AS ?text)
+}

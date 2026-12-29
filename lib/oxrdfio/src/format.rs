@@ -59,18 +59,17 @@ impl RdfFormat {
     pub fn media_type(self) -> Cow<'static, str> {
         match self {
             Self::JsonLd { profile } => {
-                let profiles = profile
-                    .into_iter()
-                    .map(JsonLdProfile::iri)
-                    .collect::<Vec<_>>();
-                if profiles.is_empty() {
-                    Cow::Borrowed("application/ld+json")
-                } else {
-                    Cow::Owned(format!(
-                        "application/ld+json;profile=\"{}\"",
-                        profiles.join(" ")
-                    ))
+                let mut profiles = profile.into_iter();
+                let Some(first) = profiles.next() else {
+                    return Cow::Borrowed("application/ld+json");
+                };
+                let mut media_type = format!("application/ld+json;profile=\"{}", first.iri());
+                for profile in profiles {
+                    media_type.push(' ');
+                    media_type.push_str(profile.iri());
                 }
+                media_type.push('"');
+                Cow::Owned(media_type)
             }
             Self::N3 => Cow::Borrowed("text/n3"),
             Self::NQuads => Cow::Borrowed("application/n-quads"),
@@ -214,49 +213,35 @@ impl RdfFormat {
         let subtype = subtype.trim();
         let subtype = subtype.strip_prefix("x-").unwrap_or(subtype);
 
+        let (_, mut format) = MEDIA_SUBTYPES
+            .into_iter()
+            .find(|(candidate, _)| candidate.eq_ignore_ascii_case(subtype))?;
         let parameters = parameters.trim();
-        let parameters = if parameters.is_empty() {
-            Vec::new()
-        } else {
-            parameters
-                .split(';')
-                .map(|p| {
-                    let (key, value) = p.split_once('=')?;
-                    Some((key.trim(), value.trim()))
-                })
-                .collect::<Option<Vec<_>>>()?
-        };
-
-        for (candidate_subtype, mut candidate_id) in MEDIA_SUBTYPES {
-            if candidate_subtype.eq_ignore_ascii_case(subtype) {
-                // We have a look at parameters
-                for (key, mut value) in parameters {
-                    match key {
-                        "charset"
-                            if !UTF8_CHARSETS.iter().any(|c| c.eq_ignore_ascii_case(value)) =>
-                        {
-                            return None; // No other charset than UTF-8 is supported
-                        }
-                        "profile" => {
-                            // We remove enclosing double quotes
-                            if value.starts_with('"') && value.ends_with('"') {
-                                value = &value[1..value.len() - 1];
-                            }
-                            if let RdfFormat::JsonLd { profile } = &mut candidate_id {
-                                for value in value.split(' ') {
-                                    if let Some(value) = JsonLdProfile::from_iri(value.trim()) {
-                                        *profile |= value;
-                                    }
-                                }
-                            }
-                        }
-                        _ => (), // We ignore
+        if parameters.is_empty() {
+            return Some(format);
+        }
+        for parameter in parameters.split(';') {
+            let (key, value) = parameter.split_once('=')?;
+            let key = key.trim();
+            let value = value.trim();
+            if key == "charset" && !UTF8_CHARSETS.iter().any(|c| c.eq_ignore_ascii_case(value)) {
+                return None;
+            }
+            if key == "profile"
+                && let Self::JsonLd { profile } = &mut format
+            {
+                let value = value
+                    .strip_prefix('"')
+                    .and_then(|value| value.strip_suffix('"'))
+                    .unwrap_or(value);
+                for value in value.split(' ') {
+                    if let Some(value) = JsonLdProfile::from_iri(value.trim()) {
+                        *profile |= value;
                     }
                 }
-                return Some(candidate_id);
             }
         }
-        None
+        Some(format)
     }
 
     /// Looks for a known format from an extension.
@@ -313,6 +298,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_media_type() {
+        let format = RdfFormat::JsonLd {
+            profile: JsonLdProfile::Streaming | JsonLdProfile::Expanded,
+        };
+        assert_eq!(
+            format.media_type(),
+            "application/ld+json;profile=\"http://www.w3.org/ns/json-ld#expanded http://www.w3.org/ns/json-ld#streaming\""
+        );
+    }
+
+    #[test]
     fn test_from_media_type() {
         assert_eq!(RdfFormat::from_media_type("foo/bar"), None);
         assert_eq!(RdfFormat::from_media_type("text/csv"), None);
@@ -335,6 +331,16 @@ mod tests {
             Some(RdfFormat::JsonLd {
                 profile: JsonLdProfileSet::empty()
             })
+        );
+        assert_eq!(
+            RdfFormat::from_media_type("application/ld+json;profile=\""),
+            Some(RdfFormat::JsonLd {
+                profile: JsonLdProfileSet::empty()
+            })
+        );
+        assert_eq!(
+            RdfFormat::from_media_type("application/ld+json;profile=\";invalid"),
+            None
         );
         assert_eq!(
             RdfFormat::from_media_type(
