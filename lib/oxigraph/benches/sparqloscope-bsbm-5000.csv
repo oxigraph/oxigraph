@@ -494,3 +494,90 @@ Total number of literals,"SELECT (COUNT(?o) AS ?count)
 WHERE { ?s ?p ?o FILTER ISLITERAL(?o) }"
 Total number of blank nodes,"SELECT (COUNT(?s) AS ?count)
 WHERE { ?s ?p ?o FILTER ISBLANK(?s) }"
+Optimizer - nested OPTIONAL,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX dc: <http://purl.org/dc/elements/1.1/>
+PREFIX bsbm: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/>
+SELECT * WHERE {
+  ?s a bsbm:ProductType .
+  OPTIONAL { ?child rdfs:subClassOf ?s }
+  OPTIONAL {
+    ?s rdfs:subClassOf ?t .
+    OPTIONAL { ?t rdfs:subClassOf ?u . OPTIONAL { ?u dc:date ?date } }
+  }
+}"
+Optimizer - LATERAL projection,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX dc: <http://purl.org/dc/elements/1.1/>
+SELECT * WHERE {
+  ?s rdfs:subClassOf ?t .
+  LATERAL { SELECT ?t ?date WHERE { ?t dc:date ?date } }
+  ?s rdfs:label ?label
+}"
+Optimizer - bound UNION,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX dc: <http://purl.org/dc/elements/1.1/>
+PREFIX bsbm_inst: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/>
+SELECT * WHERE {
+  ?key rdfs:subClassOf bsbm_inst:ProductType1 .
+  { ?s rdfs:label ?name ; rdfs:subClassOf ?key } UNION { ?key dc:date ?date }
+}"
+Optimizer - smaller hash build,"PREFIX dc: <http://purl.org/dc/elements/1.1/>
+PREFIX bsbm: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+SELECT * WHERE {
+  VALUES ?class { bsbm:ProductFeature bsbm:ProductFeature }
+  ?s ?p ?class .
+  { SELECT DISTINCT ?p WHERE { VALUES ?p { rdf:type dc:publisher dc:date } } }
+} LIMIT 1"
+Optimizer - sameTerm join,"PREFIX bsbm: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/>
+PREFIX foaf: <http://xmlns.com/foaf/0.1/>
+SELECT * WHERE {
+  ?a foaf:homepage ?homepage . ?b bsbm:country ?country .
+  FILTER(sameTerm(?a, ?b))
+}"
+Optimizer - lift nested FILTER,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX bsbm: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/>
+SELECT * WHERE {
+  { ?s a bsbm:ProductType . ?t a bsbm:ProductType . FILTER(isIRI(?s)) }
+  ?s rdfs:subClassOf ?t
+}"
+Optimizer - lift nested BIND,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX bsbm: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/>
+SELECT * WHERE {
+  { ?s a bsbm:ProductType . ?t a bsbm:ProductType . BIND(STR(?s) AS ?name) }
+  ?s rdfs:subClassOf ?t
+}"
+Optimizer - join across OPTIONAL,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX bsbm: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/>
+SELECT * WHERE {
+  ?s a bsbm:ProductType . ?t a bsbm:ProductType .
+  OPTIONAL { ?child rdfs:subClassOf ?s }
+  ?s rdfs:subClassOf ?t
+}"
+Optimizer - projected subquery,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX bsbm_inst: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/>
+SELECT * WHERE {
+  VALUES ?t { bsbm_inst:ProductType1 bsbm_inst:ProductType2 bsbm_inst:ProductType3 }
+  { SELECT ?t ?name WHERE { ?s rdfs:label ?name ; rdfs:subClassOf ?t } }
+}"
+Optimizer - IRI list,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX bsbm_inst: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/>
+SELECT * WHERE {
+  ?s rdfs:label ?name .
+  FILTER(?s IN (bsbm_inst:ProductType1, bsbm_inst:ProductType2,
+                bsbm_inst:ProductType1, bsbm_inst:ProductType3))
+}"
+Optimizer - filter on BIND,"PREFIX dc: <http://purl.org/dc/elements/1.1/>
+PREFIX bsbm: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/>
+SELECT * WHERE {
+  ?s bsbm:country ?country ; dc:date ?date .
+  BIND(STR(?country) AS ?countryString)
+  FILTER(?countryString = 'http://downlode.org/rdf/iso-3166/countries#DE')
+}"
+Optimizer - forward path,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX bsbm_inst: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/>
+SELECT * WHERE {
+  ?root rdfs:subClassOf bsbm_inst:ProductType2 . ?root rdfs:subClassOf+ ?ancestor
+}"
+Optimizer - reverse path including self,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT * WHERE {
+  ?root rdfs:label 'Thing' . ?descendant rdfs:subClassOf* ?root
+}"
