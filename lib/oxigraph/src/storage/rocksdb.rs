@@ -99,6 +99,7 @@ struct StatisticsCache {
 
 #[derive(Default)]
 struct ColumnFamilyStatistics<T> {
+    has_properties: bool,
     version: Option<u64>,
     summary: Option<T>,
 }
@@ -115,9 +116,14 @@ impl<T: Clone> ColumnFamilyStatistics<T> {
         let version = db.super_version(cf);
         if version.is_none() || self.version != version {
             let mut statistics = TableStatistics::default();
+            let mut seen = false;
             self.summary = db
-                .for_each_table_property(cf, SpoCollector::NAME, |value| statistics.merge(value))
+                .for_each_table_property(cf, SpoCollector::NAME, |value| {
+                    seen = true;
+                    statistics.merge(value)
+                })
                 .map(|()| summarize(statistics));
+            self.has_properties = seen && self.summary.is_some();
             self.version = version;
         }
         self.summary.clone()
@@ -533,7 +539,12 @@ impl RocksDbStorage {
                     tables.distinct_subjects()
                 }),
         };
-        (!summary.is_empty()).then_some(summary)
+        // An empty store before its first flush has no estimates. A live SST
+        // can also report zero after deletes, which is a usable estimate.
+        (cache.default_graph.has_properties
+            || cache.named_graphs.has_properties
+            || cache.named_graph_count.has_properties)
+            .then_some(summary)
     }
 
     pub fn compact(&self) -> Result<(), StorageError> {
@@ -2008,6 +2019,39 @@ mod tests {
         assert!(shared(&second.default_graph, &third.default_graph));
         assert!(shared(&second.named_graphs, &third.named_graphs));
         assert_eq!(third.named_graph_count, Some(2));
+        Ok(())
+    }
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn zero_after_deletes_is_an_estimate() -> Result<(), StorageError> {
+        use crate::storage::Statistic;
+        use spareval::Precision;
+        let dir = TempDir::new()?;
+        let storage = RocksDbStorage::open(dir.path())?;
+        let node = NamedNode::new_unchecked("urn:s");
+        let quad = Quad::new(
+            node.clone(),
+            node.clone(),
+            node.clone(),
+            GraphName::DefaultGraph,
+        );
+        let mut tx = storage.start_transaction()?;
+        tx.insert(quad.clone());
+        tx.commit()?;
+        storage.flush()?;
+        let mut tx = storage.start_transaction()?;
+        tx.remove(&quad);
+        tx.commit()?;
+        storage.flush()?;
+        let reader = storage.snapshot();
+        assert_eq!(
+            reader.statistics().map(|stats| stats.estimate(
+                &Statistic::Quads(None, Some(node), None, Some(GraphName::DefaultGraph)),
+                &reader
+            )),
+            Some(Precision::Inexact(0))
+        );
         Ok(())
     }
 

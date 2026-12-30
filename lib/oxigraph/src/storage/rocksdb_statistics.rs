@@ -1,6 +1,7 @@
 //! Estimates from live RocksDB tables.
 
 mod distinct;
+mod frequent;
 mod table;
 mod versions;
 
@@ -41,7 +42,8 @@ pub(super) struct RocksDbStatistics {
 pub(super) struct GraphStatistics {
     quads: u64,
     distinct_subjects: u64,
-    predicates: Option<PredicateMap<PredicateCounts>>,
+    predicates: PredicateMap<PredicateCounts>,
+    complete: bool,
 }
 
 struct ObjectFrequencies {
@@ -51,26 +53,27 @@ struct ObjectFrequencies {
 
 struct PredicateCounts {
     quads: u64,
-    subjects: u64,
-    objects: u64,
+    subjects: Option<u64>,
+    objects: Option<u64>,
     frequencies: Option<Box<ObjectFrequencies>>,
+}
+
+impl PredicateCounts {
+    const EMPTY: Self = Self {
+        quads: 0,
+        subjects: Some(0),
+        objects: Some(0),
+        frequencies: None,
+    };
 }
 
 impl GraphStatistics {
     fn counts(&self, predicate: &NamedNode) -> Option<&PredicateCounts> {
-        // An absent predicate in a complete map has zero rows.
-        static EMPTY: PredicateCounts = PredicateCounts {
-            quads: 0,
-            subjects: 0,
-            objects: 0,
-            frequencies: None,
-        };
-        Some(
-            self.predicates
-                .as_ref()?
-                .get(&StrHash::new(predicate.as_str()))
-                .unwrap_or(&EMPTY),
-        )
+        // Only a complete predicate directory can rule out an unseen IRI.
+        static EMPTY: PredicateCounts = PredicateCounts::EMPTY;
+        self.predicates
+            .get(&StrHash::new(predicate.as_str()))
+            .or(self.complete.then_some(&EMPTY))
     }
 
     fn quad_count(
@@ -99,24 +102,18 @@ impl GraphStatistics {
         }
         Some(match (subject, object) {
             (None, None) => counts.quads,
-            (Some(_), None) => counts.quads.div_ceil(counts.subjects.max(1)),
-            (None, Some(_)) => counts.quads.div_ceil(counts.objects.max(1)),
+            (Some(_), None) => counts.quads.div_ceil(counts.subjects?.max(1)),
+            (None, Some(_)) => counts.quads.div_ceil(counts.objects?.max(1)),
             // The same triple can occur in multiple named graphs.
             (Some(_), Some(_)) => counts
                 .quads
-                .div_ceil(counts.subjects.max(1))
-                .div_ceil(counts.objects.max(1)),
+                .div_ceil(counts.subjects?.max(1))
+                .div_ceil(counts.objects?.max(1)),
         })
     }
 }
 
 impl RocksDbStatistics {
-    pub fn is_empty(&self) -> bool {
-        self.named_graph_count.unwrap_or_default() == 0
-            && self.default_graph.as_ref().is_none_or(|g| g.quads == 0)
-            && self.named_graphs.as_ref().is_none_or(|g| g.quads == 0)
-    }
-
     fn graph(&self, name: Option<&GraphName>) -> Option<&GraphStatistics> {
         match name {
             Some(GraphName::DefaultGraph) => self.default_graph.as_deref(),
@@ -146,19 +143,19 @@ impl RocksDbStatistics {
             }
             Statistic::DistinctSubjects(predicate, graph) => {
                 self.graph(graph.as_ref()).and_then(|g| {
-                    Some(if let Some(p) = predicate {
+                    if let Some(p) = predicate {
                         g.counts(p)?.subjects
                     } else {
-                        g.distinct_subjects
-                    })
+                        Some(g.distinct_subjects)
+                    }
                 })
             }
             Statistic::DistinctObjects(predicate, graph) => self
                 .graph(graph.as_ref())
-                .and_then(|g| Some(g.counts(predicate.as_ref()?)?.objects)),
+                .and_then(|g| g.counts(predicate.as_ref()?)?.objects),
             Statistic::DistinctPredicates(graph) => self
                 .graph(graph.as_ref())
-                .and_then(|g| Some(g.predicates.as_ref()?.len() as u64)),
+                .and_then(|g| g.complete.then_some(g.predicates.len() as u64)),
             Statistic::NamedGraphs => self.named_graph_count,
         };
         count.map_or(Precision::Absent, Precision::Inexact)
@@ -189,6 +186,13 @@ fn read_count(input: &mut &[u8]) -> Option<u64> {
 
 fn read_hash(input: &mut &[u8]) -> Option<u64> {
     Some(u64::from_be_bytes(input.split_off(..8)?.try_into().ok()?))
+}
+
+// Round sampled estimates to the nearest row so a small sampling error
+// does not turn a single-row lookup into two.
+fn scale(count: u64, numerator: u64, denominator: u64) -> u64 {
+    let scaled = u128::from(count) * u128::from(numerator) + u128::from(denominator / 2);
+    u64::try_from(scaled / u128::from(denominator)).unwrap()
 }
 
 #[cfg(test)]

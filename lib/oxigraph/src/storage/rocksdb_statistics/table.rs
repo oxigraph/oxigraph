@@ -3,13 +3,16 @@
 //! includes empty graphs and may contain the same graph in many bulk loads.
 
 use super::distinct::Distinct;
+use super::frequent::Frequent;
 use super::versions::Versions;
 use super::{
     GraphStatistics, PredicateCounts, PredicateMap, read_count, read_predicate, write_count,
 };
 
-use crate::storage::binary_encoder::{TYPE_NAMED_NODE_ID, TermReader, WRITTEN_NODE_SIZE};
+use crate::storage::binary_encoder::{TermReader, WRITTEN_NODE_SIZE};
+use crate::storage::numeric_encoder::StrHash;
 use crate::storage::rocksdb_wrapper::TablePropertyCollector;
+use rustc_hash::FxHashSet;
 use std::ffi::CStr;
 
 // Version of the SST property, independent of the store format.
@@ -23,8 +26,8 @@ struct Counts<P = PredicateStatistics> {
     quads: u64,
     subjects: Distinct,
     versions: Versions,
-    // None means at least one table omitted the section. An empty map means zero.
-    predicates: Option<PredicateMap<P>>,
+    predicates: PredicateMap<P>,
+    complete: bool,
 }
 
 impl<P> Default for Counts<P> {
@@ -33,35 +36,52 @@ impl<P> Default for Counts<P> {
             quads: 0,
             subjects: Distinct::default(),
             versions: Versions::default(),
-            predicates: Some(PredicateMap::default()),
+            predicates: PredicateMap::default(),
+            complete: true,
+        }
+    }
+}
+
+struct PredicateStatistics {
+    quads: u64,
+    subject_count: u64,
+    sketches: Option<Sketches>,
+}
+
+impl Default for PredicateStatistics {
+    fn default() -> Self {
+        Self {
+            quads: 0,
+            subject_count: 0,
+            sketches: Some(Sketches::default()),
         }
     }
 }
 
 #[derive(Default)]
-struct PredicateStatistics {
-    quads: u64,
-    subject_count: u64,
-    subject_sketch: Distinct,
+struct Sketches {
+    subjects: Distinct,
     objects: Distinct,
+    frequent: Frequent,
 }
 
 impl PredicateStatistics {
-    fn subjects(&self, disjoint: bool) -> u64 {
+    fn subjects(&self, disjoint: bool) -> Option<u64> {
         if disjoint {
-            return self.subject_count;
+            return Some(self.subject_count);
         }
-        let estimate = self.subject_sketch.count().min(self.subject_count);
+        let sketch = &self.sketches.as_ref()?.subjects;
+        let estimate = sketch.count().min(self.subject_count);
         // If every table has one row per subject, a small sketch undercount
         // would double the estimated lookup cost. Allow roughly two standard
         // errors (1.04 / sqrt(512) each), but respect exact small sets.
         if self.subject_count == self.quads
-            && matches!(self.subject_sketch, Distinct::HyperLogLog(_))
+            && matches!(sketch, Distinct::HyperLogLog(_))
             && self.quads - estimate <= self.quads / 10
         {
-            self.quads
+            Some(self.quads)
         } else {
-            estimate
+            Some(estimate)
         }
     }
 }
@@ -76,11 +96,17 @@ pub(in crate::storage) struct TableCollector<const SPOG: bool> {
     counts: Option<Counts<usize>>,
     // Keep an index into the vector so repeated pairs require no map lookup.
     predicates: Vec<PredicateStatistics>,
-    predicate_index: usize,
     subject_hash: u64,
-    pair_hash: u64,
-    range: Option<KeyRange>,
+    pair: Option<CachedPair>,
     bytes: Vec<u8>,
+}
+
+struct CachedPair {
+    first: Vec<u8>,
+    last: Vec<u8>,
+    hash: u64,
+    predicate: StrHash,
+    index: Option<usize>,
 }
 
 impl<const SPOG: bool> Default for TableCollector<SPOG> {
@@ -88,10 +114,8 @@ impl<const SPOG: bool> Default for TableCollector<SPOG> {
         Self {
             counts: Some(Counts::default()),
             predicates: Vec::new(),
-            predicate_index: 0,
             subject_hash: 0,
-            pair_hash: 0,
-            range: None,
+            pair: None,
             bytes: Vec::new(),
         }
     }
@@ -104,71 +128,80 @@ fn combine(prefix: u64, term: u64) -> u64 {
 }
 
 impl<const SPOG: bool> TableCollector<SPOG> {
-    fn record_pair(&mut self, pair: &[u8], mut predicate: &[u8], pair_hash: u64) -> Option<()> {
+    fn index(&mut self, predicate: StrHash) -> Option<usize> {
         let stats = self.counts.as_mut()?;
-        self.pair_hash = pair_hash;
-        let predicate = read_predicate(&mut predicate)?;
-        if let Some(predicates) = &mut stats.predicates {
-            self.predicate_index = *predicates.entry(predicate).or_insert_with(|| {
-                self.predicates.push(PredicateStatistics::default());
-                self.predicates.len() - 1
-            });
-            if predicates.len() > MAX_ENTRIES {
-                stats.predicates = None;
-                self.predicates = Vec::new();
-            } else {
-                let counts = &mut self.predicates[self.predicate_index];
-                counts.subject_count += 1;
-                counts.subject_sketch.insert(self.subject_hash);
+        let next = self.predicates.len();
+        if next == MAX_ENTRIES {
+            let index = stats.predicates.get(&predicate).copied();
+            if index.is_none() {
+                stats.complete = false;
             }
+            return index;
         }
-
-        let (_, last) = self
-            .range
-            .get_or_insert_with(|| (pair.to_vec(), Vec::new()));
-        pair.clone_into(last);
-        Some(())
+        Some(*stats.predicates.entry(predicate).or_insert_with(|| {
+            self.predicates.push(PredicateStatistics::default());
+            next
+        }))
     }
 
     fn add(&mut self, key: &[u8], is_put: bool, sequence: u64) -> Option<()> {
         let stats = self.counts.as_mut()?;
         // SPO order groups each subject and each (subject, predicate) pair.
-        let last = self.range.as_ref().map(|(_, last)| last.as_slice());
-        let subject_len = last.map_or(0, |pair| pair.len() - WRITTEN_NODE_SIZE);
-
-        let (pair_hash, tail, mut object) = if let Some(input) =
-            last.and_then(|pair| key.strip_prefix(pair))
+        let last = self.pair.as_ref();
+        let (pair_hash, index, predicate, mut object) = if let Some(pair) = last
+            && let Some(input) = key.strip_prefix(pair.last.as_slice())
         {
-            (self.pair_hash, &key[subject_len..], input)
+            (pair.hash, pair.index, pair.predicate, input)
         } else {
-            // Deletes participate only in sampling. Only a put updates the cached
-            // subject and predicate, so the first put still counts the pair.
-            let (subject, tail) =
-                if let Some(rest) = last.and_then(|pair| key.strip_prefix(&pair[..subject_len])) {
-                    (self.subject_hash, rest)
-                } else {
-                    let mut tail = key;
-                    tail.read_term().ok()?;
-                    let len = key.len() - tail.len();
-                    let hash = Distinct::hash(&key[..len]);
-                    if is_put {
-                        stats.subjects.insert(hash);
-                        self.subject_hash = hash;
-                    }
-                    if tail.is_empty() {
-                        return stats.versions.add(hash, 0, is_put, sequence, tail);
-                    }
-                    (hash, tail)
-                };
+            // Only a put updates the cached pair and its subject count.
+            let (subject, tail) = if let Some(rest) = last.and_then(|pair| {
+                key.strip_prefix(&pair.last[..pair.last.len() - WRITTEN_NODE_SIZE])
+            }) {
+                (self.subject_hash, rest)
+            } else {
+                let mut tail = key;
+                tail.read_term().ok()?;
+                let len = key.len() - tail.len();
+                let hash = Distinct::hash(&key[..len]);
+                if is_put {
+                    stats.subjects.insert(hash);
+                    self.subject_hash = hash;
+                }
+                if tail.is_empty() {
+                    return stats.versions.add(hash, is_put, sequence, None);
+                }
+                (hash, tail)
+            };
             let (predicate, object) = tail.split_first_chunk::<WRITTEN_NODE_SIZE>()?;
             let pair_hash = combine(subject, Distinct::hash(predicate));
+            let predicate = read_predicate(&mut predicate.as_slice())?;
+            let index = self.index(predicate);
             if is_put {
-                self.record_pair(&key[..key.len() - object.len()], predicate, pair_hash)?;
+                if let Some(i) = index {
+                    let counts = &mut self.predicates[i];
+                    counts.subject_count += 1;
+                    counts.sketches.as_mut()?.subjects.insert(self.subject_hash);
+                }
+                let pair = &key[..key.len() - object.len()];
+                if let Some(cached) = &mut self.pair {
+                    pair.clone_into(&mut cached.last);
+                    cached.hash = pair_hash;
+                    cached.predicate = predicate;
+                    cached.index = index;
+                } else {
+                    self.pair = Some(CachedPair {
+                        first: pair.to_vec(),
+                        last: pair.to_vec(),
+                        hash: pair_hash,
+                        predicate,
+                        index,
+                    });
+                }
             }
-            (pair_hash, tail, object)
+            (pair_hash, index, predicate, object)
         };
 
-        // Graph names have fixed width. Only rdf:type needs the decoded object.
+        // Graph names have fixed width.
         let graph = if SPOG {
             let (value, graph) = object.split_last_chunk::<WRITTEN_NODE_SIZE>()?;
             object = value;
@@ -187,15 +220,18 @@ impl<const SPOG: bool> TableCollector<SPOG> {
         let stats = self.counts.as_mut()?;
         stats
             .versions
-            .add(hash, object_hash, is_put, sequence, tail)?;
-        if !is_put {
-            return Some(());
+            .add(hash, is_put, sequence, Some(predicate))?;
+        if is_put {
+            stats.quads += 1;
         }
-        stats.quads += 1;
-        if stats.predicates.is_some() {
-            let counts = &mut self.predicates[self.predicate_index];
-            counts.quads += 1;
-            counts.objects.insert(object_hash);
+        if let Some(index) = index {
+            let counts = &mut self.predicates[index];
+            let sketches = counts.sketches.as_mut()?;
+            sketches.frequent.add(object_hash, is_put);
+            if is_put {
+                counts.quads += 1;
+                sketches.objects.insert(object_hash);
+            }
         }
         Some(())
     }
@@ -217,35 +253,51 @@ impl<const SPOG: bool> TablePropertyCollector for TableCollector<SPOG> {
         bytes.push(PROPERTY_VERSION);
         write_count(bytes, stats.quads);
         stats.subjects.encode(bytes);
-        // The fixed-size sample always fits. Only the predicate section
-        // can exceed the property budget. u32::MAX marks an omitted section.
         let header = bytes.len();
-        bytes.extend([0xff; 6]);
+        bytes.extend([0; 2]);
         stats.versions.encode(bytes);
-        let sample_len = u16::try_from(bytes.len() - header - 6).unwrap();
+        let sample_len = u16::try_from(bytes.len() - header - 2).unwrap();
         bytes[header..header + 2].copy_from_slice(&sample_len.to_be_bytes());
-        let start = bytes.len();
-        if let Some(predicates) = stats.predicates {
-            if let Some((first, last)) = &self.range {
-                bytes.extend_from_slice(first);
-                bytes.extend_from_slice(last);
-            }
-            for (predicate, index) in predicates {
-                let counts = &self.predicates[index];
-                bytes.push(TYPE_NAMED_NODE_ID);
-                bytes.extend(predicate.to_be_bytes());
-                write_count(bytes, counts.quads);
-                write_count(bytes, counts.subject_count);
-                counts.subject_sketch.encode(bytes);
-                counts.objects.encode(bytes);
-                if bytes.len() > MAX_PROPERTY_BYTES {
-                    bytes.truncate(start);
-                    return Some(bytes);
-                }
-            }
-            let len = u32::try_from(bytes.len() - start).unwrap();
-            bytes[header + 2..header + 6].copy_from_slice(&len.to_be_bytes());
+        if let Some(pair) = &self.pair {
+            bytes.extend_from_slice(&pair.first);
+            bytes.extend_from_slice(&pair.last);
         }
+
+        // Even at MAX_ENTRIES the directory fits: 16 bytes for the IRI
+        // hash and at most two ten-byte counts per predicate. Details cover
+        // a prefix of this directory, prioritizing the busiest predicates.
+        let mut entries: Vec<_> = stats.predicates.into_iter().collect();
+        entries.sort_unstable_by_key(|&(id, index)| {
+            (
+                std::cmp::Reverse(self.predicates[index].quads),
+                id.to_be_bytes(),
+            )
+        });
+        bytes.push(u8::from(stats.complete));
+        bytes.extend(u16::try_from(entries.len()).unwrap().to_be_bytes());
+        let details = bytes.len();
+        bytes.extend([0; 2]);
+        for &(predicate, index) in &entries {
+            let counts = &self.predicates[index];
+            bytes.extend(predicate.to_be_bytes());
+            write_count(bytes, counts.quads);
+            write_count(bytes, counts.subject_count);
+        }
+        let mut written = 0_u16;
+        for (_, index) in entries {
+            let start = bytes.len();
+            let sketches = self.predicates[index].sketches.as_ref()?;
+            sketches.subjects.encode(bytes);
+            sketches
+                .frequent
+                .encode(bytes, self.predicates[index].quads, &sketches.objects);
+            if bytes.len() > MAX_PROPERTY_BYTES {
+                bytes.truncate(start);
+                break;
+            }
+            written += 1;
+        }
+        bytes[details..details + 2].copy_from_slice(&written.to_be_bytes());
         Some(bytes)
     }
 }
@@ -261,33 +313,14 @@ impl TableStatistics {
         if input.len() > MAX_PROPERTY_BYTES || *input.split_off_first()? != PROPERTY_VERSION {
             return None;
         }
-        self.counts.quads = self.counts.quads.checked_add(read_count(&mut input)?)?;
+        let quads = read_count(&mut input)?;
+        self.counts.quads = self.counts.quads.checked_add(quads)?;
         self.counts.subjects.merge(&mut input)?;
         let sample_len = u16::from_be_bytes(input.split_off(..2)?.try_into().ok()?);
-        let predicate_len = u32::from_be_bytes(input.split_off(..4)?.try_into().ok()?);
         self.counts
             .versions
             .merge(input.split_off(..usize::from(sample_len))?)?;
-        if predicate_len == u32::MAX {
-            self.counts.predicates = None;
-            self.ranges.clear();
-            return input.is_empty().then_some(());
-        }
-        if input.len() != predicate_len as usize {
-            return None;
-        }
-        if let Some(predicates) = &mut self.counts.predicates {
-            Self::merge_predicates(input, predicates, &mut self.ranges)?;
-        }
-        Some(())
-    }
-
-    fn merge_predicates(
-        mut input: &[u8],
-        predicates: &mut PredicateMap<PredicateStatistics>,
-        ranges: &mut Vec<KeyRange>,
-    ) -> Option<()> {
-        if !input.is_empty() {
+        if quads != 0 {
             let mut read_pair = || {
                 let start = input;
                 input.read_term().ok()?;
@@ -299,22 +332,68 @@ impl TableStatistics {
             if first > last {
                 return None;
             }
-            ranges.push((first, last));
+            self.ranges.push((first, last));
         }
-        while !input.is_empty() {
-            let predicate = read_predicate(&mut input)?;
-            let counts = predicates.entry(predicate).or_default();
-            let quads = read_count(&mut input)?;
+        let complete = match *input.split_off_first()? {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        let len = usize::from(u16::from_be_bytes(input.split_off(..2)?.try_into().ok()?));
+        let details = usize::from(u16::from_be_bytes(input.split_off(..2)?.try_into().ok()?));
+        if len > MAX_ENTRIES || details > len {
+            return None;
+        }
+        let mut directory = Vec::with_capacity(len);
+        let mut remaining = quads;
+        for _ in 0..len {
+            let predicate = StrHash::from_be_bytes(input.split_off(..16)?.try_into().ok()?);
+            let rows = read_count(&mut input)?;
             let subjects = read_count(&mut input)?;
-            if subjects == 0 || subjects > quads {
+            if (subjects == 0) != (rows == 0) || subjects > rows {
                 return None;
             }
-            counts.quads = counts.quads.checked_add(quads)?;
-            counts.subject_count = counts.subject_count.checked_add(subjects)?;
-            counts.subject_sketch.merge(&mut input)?;
-            counts.objects.merge(&mut input)?;
+            remaining = remaining.checked_sub(rows)?;
+            directory.push((predicate, rows, subjects));
         }
-        Some(())
+        if complete && remaining != 0 {
+            return None;
+        }
+
+        // A predicate is known only if every incomplete directory lists it.
+        let predicates = &mut self.counts.predicates;
+        if !complete {
+            let known: FxHashSet<_> = directory.iter().map(|(p, _, _)| *p).collect();
+            predicates.retain(|p, _| known.contains(p));
+        }
+        for (i, (predicate, rows, subjects)) in directory.into_iter().enumerate() {
+            let counts = if self.counts.complete {
+                Some(predicates.entry(predicate).or_default())
+            } else {
+                predicates.get_mut(&predicate)
+            };
+            let mut sketches = None;
+            if let Some(counts) = counts {
+                counts.quads = counts.quads.checked_add(rows)?;
+                counts.subject_count = counts.subject_count.checked_add(subjects)?;
+                if i < details {
+                    sketches = counts.sketches.as_mut();
+                } else {
+                    counts.sketches = None;
+                }
+            }
+            if i < details {
+                // Consume even an unusable sketch to locate the next one.
+                let mut unused = Sketches::default();
+                let sketches = sketches.unwrap_or(&mut unused);
+                sketches.subjects.merge(&mut input)?;
+                sketches
+                    .frequent
+                    .merge(&mut input, rows, &mut sketches.objects)?;
+            }
+        }
+        self.counts.complete &= complete;
+        input.is_empty().then_some(())
     }
 
     pub(in crate::storage) fn distinct_subjects(&self) -> u64 {
@@ -334,12 +413,9 @@ impl TableStatistics {
                 // A compaction can split the objects of one pair across files.
                 let mut pair = first.as_slice();
                 pair.read_term().ok()?;
-                let counts = self
-                    .counts
-                    .predicates
-                    .as_mut()?
-                    .get_mut(&read_predicate(&mut pair)?)?;
-                counts.subject_count = counts.subject_count.checked_sub(1)?;
+                if let Some(counts) = self.counts.predicates.get_mut(&read_predicate(&mut pair)?) {
+                    counts.subject_count = counts.subject_count.checked_sub(1)?;
+                }
             }
         }
         Some(())
@@ -349,35 +425,41 @@ impl TableStatistics {
         let disjoint = self.merge_subject_counts().is_some();
         let corrections = self.counts.versions.corrections();
         let quads = corrections.total.adjust(self.counts.quads);
-        let mut predicates = self.counts.predicates.map(|predicates| {
-            predicates
-                .into_iter()
-                .map(|(predicate, p)| {
-                    let quads = corrections
-                        .predicates
-                        .get(&predicate)
-                        .map_or(p.quads, |ratio| ratio.adjust(p.quads))
-                        .min(quads);
-                    (
-                        predicate,
-                        PredicateCounts {
-                            quads,
-                            subjects: p.subjects(disjoint).min(quads),
-                            objects: p.objects.count().min(quads),
-                            frequencies: None,
-                        },
-                    )
-                })
-                .filter(|(_, counts)| counts.quads > 0)
-                .collect()
-        });
-        if let Some(predicates) = &mut predicates {
-            self.counts.versions.fill_frequencies(predicates);
-        }
+        let predicates = self
+            .counts
+            .predicates
+            .into_iter()
+            .filter_map(|(predicate, p)| {
+                let live = corrections
+                    .predicates
+                    .get(&predicate)
+                    .map_or(p.quads, |ratio| ratio.adjust(p.quads))
+                    .min(quads);
+                if live == 0 {
+                    // In a partial directory an explicit zero is meaningful.
+                    return (!self.counts.complete).then_some((predicate, PredicateCounts::EMPTY));
+                }
+                let subjects = p.subjects(disjoint).map(|n| n.min(live));
+                let objects = p.sketches.as_ref().map(|s| s.objects.count().min(live));
+                let frequencies = p
+                    .sketches
+                    .and_then(|s| s.frequent.estimate(p.quads, live, objects?));
+                Some((
+                    predicate,
+                    PredicateCounts {
+                        quads: live,
+                        subjects,
+                        objects,
+                        frequencies,
+                    },
+                ))
+            })
+            .collect();
         GraphStatistics {
             quads,
             distinct_subjects: self.counts.subjects.count().min(quads),
             predicates,
+            complete: self.counts.complete,
         }
     }
 }
@@ -411,8 +493,8 @@ mod tests {
         merged.merge(collector.finish().unwrap()).unwrap();
         let graph = merged.into_graph();
         assert_eq!(graph.distinct_subjects, 1);
-        assert_eq!(graph.counts(&p).unwrap().subjects, 1);
-        assert_eq!(graph.counts(&p).unwrap().objects, 2);
+        assert_eq!(graph.counts(&p).unwrap().subjects, Some(1));
+        assert_eq!(graph.counts(&p).unwrap().objects, Some(2));
         assert_eq!(graph.counts(&p).unwrap().quads, 4);
         assert_eq!(graph.counts(&rdf::TYPE).unwrap().quads, 4);
     }
@@ -441,7 +523,7 @@ mod tests {
         }
         let graph = merged.into_graph();
         // A slight undercount would round the average up to three rows per lookup.
-        assert_eq!(graph.counts(&predicate).unwrap().subjects, 100);
+        assert_eq!(graph.counts(&predicate).unwrap().subjects, Some(100));
         assert_eq!(
             graph.quad_count(Some(&predicate.clone().into()), Some(&predicate), None),
             Some(2)
@@ -497,7 +579,7 @@ mod tests {
         let graph = merged.into_graph();
         let counts = graph.counts(&predicate).unwrap();
         assert_eq!(counts.quads, 20);
-        assert_eq!(counts.subjects, 18);
+        assert_eq!(counts.subjects, Some(18));
     }
 
     #[test]
@@ -520,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn frequent_objects_follow_live_sampled_keys() {
+    fn frequent_objects_follow_duplicates_and_deletes() {
         let predicate = rdf::TYPE;
         let p = EncodedTerm::from(&predicate);
         let object = |i| NamedNode::new_unchecked(format!("urn:o{i}"));
@@ -584,9 +666,9 @@ mod tests {
         merged.merge(collector.finish().unwrap()).unwrap();
         let graph = merged.into_graph();
         let counts = graph.counts(&predicate).unwrap();
-        assert_eq!(counts.subjects, 1);
+        assert_eq!(counts.subjects, Some(1));
         assert_eq!(counts.quads, 2);
-        assert_eq!(counts.objects, 2);
+        assert_eq!(counts.objects, Some(2));
     }
 
     #[test]
@@ -649,58 +731,123 @@ mod tests {
     }
 
     #[test]
-    fn predicate_overflow_keeps_totals() {
+    fn predicate_overflow_keeps_known_counts() {
         let term = EncodedTerm::from(&rdf::TYPE);
-        let class = NamedNode::new_unchecked("urn:class");
-        let key = encode_term_triple(&term, &term, &EncodedTerm::from(&class));
-        let mut small = SpoCollector::default();
-        small.add_user_key(
-            &encode_term_triple(
-                &EncodedTerm::from(&class),
-                &term,
-                &EncodedTerm::from(&class),
-            ),
-            true,
-            0,
+        let mut large = SpoCollector::default();
+        for i in 0..MAX_ENTRIES {
+            let predicate = EncodedTerm::from(&NamedNode::new_unchecked(format!("urn:p{i}")));
+            large.add_user_key(&encode_term_triple(&term, &predicate, &term), true, 0);
+        }
+        let missing = encode_term_triple(&term, &term, &term);
+        large.add_user_key(&missing, true, 0);
+        let known = NamedNode::new_unchecked("urn:p0");
+        let extra = encode_term_triple(
+            &term,
+            &EncodedTerm::from(&known),
+            &EncodedTerm::BooleanLiteral(true.into()),
         );
+        large.add_user_key(&extra, true, 0);
+        let mut small = SpoCollector::default();
+        small.add_user_key(&missing, true, 0);
+        let large = large.finish().unwrap();
         let small = small.finish().unwrap();
-        for objects in [1, 5] {
-            // One object hits the entry limit when rdf:type is added. Five
-            // objects per predicate exceed the byte limit before the entry limit.
-            let mut large = SpoCollector::default();
-            let size = if objects == 1 {
-                MAX_ENTRIES
-            } else {
-                MAX_ENTRIES - 1
-            };
-            for i in 0..size {
-                let predicate = EncodedTerm::from(&NamedNode::new_unchecked(format!("urn:p{i}")));
-                for j in 0..objects {
-                    let object = EncodedTerm::NumericalBlankNode {
-                        id: (j as u128).to_be_bytes(),
-                    };
-                    large.add_user_key(&encode_term_triple(&term, &predicate, &object), true, 0);
-                }
+        assert!(large.len() <= MAX_PROPERTY_BYTES);
+        for tables in [[small, large], [large, small]] {
+            let mut merged = TableStatistics::default();
+            for table in tables {
+                merged.merge(table).unwrap();
             }
-            large.add_user_key(&key, true, 0);
-            let large = large.finish().unwrap();
-            assert!(large.len() <= MAX_PROPERTY_BYTES);
-            for tables in [[small, large], [large, small]] {
-                let mut merged = TableStatistics::default();
-                for table in tables {
-                    merged.merge(table).unwrap();
-                }
-                let graph = merged.into_graph();
-                assert_eq!(graph.quads, (size * objects) as u64 + 2);
-                assert_eq!(graph.distinct_subjects, 2);
-                assert!(graph.predicates.is_none());
-                let predicate = rdf::TYPE;
-                assert_eq!(graph.quad_count(None, Some(&predicate), None), None);
-                assert_eq!(
-                    graph.quad_count(None, Some(&predicate), Some(&class.clone().into())),
-                    None
+            let graph = merged.into_graph();
+            assert_eq!(graph.quads, MAX_ENTRIES as u64 + 3);
+            assert!(!graph.complete);
+            assert_eq!(graph.quad_count(None, Some(&known), None), Some(2));
+            assert_eq!(graph.quad_count(None, Some(&rdf::TYPE), None), None);
+        }
+    }
+
+    #[test]
+    fn missing_sketches_do_not_erase_rows_or_imply_zero() {
+        let term = EncodedTerm::from(&rdf::TYPE);
+        let mut large = SpoCollector::default();
+        let mut predicates = (0..MAX_ENTRIES)
+            .map(|i| NamedNode::new_unchecked(format!("urn:p{i}")))
+            .collect::<Vec<_>>();
+        predicates.sort_unstable_by_key(|p| StrHash::new(p.as_str()).to_be_bytes());
+        let cold = predicates.last().unwrap();
+        let hot = &predicates[0];
+        for predicate in &predicates {
+            for j in 0_u128..if predicate == hot { 20 } else { 6 } {
+                let object = EncodedTerm::NumericalBlankNode {
+                    id: j.to_be_bytes(),
+                };
+                large.add_user_key(
+                    &encode_term_triple(&term, &EncodedTerm::from(predicate), &object),
+                    true,
+                    0,
                 );
             }
         }
+        let mut small = SpoCollector::default();
+        small.add_user_key(
+            &encode_term_triple(&term, &EncodedTerm::from(cold), &term),
+            true,
+            0,
+        );
+        let large = large.finish().unwrap();
+        let small = small.finish().unwrap();
+        assert!(large.len() <= MAX_PROPERTY_BYTES);
+        for tables in [[small, large], [large, small]] {
+            let mut merged = TableStatistics::default();
+            for table in tables {
+                merged.merge(table).unwrap();
+            }
+            let graph = merged.into_graph();
+            assert!(graph.complete);
+            assert_eq!(graph.predicates.len(), MAX_ENTRIES);
+            assert_eq!(graph.counts(hot).unwrap().objects, Some(20));
+            assert_eq!(graph.quad_count(None, Some(cold), None), Some(7));
+            assert_eq!(graph.counts(cold).unwrap().objects, None);
+            let value = rdf::TYPE.into();
+            assert_eq!(graph.quad_count(None, Some(cold), Some(&value)), None);
+            assert_eq!(
+                graph.quad_count(None, Some(&rdf::TYPE), Some(&value)),
+                Some(0)
+            );
+        }
+    }
+
+    #[test]
+    fn skew_in_a_rare_predicate_survives_busy_tables() {
+        let predicate = NamedNode::new_unchecked("urn:rare");
+        let common = NamedNode::new_unchecked("urn:common");
+        let mut merged = TableStatistics::default();
+        for batch in 0..2 {
+            let mut collector = SpoCollector::default();
+            for i in 0..10_000_u128 {
+                let subject = EncodedTerm::NumericalBlankNode {
+                    id: (batch * 10_000 + i).to_be_bytes(),
+                };
+                let (p, object) = if i < 80 {
+                    (predicate.clone(), EncodedTerm::from(&common))
+                } else if i < 100 {
+                    (predicate.clone(), subject.clone())
+                } else {
+                    (rdf::TYPE, subject.clone())
+                };
+                collector.add_user_key(
+                    &encode_term_triple(&subject, &EncodedTerm::from(&p), &object),
+                    true,
+                    0,
+                );
+            }
+            merged.merge(collector.finish().unwrap()).unwrap();
+        }
+        // Force the limiting case where no keys survive version sampling.
+        merged.counts.versions = Versions::default();
+        let graph = merged.into_graph();
+        let estimate = graph
+            .quad_count(None, Some(&predicate), Some(&common.into()))
+            .unwrap();
+        assert!((150..=160).contains(&estimate));
     }
 }
