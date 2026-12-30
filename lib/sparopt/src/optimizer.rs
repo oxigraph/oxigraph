@@ -3315,6 +3315,23 @@ fn hash_join(
     )
 }
 
+fn quad_statistics_scope<'a>(
+    predicate: &'a NamedNodePattern,
+    graph_name: Option<&NamedNodePattern>,
+) -> (Option<&'a NamedNode>, Option<GraphName>) {
+    let predicate_constant = if let NamedNodePattern::NamedNode(predicate) = predicate {
+        Some(predicate)
+    } else {
+        None
+    };
+    let graph_name_constant = match graph_name {
+        None => Some(GraphName::DefaultGraph),
+        Some(NamedNodePattern::NamedNode(graph_name)) => Some(graph_name.clone().into()),
+        Some(NamedNodePattern::Variable(_)) => None,
+    };
+    (predicate_constant, graph_name_constant)
+}
+
 fn estimate_quad_pattern_size_from_statistics(
     subject: &TermPattern,
     predicate: &NamedNodePattern,
@@ -3324,17 +3341,8 @@ fn estimate_quad_pattern_size_from_statistics(
     statistics: &(impl Statistics + ?Sized),
 ) -> Option<u64> {
     let subject_constant = term_pattern_constant(subject);
-    let predicate_constant = if let NamedNodePattern::NamedNode(predicate) = predicate {
-        Some(predicate)
-    } else {
-        None
-    };
     let object_constant = term_pattern_constant(object);
-    let graph_name_constant = match graph_name {
-        None => Some(GraphName::DefaultGraph),
-        Some(NamedNodePattern::NamedNode(graph_name)) => Some(graph_name.clone().into()),
-        Some(NamedNodePattern::Variable(_)) => None,
-    };
+    let (predicate_constant, graph_name_constant) = quad_statistics_scope(predicate, graph_name);
     let mut size = statistics
         .quad_count(
             subject_constant.as_ref(),

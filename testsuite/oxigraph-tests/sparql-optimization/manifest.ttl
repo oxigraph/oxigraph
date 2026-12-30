@@ -889,7 +889,7 @@
     mf:result <values_predicate_join_cost_output.rq> .
 
 :join_enumeration rdf:type ox:QueryOptimizationTest ;
-    mf:name "Join enumeration compares the total cost beyond the smallest starting operand" ;
+    mf:name "Distinct subject counts favor joining p with q before r" ;
     mf:action [ qt:query <join_enumeration_input.rq> ; qt:data <join_enumeration.ttl> ] ;
     mf:result <join_enumeration_output.rq> .
 

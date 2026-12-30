@@ -7,6 +7,8 @@ use super::{
 use crate::algebra::QueryExpression;
 use crate::statistics::Statistics;
 use crate::type_inference::VariableTypes;
+use oxrdf::Variable;
+use spargebra::term::{NamedNodePattern, TermPattern};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
@@ -68,6 +70,57 @@ fn enumerate_pairs(
     Some(())
 }
 
+fn distinct_count(
+    operand: &QueryExpression,
+    variable: &Variable,
+    statistics: &(impl Statistics + ?Sized),
+) -> Option<u64> {
+    let QueryExpression::QuadPattern {
+        subject,
+        predicate,
+        object,
+        graph_name,
+    } = operand
+    else {
+        return None;
+    };
+    let (property, graph) = super::quad_statistics_scope(predicate, graph_name.as_ref());
+    if matches!(subject, TermPattern::Variable(v) if v == variable) {
+        statistics
+            .distinct_subject_count(property, graph.as_ref())
+            .value()
+    } else if matches!(object, TermPattern::Variable(v) if v == variable) {
+        statistics
+            .distinct_object_count(property, graph.as_ref())
+            .value()
+    } else if matches!(predicate, NamedNodePattern::Variable(v) if v == variable) {
+        statistics.distinct_predicate_count(graph.as_ref()).value()
+    } else if matches!(graph_name, Some(NamedNodePattern::Variable(v)) if v == variable) {
+        statistics.named_graph_count().value()
+    } else {
+        None
+    }
+}
+
+// Distinct values of one shared variable, indexed by operand subset.
+struct DistinctCounts(Vec<Option<u64>>);
+
+impl DistinctCounts {
+    fn join_rows(&self, left: usize, right: usize, left_rows: u64, right_rows: u64) -> Option<u64> {
+        let divisor = self.0[left]?.max(self.0[right]?).max(1);
+        let rows = (u128::from(left_rows) * u128::from(right_rows)).div_ceil(u128::from(divisor));
+        Some(rows.try_into().unwrap_or(u64::MAX))
+    }
+
+    fn propagate(&mut self, left: usize, right: usize, rows: u64) {
+        self.0[left | right] = self.0[left]
+            .into_iter()
+            .chain(self.0[right])
+            .min()
+            .map(|n| n.min(rows));
+    }
+}
+
 #[derive(Clone, Copy)]
 struct SubsetPlan {
     estimate: Estimate,
@@ -81,11 +134,16 @@ impl SubsetPlan {
     // Keep only the split and algorithm until the winning tree is known.
     fn record(
         best: &mut [Option<Self>],
+        distinct: &mut [DistinctCounts],
         left: usize,
         right: usize,
         mut estimate: Estimate,
         use_for_loop: bool,
+        logical_rows: Option<u64>,
     ) {
+        if let Some(rows) = logical_rows {
+            estimate.rows = rows;
+        }
         let subset = left | right;
         // Lookup costs already include their matches. Build and probe only
         // count inputs, so charge for the intermediate rows a hash join
@@ -106,6 +164,9 @@ impl SubsetPlan {
             (estimate.cost, order, right.count_ones())
                 < (plan.estimate.cost, plan.order, plan.right.count_ones())
         }) {
+            for counts in distinct {
+                counts.propagate(left, right, estimate.rows);
+            }
             best[subset] = Some(Self {
                 estimate,
                 order,
@@ -240,11 +301,24 @@ pub(super) fn search(
             }
         }
     }
-    let keys = providers
-        .into_values()
-        .filter(|mask| !mask.is_power_of_two())
-        .collect::<Vec<_>>();
     let mut best = vec![None; 1 << component.len()];
+    let mut keys = Vec::new();
+    let mut distinct = Vec::new();
+    for (variable, mask) in providers {
+        if mask.is_power_of_two() {
+            continue;
+        }
+        keys.push(mask);
+        let mut counts = vec![None; best.len()];
+        for (i, &id) in component.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                counts[1 << i] =
+                    distinct_count(&search.operands[id], variable, search.reorderer.statistics)
+                        .map(|n| n.min(search.estimates[id].rows));
+            }
+        }
+        distinct.push(DistinctCounts(counts));
+    }
     let mut lookups = Vec::with_capacity(component.len());
     for (i, &id) in component.iter().enumerate() {
         let mut order = [0; MAX_DP_OPERANDS];
@@ -282,13 +356,8 @@ pub(super) fn search(
         if !first.estimate.is_data_based || !second.estimate.is_data_based {
             return None;
         }
-        // Each variable contributes one key even if several operands
-        // on either side bind it.
-        let key_count = keys
-            .iter()
-            .filter(|&&key| key & a != 0 && key & b != 0)
-            .count();
-        if !a.is_power_of_two() && !b.is_power_of_two() {
+        let bushy = !a.is_power_of_two() && !b.is_power_of_two();
+        if bushy {
             // Build and probe give a lower bound before counting output rows.
             let cost = first
                 .estimate
@@ -297,13 +366,36 @@ pub(super) fn search(
             if best[a | b].is_some_and(|old| old.estimate.cost < cost) {
                 return Some(());
             }
+        }
+        // Each variable contributes one key even if several operands
+        // on either side bind it.
+        let mut shared = keys
+            .iter()
+            .enumerate()
+            .filter(|&(_, key)| key & a != 0 && key & b != 0);
+        let (key, _) = shared.next()?;
+        let key_count = 1 + shared.count();
+        let logical_rows = if key_count == 1 {
+            distinct[key].join_rows(a, b, first.estimate.rows, second.estimate.rows)
+        } else {
+            None
+        };
+        if bushy {
             let (left, right) = if first.order < second.order {
                 (a, b)
             } else {
                 (b, a)
             };
             let estimate = first.estimate.hash_join(second.estimate, key_count);
-            SubsetPlan::record(&mut best, left, right, estimate, false);
+            SubsetPlan::record(
+                &mut best,
+                &mut distinct,
+                left,
+                right,
+                estimate,
+                false,
+                logical_rows,
+            );
             return Some(());
         }
         // A single operand can also be an indexed lookup. Try both
@@ -324,7 +416,15 @@ pub(super) fn search(
                     outer
                         .estimate
                         .join(inner.estimate, key_count, bound, left_is_values)?;
-                SubsetPlan::record(&mut best, left, right, estimate, use_for_loop);
+                SubsetPlan::record(
+                    &mut best,
+                    &mut distinct,
+                    left,
+                    right,
+                    estimate,
+                    use_for_loop,
+                    logical_rows,
+                );
             }
         }
         Some(())
@@ -334,8 +434,28 @@ pub(super) fn search(
 
 #[cfg(test)]
 mod tests {
-    use super::enumerate_pairs;
+    use super::{DistinctCounts, enumerate_pairs};
     use std::collections::BTreeSet;
+
+    #[test]
+    fn intermediate_distinct_counts() {
+        let mut x = DistinctCounts(vec![None, Some(8), Some(2), None, Some(1)]);
+        let mut y = DistinctCounts(vec![None, Some(10), None, None, Some(3)]);
+        assert_eq!(y.join_rows(1, 2, 10, 4), None);
+        let rows = x.join_rows(1, 2, 10, 4).unwrap();
+        assert_eq!(rows, 5);
+        x.propagate(1, 2, rows);
+        y.propagate(1, 2, rows);
+        assert_eq!(x.join_rows(3, 4, rows, 3), Some(8));
+        assert_eq!(y.join_rows(3, 4, rows, 3), Some(3));
+    }
+
+    #[test]
+    fn distinct_join_rows_avoid_overflow() {
+        let counts = DistinctCounts(vec![None, Some(u64::MAX), Some(1)]);
+        assert_eq!(counts.join_rows(1, 2, u64::MAX, 2), Some(2));
+        assert_eq!(counts.join_rows(2, 1, 2, u64::MAX), Some(2));
+    }
 
     #[test]
     fn connected_pairs_are_unique_and_bottom_up() {

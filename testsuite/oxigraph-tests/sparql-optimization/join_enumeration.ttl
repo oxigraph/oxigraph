@@ -1,7 +1,7 @@
 @prefix ex: <http://example.com/> .
 
 # Counts: p = 2, q = 3, r = 4. Distinct subjects: p = 1, q = 3, r = 1.
-# Starting with p, the greedy p-q-r order costs 16; p-r-q costs 14.
+# Joining p with q first yields two rows. Joining p with r first yields eight.
 ex:s0 ex:p 0, 1 ;
     ex:q 0 ;
     ex:r 0, 1, 2, 3 .
