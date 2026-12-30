@@ -397,11 +397,13 @@ impl TableStatistics {
     // rows when a sketch slightly underestimates the number of subjects.
     fn merge_subject_counts(&mut self) -> Option<()> {
         self.ranges.sort_unstable();
+        let mut disjoint = true;
         for [(_, last), (first, _)] in self.ranges.array_windows() {
             if last > first {
-                return None; // Overlapping tables require the merged sketches.
-            }
-            if last == first {
+                // Use the sketches, but keep looking for split pairs. Each
+                // known duplicate tightens the upper bound on distinct subjects.
+                disjoint = false;
+            } else if last == first {
                 // A compaction can split the objects of one pair across files.
                 let mut pair = first.as_slice();
                 pair.read_term().ok()?;
@@ -410,7 +412,7 @@ impl TableStatistics {
                 }
             }
         }
-        Some(())
+        disjoint.then_some(())
     }
 
     pub(in crate::storage) fn into_graph(mut self) -> GraphStatistics {
@@ -551,6 +553,45 @@ mod tests {
             assert_eq!(
                 graph.quad_count(Some(&predicate.clone().into()), Some(&predicate), None),
                 Some(if extra_object { 2 } else { 1 })
+            );
+        }
+    }
+
+    #[test]
+    fn split_pair_before_or_after_an_overlap() {
+        let predicate = NamedNode::new_unchecked("urn:p");
+        let p = EncodedTerm::from(&predicate);
+        // Subject 50 has two objects split across SSTs. Interleave two
+        // other SSTs on either side of that boundary, keeping the data fixed.
+        for overlap in [0..24, 76..100] {
+            let mut collectors: [SpoCollector; 4] =
+                std::array::from_fn(|_| SpoCollector::default());
+            for i in 0..100_u128 {
+                let subject = EncodedTerm::NumericalBlankNode {
+                    id: i.to_be_bytes(),
+                };
+                let part = if overlap.contains(&i) {
+                    2 + usize::from(i % 2 == 1)
+                } else {
+                    usize::from(i > 50)
+                };
+                collectors[part].add_user_key(&encode_term_triple(&subject, &p, &p), true, 0);
+                if i == 50 {
+                    collectors[1].add_user_key(
+                        &encode_term_triple(&subject, &p, &subject),
+                        true,
+                        0,
+                    );
+                }
+            }
+            let mut merged = TableStatistics::default();
+            for mut collector in collectors {
+                merged.merge(collector.finish().unwrap()).unwrap();
+            }
+            let graph = merged.into_graph();
+            assert_eq!(
+                graph.quad_count(Some(&predicate.clone().into()), Some(&predicate), None),
+                Some(2)
             );
         }
     }
