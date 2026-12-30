@@ -1,0 +1,2 @@
+SELECT (COUNT(*) AS ?n) (COUNT(DISTINCT *) AS ?d)
+WHERE { ?v (^<urn:p>/<urn:q>) ?end }
