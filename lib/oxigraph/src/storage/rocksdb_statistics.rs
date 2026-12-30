@@ -6,7 +6,6 @@ mod versions;
 
 pub(super) use table::{SpoCollector, SpogCollector, TableStatistics};
 
-use crate::model::vocab::rdf;
 use crate::model::{GraphName, NamedNode, Term};
 use crate::storage::Statistic;
 use crate::storage::binary_encoder::{TYPE_NAMED_NODE_ID, encode_term};
@@ -17,10 +16,9 @@ use rustc_hash::FxHashMap;
 use spareval::Precision;
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 type PredicateMap<T> = HashMap<StrHash, T, BuildHasherDefault<StrHashHasher>>;
-static RDF_TYPE: LazyLock<StrHash> = LazyLock::new(|| StrHash::new(rdf::TYPE.as_str()));
 
 fn read_predicate(input: &mut &[u8]) -> Option<StrHash> {
     if *input.split_off_first()? != TYPE_NAMED_NODE_ID {
@@ -44,7 +42,6 @@ pub(super) struct GraphStatistics {
     quads: u64,
     distinct_subjects: u64,
     predicates: Option<PredicateMap<PredicateCounts>>,
-    classes: Option<FxHashMap<EncodedTerm, u64>>,
 }
 
 struct ObjectFrequencies {
@@ -89,13 +86,6 @@ impl GraphStatistics {
                 _ => None,
             };
         };
-        if *predicate == rdf::TYPE
-            && subject.is_none()
-            && let Some(class) = object
-            && let Some(classes) = &self.classes
-        {
-            return Some(classes.get(&EncodedTerm::from(class)).copied().unwrap_or(0));
-        }
         let counts = self.counts(predicate)?;
         if let (None, Some(object), Some(frequencies)) = (subject, object, &counts.frequencies) {
             let hash = Distinct::hash(&encode_term(&EncodedTerm::from(object)));

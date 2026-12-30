@@ -2,11 +2,10 @@
 //! winning key survives sampling, regardless of how SSTs are partitioned.
 
 use super::{
-    ObjectFrequencies, PredicateCounts, PredicateMap, RDF_TYPE, read_count, read_hash,
-    read_predicate, write_count,
+    ObjectFrequencies, PredicateCounts, PredicateMap, read_count, read_hash, read_predicate,
+    write_count,
 };
-use crate::storage::binary_encoder::{TermReader, write_term};
-use crate::storage::numeric_encoder::{EncodedTerm, StrHash};
+use crate::storage::numeric_encoder::StrHash;
 use rustc_hash::FxHashMap;
 
 const SAMPLE_SIZE: usize = 128;
@@ -33,7 +32,6 @@ struct Entry {
 
 enum SampledKey {
     Graph,
-    Type(EncodedTerm),
     Triple {
         predicate: StrHash,
         object_hash: u64,
@@ -56,15 +54,10 @@ impl Versions {
             if tail.is_empty() {
                 return Some(SampledKey::Graph);
             }
-            let predicate = read_predicate(&mut tail)?;
-            if predicate == *RDF_TYPE {
-                Some(SampledKey::Type(tail.read_term().ok()?))
-            } else {
-                Some(SampledKey::Triple {
-                    predicate,
-                    object_hash,
-                })
-            }
+            Some(SampledKey::Triple {
+                predicate: read_predicate(&mut tail)?,
+                object_hash,
+            })
         })
     }
 
@@ -95,7 +88,7 @@ impl Versions {
         Some(())
     }
 
-    // Tags 0 and 1 denote graphs and rdf:type. Other tags index predicates
+    // Tag 0 denotes graphs. Other tags index predicates
     // in order of first use. At most SAMPLE_SIZE predicates can occur.
     pub(super) fn encode(&self, bytes: &mut Vec<u8>) {
         let mut predicates = PredicateMap::default();
@@ -105,15 +98,11 @@ impl Versions {
             write_count(bytes, entry.puts);
             match &entry.key {
                 SampledKey::Graph => bytes.push(0),
-                SampledKey::Type(class) => {
-                    bytes.push(1);
-                    write_term(bytes, class);
-                }
                 SampledKey::Triple {
                     predicate,
                     object_hash,
                 } => {
-                    let next = u8::try_from(predicates.len() + 2).unwrap();
+                    let next = u8::try_from(predicates.len() + 1).unwrap();
                     let tag = *predicates.entry(*predicate).or_insert(next);
                     bytes.push(tag);
                     if tag == next {
@@ -136,9 +125,8 @@ impl Versions {
             }
             let key = match *input.split_off_first()? {
                 0 => SampledKey::Graph,
-                1 => SampledKey::Type(input.read_term().ok()?),
                 tag => {
-                    let index = usize::from(tag - 2);
+                    let index = usize::from(tag - 1);
                     if index == predicates.len() {
                         predicates.push(StrHash::from_be_bytes(
                             input.split_off(..16)?.try_into().ok()?,
@@ -159,7 +147,7 @@ impl Versions {
         if predicates.is_empty() {
             return;
         }
-        // Only live keys contribute. rdf:type already has its own class counts.
+        // Only live keys contribute.
         let mut sample = Vec::with_capacity(SAMPLE_SIZE);
         for entry in self.entries.iter().flatten() {
             if entry.latest & 1 != 0
@@ -185,26 +173,37 @@ impl Versions {
                 continue;
             }
             let expected = size.div_ceil(counts.objects);
+            let runs = || group.chunk_by(|a, b| a.1 == b.1);
+            // When one value takes at least half the sample, four hits in
+            // the remaining half give stronger evidence of a second heavy hitter.
+            let min_hits = if runs().any(|run| run.len() * 2 >= group.len()) {
+                4
+            } else {
+                5
+            };
             let mut frequent = FxHashMap::default();
-            let mut remaining = counts.quads;
-            let mut distinct = counts.objects;
-            for run in group.chunk_by(|a, b| a.1 == b.1) {
+            let mut total_hits = 0;
+            for run in runs() {
                 let hits = run.len() as u64;
-                // Require repeated observations well above the uniform expectation
-                // (roughly three standard deviations for a small probability).
-                if hits < 5 || hits.saturating_sub(expected).pow(2) < 9 * expected {
+                // Require roughly three standard deviations above uniform.
+                if hits < min_hits || hits.saturating_sub(expected).pow(2) < 9 * expected {
                     continue;
                 }
-                // Reserve at least one row for each remaining distinct object.
-                distinct -= 1;
-                let rows = scale(counts.quads, hits, size).min(remaining - distinct);
-                frequent.insert(run[0].1, rows);
-                remaining -= rows;
+                frequent.insert(run[0].1, hits);
+                total_hits += hits;
             }
             if !frequent.is_empty() {
+                // Reserve one row per other distinct object. If sampling
+                // overstates the frequent values, scale them down together
+                // so their estimates do not depend on hash order.
+                let distinct = counts.objects - frequent.len() as u64;
+                let rows = scale(counts.quads, total_hits, size).min(counts.quads - distinct);
+                for hits in frequent.values_mut() {
+                    *hits = scale(rows, *hits, total_hits).max(1);
+                }
                 counts.frequencies = Some(Box::new(ObjectFrequencies {
                     frequent,
-                    other: scale(remaining, 1, distinct),
+                    other: scale(counts.quads - rows, 1, distinct),
                 }));
             }
         }
@@ -231,14 +230,6 @@ impl Versions {
                     result.total.record(1, live);
                     continue;
                 }
-                SampledKey::Type(class) => {
-                    result
-                        .classes
-                        .entry(class.clone())
-                        .or_default()
-                        .record(entry.puts, live);
-                    *RDF_TYPE
-                }
                 SampledKey::Triple { predicate, .. } => *predicate,
             };
             result.total.record(entry.puts, live);
@@ -256,7 +247,6 @@ impl Versions {
 pub(super) struct Corrections {
     pub total: Ratio,
     pub predicates: PredicateMap<Ratio>,
-    pub classes: FxHashMap<EncodedTerm, Ratio>,
 }
 
 #[derive(Default)]
@@ -287,4 +277,55 @@ impl Ratio {
 fn scale(count: u64, numerator: u64, denominator: u64) -> u64 {
     let scaled = u128::from(count) * u128::from(numerator) + u128::from(denominator / 2);
     u64::try_from(scaled / u128::from(denominator)).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secondary_frequent_object_is_independent_of_hash_order() {
+        let predicate = StrHash::new("urn:p");
+        let estimate = |dominant: Option<u64>, secondary| {
+            let mut versions = Versions::default();
+            for hash in 0..128 {
+                let object_hash = if hash < 4 {
+                    secondary
+                } else if hash < 124 {
+                    dominant.unwrap_or(hash)
+                } else {
+                    hash
+                };
+                versions
+                    .insert(hash, 1, 1, || {
+                        Some(SampledKey::Triple {
+                            predicate,
+                            object_hash,
+                        })
+                    })
+                    .unwrap();
+            }
+            let mut predicates = PredicateMap::default();
+            predicates.insert(
+                predicate,
+                PredicateCounts {
+                    quads: 8192,
+                    subjects: 8192,
+                    objects: 521,
+                    frequencies: None,
+                },
+            );
+            versions.fill_frequencies(&mut predicates);
+            predicates.remove(&predicate).unwrap().frequencies
+        };
+        // Four observations alone are insufficient without a dominant value.
+        assert!(estimate(None, 0).is_none());
+        let first = estimate(Some(0), 1).unwrap();
+        let second = estimate(Some(1), 0).unwrap();
+        assert_eq!(first.frequent[&0], second.frequent[&1]);
+        assert_eq!(first.frequent[&1], second.frequent[&0]);
+        assert!(first.frequent[&0] > 7000);
+        assert!((200..=300).contains(&first.frequent[&1]));
+        assert_eq!(first.other, 1);
+    }
 }
