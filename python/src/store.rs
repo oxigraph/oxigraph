@@ -286,6 +286,8 @@ impl PyStore {
     /// :type custom_functions: dict[NamedNode, typing.Callable[[NamedNode or BlankNode or Literal or Triple, ...], NamedNode or BlankNode or Literal or Triple or None]] or None, optional
     /// :param custom_aggregate_functions: dictionary of custom aggregate functions mapping function names to their definition. Custom aggregate functions take no input and return an object with two methods, `accumulate(self, term: Term)` to add a new term to the accumulator and `finish(self) -> Term` to return the accumulated result.
     /// :type custom_aggregate_functions: dict[NamedNode, typing.Callable[[], AggregateFunctionAccumulator]] or None, optional
+    /// :param without_default_http_service_handler: disables the default `SERVICE` call implementation that does HTTP requests to remote endpoints. `SERVICE` calls then raise a :py:class:`RuntimeError`, or are ignored if `SERVICE SILENT` is used.
+    /// :type without_default_http_service_handler: bool, optional
     /// :return: a :py:class:`bool` for ``ASK`` queries, an iterator of :py:class:`Triple` for ``CONSTRUCT`` and ``DESCRIBE`` queries and an iterator of :py:class:`QuerySolution` for ``SELECT`` queries.
     /// :rtype: QuerySolutions or QueryBoolean or QueryTriples
     /// :raises SyntaxError: if the provided query is invalid.
@@ -312,7 +314,7 @@ impl PyStore {
     /// >>> bool(store.query('ASK { ?s ?p ?o }'))
     /// True
     #[expect(clippy::too_many_arguments, clippy::doc_link_with_quotes)]
-    #[pyo3(signature = (query, *, base_iri = None, prefixes = None, use_default_graph_as_union = false, default_graph = None, named_graphs = None, substitutions = None, custom_functions = None, custom_aggregate_functions = None))]
+    #[pyo3(signature = (query, *, base_iri = None, prefixes = None, use_default_graph_as_union = false, default_graph = None, named_graphs = None, substitutions = None, custom_functions = None, custom_aggregate_functions = None, without_default_http_service_handler = false))]
     fn query<'py>(
         &self,
         query: &str,
@@ -324,6 +326,7 @@ impl PyStore {
         substitutions: Option<HashMap<PyVariable, PyTerm>>,
         custom_functions: Option<HashMap<PyNamedNode, Py<PyAny>>>,
         custom_aggregate_functions: Option<HashMap<PyNamedNode, Py<PyAny>>>,
+        without_default_http_service_handler: bool,
         py: Python<'py>,
     ) -> PyResult<Bound<'py, PyAny>> {
         pub struct UngilQueryResults(QueryResults<'static>);
@@ -338,6 +341,7 @@ impl PyStore {
                 prefixes,
                 custom_functions,
                 custom_aggregate_functions,
+                without_default_http_service_handler,
             )?,
             query,
             use_default_graph_as_union,
@@ -371,6 +375,8 @@ impl PyStore {
     /// :type custom_functions: dict[NamedNode, typing.Callable[[NamedNode or BlankNode or Literal or Triple, ...], NamedNode or BlankNode or Literal or Triple or None]] or None, optional
     /// :param custom_aggregate_functions: dictionary of custom aggregate functions mapping function names to their definition. Custom aggregate functions take no input and return an object with two methods, `accumulate(self, term: Term)` to add a new term to the accumulator and `finish(self) -> Term` to return the accumulated result.
     /// :type custom_aggregate_functions: dict[NamedNode, typing.Callable[[], AggregateFunctionAccumulator]] or None, optional
+    /// :param without_default_http_service_handler: disables the default `SERVICE` call implementation that does HTTP requests to remote endpoints. `SERVICE` calls then raise a :py:class:`RuntimeError`, or are ignored if `SERVICE SILENT` is used. This does not affect `LOAD` operations, which still do HTTP requests.
+    /// :type without_default_http_service_handler: bool, optional
     /// :rtype: None
     /// :raises SyntaxError: if the provided update is invalid.
     /// :raises OSError: if an error happens while reading the store.
@@ -397,7 +403,7 @@ impl PyStore {
     /// >>> store.update('DELETE WHERE { <http://example.com> ?p ?o }')
     /// >>> list(store)
     /// []
-    #[pyo3(signature = (update, *, base_iri = None, prefixes = None, custom_functions = None, custom_aggregate_functions = None))]
+    #[pyo3(signature = (update, *, base_iri = None, prefixes = None, custom_functions = None, custom_aggregate_functions = None, without_default_http_service_handler = false))]
     fn update(
         &self,
         update: &str,
@@ -405,6 +411,7 @@ impl PyStore {
         prefixes: Option<HashMap<String, String>>,
         custom_functions: Option<HashMap<PyNamedNode, Py<PyAny>>>,
         custom_aggregate_functions: Option<HashMap<PyNamedNode, Py<PyAny>>>,
+        without_default_http_service_handler: bool,
         py: Python<'_>,
     ) -> PyResult<()> {
         py.detach(|| {
@@ -413,6 +420,7 @@ impl PyStore {
                 prefixes,
                 custom_functions,
                 custom_aggregate_functions,
+                without_default_http_service_handler,
             )?
             .parse_update(update)
             .map_err(map_sparql_syntax_error)?

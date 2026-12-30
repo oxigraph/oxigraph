@@ -3,9 +3,13 @@ from __future__ import annotations
 import gc
 import sys
 import unittest
+from collections.abc import Generator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO, StringIO, UnsupportedOperation
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
+from threading import Thread
 
 from pyoxigraph import (
     BlankNode,
@@ -30,6 +34,34 @@ baz = NamedNode("http://baz")
 triple = Triple(foo, foo, foo)
 graph = NamedNode("http://graph")
 is_wasm = sys.platform == "emscripten"
+
+
+@contextmanager
+def sparql_endpoint() -> Generator[tuple[str, list[bytes]]]:
+    """Local SPARQL endpoint always returning ?s = <http://foo>. Yields its URL and the received requests."""
+    requests: list[bytes] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            requests.append(self.rfile.read(int(self.headers["Content-Length"])))
+            body = b'{"head":{"vars":["s"]},"results":{"bindings":[{"s":{"type":"uri","value":"http://foo"}}]}}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/sparql-results+json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/", requests
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 class TestStore(unittest.TestCase):
@@ -271,6 +303,37 @@ class TestStore(unittest.TestCase):
         self.assertEqual(len(all_solutions), 1)
         self.assertEqual(all_solutions[0]["s"], foo)
 
+    @unittest.skipIf(is_wasm, "Not supported with WASM")
+    def test_query_service(self) -> None:
+        with sparql_endpoint() as (url, requests):
+            solutions = Store().query(f"SELECT ?s WHERE {{ SERVICE <{url}> {{ ?s ?p ?o }} }}")
+            assert isinstance(solutions, QuerySolutions)
+            self.assertEqual([s["s"] for s in solutions], [foo])
+            self.assertEqual(len(requests), 1)
+
+    @unittest.skipIf(is_wasm, "Not supported with WASM")
+    def test_query_without_default_http_service_handler(self) -> None:
+        store = Store()
+        with sparql_endpoint() as (url, requests):
+            for query in (
+                f"SELECT ?s WHERE {{ SERVICE <{url}> {{ ?s ?p ?o }} }}",
+                f"SELECT ?s WHERE {{ VALUES ?g {{ <{url}> }} SERVICE ?g {{ ?s ?p ?o }} }}",
+                f"CONSTRUCT {{ ?s ?s ?s }} WHERE {{ SERVICE <{url}> {{ ?s ?p ?o }} }}",
+                f"ASK {{ SERVICE <{url}> {{ ?s ?p ?o }} }}",
+            ):
+                with self.subTest(query=query), self.assertRaises(RuntimeError):
+                    results = store.query(query, without_default_http_service_handler=True)
+                    if not isinstance(results, QueryBoolean):
+                        list(results)
+
+            solutions = store.query(
+                f"SELECT ?s WHERE {{ SERVICE SILENT <{url}> {{ ?s ?p ?o }} }}",
+                without_default_http_service_handler=True,
+            )
+            assert isinstance(solutions, QuerySolutions)
+            self.assertEqual([s["s"] for s in solutions], [None])
+            self.assertEqual(requests, [])
+
     def test_select_query_dump(self) -> None:
         store = Store()
         store.add(Quad(foo, bar, baz))
@@ -329,6 +392,20 @@ class TestStore(unittest.TestCase):
         store = Store()
         store.update("LOAD <https://www.w3.org/1999/02/22-rdf-syntax-ns>")
         self.assertGreater(len(store), 100)
+
+    @unittest.skipIf(is_wasm, "Not supported with WASM")
+    def test_update_without_default_http_service_handler(self) -> None:
+        store = Store()
+        with sparql_endpoint() as (url, requests):
+            update = f"INSERT {{ ?s ?s ?s }} WHERE {{ SERVICE <{url}> {{ ?s ?p ?o }} }}"
+            with self.assertRaises(RuntimeError):
+                store.update(update, without_default_http_service_handler=True)
+            self.assertEqual(requests, [])
+            self.assertEqual(len(store), 0)
+
+            store.update(update)
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(list(store), [Quad(foo, foo, foo)])
 
     def test_update_star(self) -> None:
         store = Store()
