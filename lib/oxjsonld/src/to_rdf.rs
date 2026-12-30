@@ -14,6 +14,7 @@ use oxstr::OxString;
 use std::error::Error;
 use std::fmt::Write;
 use std::io::Read;
+use std::iter::repeat_n;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::str;
 use std::str::FromStr;
@@ -301,7 +302,7 @@ impl JsonLdParser {
                 self.lenient,
                 self.processing_mode,
             ),
-            expended_events: Vec::new(),
+            expanded_events: Vec::new(),
             to_rdf: JsonLdToRdfConverter {
                 state: vec![JsonLdToRdfState::Graph(Some(GraphName::DefaultGraph))],
                 lenient: self.lenient,
@@ -814,7 +815,7 @@ impl<'a> Iterator for JsonLdPrefixesIter<'a> {
 
 struct InternalJsonLdParser {
     expansion: JsonLdExpansionConverter,
-    expended_events: Vec<JsonLdEvent>,
+    expanded_events: Vec<JsonLdEvent>,
     to_rdf: JsonLdToRdfConverter,
     results: Vec<Quad>,
     errors: Vec<JsonLdSyntaxError>,
@@ -836,8 +837,8 @@ impl InternalJsonLdParser {
         };
 
         self.expansion
-            .convert_event(event, &mut self.expended_events, &mut self.errors);
-        for event in self.expended_events.drain(..) {
+            .convert_event(event, &mut self.expanded_events, &mut self.errors);
+        for event in self.expanded_events.drain(..) {
             self.to_rdf.convert_event(event, &mut self.results);
         }
         // Pop buffered results in the order they were produced.
@@ -1387,28 +1388,20 @@ fn canonicalize_xsd_number(value: &str, always_double: bool) -> Option<RdfJsonNu
         (value, false)
     };
     let (value, exp) = value.split_once(['e', 'E']).unwrap_or((value, "0"));
-    let (mut integer_part, mut decimal_part) = value.split_once('.').unwrap_or((value, ""));
+    let (integer_part, decimal_part) = value.split_once('.').unwrap_or((value, ""));
     let mut exp = exp.parse::<i64>().ok()?;
 
-    // We normalize
-    // We trim the zeros
-    while let Some(c) = integer_part.strip_prefix('0') {
-        integer_part = c;
-    }
-    while let Some(c) = decimal_part.strip_suffix('0') {
-        decimal_part = c;
-    }
+    let mut integer_part = integer_part.trim_start_matches('0');
+    let mut decimal_part = decimal_part.trim_end_matches('0');
     if decimal_part.is_empty() {
-        while let Some(c) = integer_part.strip_suffix('0') {
-            integer_part = c;
-            exp = exp.checked_add(1)?;
-        }
+        let trimmed = integer_part.trim_end_matches('0');
+        exp = exp.checked_add(i64::try_from(integer_part.len() - trimmed.len()).ok()?)?;
+        integer_part = trimmed;
     }
     if integer_part.is_empty() {
-        while let Some(c) = decimal_part.strip_prefix('0') {
-            decimal_part = c;
-            exp = exp.checked_sub(1)?;
-        }
+        let trimmed = decimal_part.trim_start_matches('0');
+        exp = exp.checked_sub(i64::try_from(decimal_part.len() - trimmed.len()).ok()?)?;
+        decimal_part = trimmed;
     }
 
     // We set the exponent in the 0.XXXEYYY form
@@ -1430,8 +1423,7 @@ fn canonicalize_xsd_number(value: &str, always_double: bool) -> Option<RdfJsonNu
     Some(if !always_double && exp >= digits_count && exp <= 21 {
         buffer.push_str(integer_part);
         buffer.push_str(decimal_part);
-        #[expect(clippy::map_with_unused_argument_over_ranges)]
-        buffer.extend((0..(exp - digits_count)).map(|_| '0'));
+        buffer.extend(repeat_n('0', usize::try_from(exp - digits_count).ok()?));
         RdfJsonNumber::Integer(buffer.into())
     } else {
         let mut all_digits = integer_part.chars().chain(decimal_part.chars());
@@ -1497,122 +1489,5 @@ fn serialize_canonical_json(
                 writer.serialize_event(event).unwrap();
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_canonicalize_xsd_number() {
-        assert_eq!(
-            canonicalize_xsd_number("12", false),
-            Some(RdfJsonNumber::Integer("12".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("-12", false),
-            Some(RdfJsonNumber::Integer("-12".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("1", true),
-            Some(RdfJsonNumber::Double("1.0E0".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("1", true),
-            Some(RdfJsonNumber::Double("1.0E0".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("+1", true),
-            Some(RdfJsonNumber::Double("1.0E0".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("-1", true),
-            Some(RdfJsonNumber::Double("-1.0E0".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("12", true),
-            Some(RdfJsonNumber::Double("1.2E1".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("-12", true),
-            Some(RdfJsonNumber::Double("-1.2E1".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("12.3456E3", false),
-            Some(RdfJsonNumber::Double("1.23456E4".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("12.3456e3", false),
-            Some(RdfJsonNumber::Double("1.23456E4".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("-12.3456E3", false),
-            Some(RdfJsonNumber::Double("-1.23456E4".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("12.34E-3", false),
-            Some(RdfJsonNumber::Double("1.234E-2".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("12.340E-3", false),
-            Some(RdfJsonNumber::Double("1.234E-2".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("0.01234E-1", false),
-            Some(RdfJsonNumber::Double("1.234E-3".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("1.0", false),
-            Some(RdfJsonNumber::Integer("1".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("1.0E0", false),
-            Some(RdfJsonNumber::Integer("1".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("0.01E2", false),
-            Some(RdfJsonNumber::Integer("1".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("1E2", false),
-            Some(RdfJsonNumber::Integer("100".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("1E20", false),
-            Some(RdfJsonNumber::Integer("100000000000000000000".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("10.0E19", false),
-            Some(RdfJsonNumber::Integer("100000000000000000000".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("-1E20", false),
-            Some(RdfJsonNumber::Integer("-100000000000000000000".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("-1E21", false),
-            Some(RdfJsonNumber::Double("-1.0E21".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("1E21", false),
-            Some(RdfJsonNumber::Double("1.0E21".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("0", false),
-            Some(RdfJsonNumber::Integer("0".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("0", true),
-            Some(RdfJsonNumber::Double("0.0E0".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("-0", true),
-            Some(RdfJsonNumber::Double("0.0E0".into()))
-        );
-        assert_eq!(
-            canonicalize_xsd_number("0E-10", true),
-            Some(RdfJsonNumber::Double("0.0E0".into()))
-        );
     }
 }

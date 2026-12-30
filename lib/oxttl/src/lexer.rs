@@ -430,33 +430,13 @@ impl N3Lexer {
                         } else if c == '\\' {
                             i += 1;
                             let a = char::from(*data.get(i)?);
-                            if self.lenient
-                                || matches!(
-                                    a,
-                                    '_' | '~'
-                                        | '.'
-                                        | '-'
-                                        | '!'
-                                        | '$'
-                                        | '&'
-                                        | '\''
-                                        | '('
-                                        | ')'
-                                        | '*'
-                                        | '+'
-                                        | ','
-                                        | ';'
-                                        | '='
-                                )
-                            {
-                                // ok to escape
-                            } else if matches!(a, '/' | '?' | '#' | '@' | '%') {
-                                // ok to escape but requires IRI validation
-                                might_be_invalid_iri = true;
-                            } else {
-                                return Some((i + 1, Err((
-                                    i..=i, format!("The character that are allowed to be escaped in IRIs are _~.-!$&'()*+,;=/?#@%, found '{a}'")
-                                ).into())));
+                            if !self.lenient {
+                                if !can_be_escaped_in_local_name(a) {
+                                    return Some((i + 1, Err((
+                                        i..=i, format!("The character that are allowed to be escaped in IRIs are _~.-!$&'()*+,;=/?#@%, found '{a}'")
+                                    ).into())));
+                                }
+                                might_be_invalid_iri |= matches!(a, '/' | '?' | '#' | '@' | '%');
                             }
                             // We add the missing bytes
                             if i - position_that_is_already_in_buffer > 1 {
@@ -475,8 +455,7 @@ impl N3Lexer {
                             position_that_is_already_in_buffer = i;
                             ends_with_unescaped_dot = 0;
                         } else if i == 0 {
-                            if !(Self::is_possible_pn_chars_u(c) || c == ':' || c.is_ascii_digit())
-                            {
+                            if !Self::is_possible_pn_local_start(c) {
                                 return Some((0, Ok((OxString::default(), false))));
                             }
                             if !self.lenient {
@@ -827,15 +806,7 @@ impl N3Lexer {
         let count_before = Self::recognize_digits(&data[i..], is_ending)?;
         i += count_before;
 
-        // We read the digits after .
-        let c = if let Some(c) = data.get(i) {
-            Some(c)
-        } else if is_ending {
-            None
-        } else {
-            return None;
-        };
-        let count_after = if c == Some(&b'.') {
+        let count_after = if data.get(i) == Some(&b'.') {
             i += 1;
             let count_after = Self::recognize_digits(&data[i..], is_ending)?;
             i += count_after;
@@ -844,31 +815,14 @@ impl N3Lexer {
             None
         };
 
-        // End
-        let c = if let Some(c) = data.get(i) {
-            Some(c)
-        } else if is_ending {
-            None
-        } else {
-            return None;
-        };
-        if matches!(c, Some(b'e' | b'E')) {
+        if matches!(data.get(i), Some(b'e' | b'E')) {
             i += 1;
-
-            let c = if let Some(c) = data.get(i) {
-                Some(c)
-            } else if is_ending {
-                None
-            } else {
-                return None;
-            };
-            if matches!(c, Some(b'+' | b'-')) {
+            if matches!(data.get(i), Some(b'+' | b'-')) {
                 i += 1;
             }
-
             let count_exp = Self::recognize_digits(&data[i..], is_ending)?;
             i += count_exp;
-            Some((
+            return Some((
                 i,
                 if count_exp == 0 {
                     Err((0..i, "A double exponent cannot be empty").into())
@@ -877,32 +831,24 @@ impl N3Lexer {
                 } else {
                     str_from_utf8(&data[..i], 0..i).map(N3Token::Double)
                 },
-            ))
-        } else if let Some(count_after) = count_after {
-            if count_after == 0 {
-                // We do not consume the '.' after all
-                i -= 1;
-                Some((
-                    i,
-                    if count_before == 0 {
-                        Err((0..i, "An integer should not be empty").into())
-                    } else {
-                        str_from_utf8(&data[..i], 0..i).map(N3Token::Integer)
-                    },
-                ))
-            } else {
-                Some((i, str_from_utf8(&data[..i], 0..i).map(N3Token::Decimal)))
-            }
-        } else {
-            Some((
-                i,
-                if count_before == 0 {
-                    Err((0..i, "An integer should not be empty").into())
-                } else {
-                    str_from_utf8(&data[..i], 0..i).map(N3Token::Integer)
-                },
-            ))
+            ));
         }
+
+        if let Some(count_after) = count_after {
+            if count_after > 0 {
+                return Some((i, str_from_utf8(&data[..i], 0..i).map(N3Token::Decimal)));
+            }
+            // The dot terminates the integer instead of starting a decimal part.
+            i -= 1;
+        }
+        Some((
+            i,
+            if count_before == 0 {
+                Err((0..i, "An integer should not be empty").into())
+            } else {
+                str_from_utf8(&data[..i], 0..i).map(N3Token::Integer)
+            },
+        ))
     }
 
     fn recognize_digits(data: &[u8], is_ending: bool) -> Option<usize> {
@@ -1165,8 +1111,12 @@ impl N3Lexer {
         | '\u{10000}'..='\u{EFFFF}')
     }
 
+    pub(super) fn is_possible_pn_local_start(c: char) -> bool {
+        Self::is_possible_pn_chars_u(c) || c == ':' || c.is_ascii_digit()
+    }
+
     // [158s]  PN_CHARS_U  ::=  PN_CHARS_BASE | '_'
-    pub(super) fn is_possible_pn_chars_u(c: char) -> bool {
+    fn is_possible_pn_chars_u(c: char) -> bool {
         Self::is_possible_pn_chars_base(c) || c == '_'
     }
 
@@ -1220,4 +1170,30 @@ pub fn to_lowercase(v: &str) -> OxString {
     let mut v = OxString::new_owned(v);
     v.make_mut().make_ascii_lowercase();
     v
+}
+
+// [172s] PN_LOCAL_ESC
+pub(super) fn can_be_escaped_in_local_name(c: char) -> bool {
+    matches!(
+        c,
+        '_' | '~'
+            | '.'
+            | '-'
+            | '!'
+            | '$'
+            | '&'
+            | '\''
+            | '('
+            | ')'
+            | '*'
+            | '+'
+            | ','
+            | ';'
+            | '='
+            | '/'
+            | '?'
+            | '#'
+            | '@'
+            | '%'
+    )
 }

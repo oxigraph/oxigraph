@@ -82,7 +82,6 @@ pub enum DescribeTargets<'a> {
 pub struct AskQuery<'a> {
     pub dataset_clause: Vec<GraphClause<'a>>,
     pub where_clause: GraphPattern<'a>,
-    pub solution_modifier: SolutionModifier<'a>,
 }
 
 pub enum GraphClause<'a> {

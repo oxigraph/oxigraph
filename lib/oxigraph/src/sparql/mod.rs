@@ -18,13 +18,15 @@ use crate::sparql::http::HttpServiceHandler;
 pub use crate::sparql::update::{BoundPreparedSparqlUpdate, PreparedSparqlUpdate};
 use crate::store::{Store, Transaction};
 pub use spareval::{
-    AggregateFunctionAccumulator, CancellationToken, DefaultServiceHandler,
+    AggregateFunctionAccumulator, CancellationToken, DefaultServiceHandler, ExpressionTerm,
     QueryDatasetSpecification, QueryEvaluationError, QueryExplanation, QueryResults, QuerySolution,
     QuerySolutionIter, QueryTripleIter, ServiceHandler,
 };
 use spareval::{QueryEvaluator, QueryableDataset};
 use spargebra::SparqlParser;
 pub use spargebra::{Query, SparqlSyntaxError, Update};
+#[cfg(feature = "geosparql")]
+use spargeo::register_geosparql;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::mem::take;
@@ -188,24 +190,26 @@ impl SparqlEvaluator {
 
     /// Adds a custom SPARQL evaluation function.
     ///
-    /// Example with a function serializing terms to N-Triples:
+    /// Example with a function converting string literals to upper case:
     /// ```
     /// use oxigraph::model::*;
-    /// use oxigraph::sparql::{QueryResults, SparqlEvaluator};
+    /// use oxigraph::sparql::{ExpressionTerm, QueryResults, SparqlEvaluator};
     /// use oxigraph::store::Store;
     ///
     /// if let QueryResults::Solutions(mut solutions) = SparqlEvaluator::new()
-    ///     .with_custom_function(
-    ///         NamedNode::new("http://www.w3.org/ns/formats/N-Triples")?,
-    ///         |args| args.get(0).map(|t| Literal::from(t.to_string()).into()),
-    ///     )
-    ///     .parse_query("SELECT (<http://www.w3.org/ns/formats/N-Triples>(1) AS ?nt) WHERE {}")?
+    ///     .with_custom_function(NamedNode::new("http://example.com/upper-case")?, |args| {
+    ///         let [ExpressionTerm::StringLiteral(value)] = args else {
+    ///             return None;
+    ///         };
+    ///         Some(ExpressionTerm::StringLiteral(value.to_uppercase().into()))
+    ///     })
+    ///     .parse_query("SELECT (<http://example.com/upper-case>('foo') AS ?r) WHERE {}")?
     ///     .on_store(&Store::new()?)
     ///     .execute()?
     /// {
     ///     assert_eq!(
-    ///         solutions.next().unwrap()?.get("nt"),
-    ///         Some(&Literal::from("\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>").into())
+    ///         solutions.next().unwrap()?.get("r"),
+    ///         Some(&Literal::from("FOO").into())
     ///     );
     /// }
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
@@ -214,7 +218,7 @@ impl SparqlEvaluator {
     pub fn with_custom_function(
         mut self,
         name: NamedNode,
-        evaluator: impl Fn(&[Term]) -> Option<Term> + Send + Sync + 'static,
+        evaluator: impl Fn(&[ExpressionTerm]) -> Option<ExpressionTerm> + Send + Sync + 'static,
     ) -> Self {
         self.inner = self.inner.with_custom_function(name, evaluator);
         self
@@ -224,17 +228,22 @@ impl SparqlEvaluator {
     ///
     /// ```
     /// use oxigraph::model::*;
-    /// use oxigraph::sparql::SparqlEvaluator;
+    /// use oxigraph::sparql::{ExpressionTerm, SparqlEvaluator};
     ///
     /// let evaluator = SparqlEvaluator::new().with_custom_function(
-    ///     NamedNode::new("http://www.w3.org/ns/formats/N-Triples")?,
-    ///     |args| args.get(0).map(|t| Literal::from(t.to_string()).into()),
+    ///     NamedNode::new("http://example.com/upper-case")?,
+    ///     |args| {
+    ///         let [ExpressionTerm::StringLiteral(value)] = args else {
+    ///             return None;
+    ///         };
+    ///         Some(ExpressionTerm::StringLiteral(value.to_uppercase().into()))
+    ///     },
     /// );
     /// assert!(
     ///     evaluator
     ///         .custom_functions()
     ///         .collect::<Vec<_>>()
-    ///         .contains(&&NamedNode::new("http://www.w3.org/ns/formats/N-Triples")?)
+    ///         .contains(&&NamedNode::new("http://example.com/upper-case")?)
     /// );
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
@@ -246,8 +255,10 @@ impl SparqlEvaluator {
     ///
     /// Example with a function doing concatenation:
     /// ```
-    /// use oxigraph::model::{Literal, NamedNode, Term};
-    /// use oxigraph::sparql::{AggregateFunctionAccumulator, QueryResults, SparqlEvaluator};
+    /// use oxigraph::model::{Literal, NamedNode};
+    /// use oxigraph::sparql::{
+    ///     AggregateFunctionAccumulator, ExpressionTerm, QueryResults, SparqlEvaluator,
+    /// };
     /// use oxigraph::store::Store;
     /// use std::mem::take;
     ///
@@ -256,17 +267,17 @@ impl SparqlEvaluator {
     /// }
     ///
     /// impl AggregateFunctionAccumulator for ConcatAccumulator {
-    ///     fn accumulate(&mut self, element: Term) {
-    ///         if let Term::Literal(v) = element {
+    ///     fn accumulate(&mut self, element: ExpressionTerm) {
+    ///         if let ExpressionTerm::StringLiteral(v) = element {
     ///             if !self.value.is_empty() {
     ///                 self.value.push(' ');
     ///             }
-    ///             self.value.push_str(v.value());
+    ///             self.value.push_str(&v);
     ///         }
     ///     }
     ///
-    ///     fn finish(&mut self) -> Option<Term> {
-    ///         Some(Literal::from(take(&mut self.value)).into())
+    ///     fn finish(&mut self) -> Option<ExpressionTerm> {
+    ///         Some(ExpressionTerm::StringLiteral(take(&mut self.value).into()))
     ///     }
     /// }
     ///
@@ -277,14 +288,14 @@ impl SparqlEvaluator {
     ///         })
     ///     })
     ///     .parse_query(
-    ///         "SELECT (<http://example.com/concat>(?v) AS ?r) WHERE { VALUES ?v { 1 2 3 } }",
+    ///         "SELECT (<http://example.com/concat>(?v) AS ?r) WHERE { VALUES ?v { \"a\" \"b\" \"c\" } }",
     ///     )?
     ///     .on_store(&Store::new()?)
     ///     .execute()?
     /// {
     ///     assert_eq!(
     ///         solutions.next().unwrap()?.get("r"),
-    ///         Some(&Literal::from("1 2 3").into())
+    ///         Some(&Literal::from("a b c").into())
     ///     );
     /// }
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
@@ -500,6 +511,9 @@ impl SparqlEvaluator {
 
 impl Default for SparqlEvaluator {
     fn default() -> Self {
+        let inner = QueryEvaluator::new();
+        #[cfg(feature = "geosparql")]
+        let inner = register_geosparql(inner);
         Self {
             #[cfg(feature = "http-client")]
             http_timeout: None,
@@ -508,7 +522,7 @@ impl Default for SparqlEvaluator {
             #[cfg(feature = "http-client")]
             with_http_default_service_handler: true,
             parser: SparqlParser::new(),
-            inner: QueryEvaluator::new(),
+            inner,
         }
     }
 }

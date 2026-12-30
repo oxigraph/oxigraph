@@ -1,0 +1,11 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    {
+        ?x ex:q8 ?a .
+        ?y ex:q10 ?b .
+        MINUS { ?x ex:q2 ?y }
+        FILTER(?a < ?b)
+    }
+    BIND(?a + ?b AS ?sum)
+}

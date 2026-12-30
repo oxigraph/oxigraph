@@ -64,6 +64,13 @@ describe("parse", () => {
         assert(result[0].equals(dataModel.quad(ex, ex, ex, ex)));
     });
 
+    it("parse invalid language tag with lenient", () => {
+        const input = '<http://example.com> <http://example.com> "a"@abcdefghijklmnop .';
+        assert.throws(() => parse(input, { format: "application/n-triples" }));
+        const result = parse(input, { format: "application/n-triples", lenient: true });
+        assert.strictEqual(result.length, 1);
+    });
+
     it("parse Buffer", () => {
         const result = parse(
             Buffer.from("<http://example.com> <http://example.com> <http://example.com> ."),

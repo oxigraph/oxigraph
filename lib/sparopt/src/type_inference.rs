@@ -121,9 +121,12 @@ pub fn infer_query_expression_types(
             for (i, v) in variables.iter().enumerate() {
                 let mut t = VariableType::default();
                 for binding in bindings {
-                    match binding[i] {
+                    match &binding[i] {
                         Some(GroundTerm::NamedNode(_)) => t.named_node = true,
-                        Some(GroundTerm::Literal(_)) => t.literal = true,
+                        Some(GroundTerm::Literal(l)) if *l.datatype() == xsd::STRING => {
+                            t.string = true
+                        }
+                        Some(GroundTerm::Literal(_)) => t.other_literal = true,
                         #[cfg(feature = "sparql-12")]
                         Some(GroundTerm::Triple(_)) => t.triple = true,
                         None => t.undef = true,
@@ -138,9 +141,9 @@ pub fn infer_query_expression_types(
             inner,
             silent,
         } => {
-            let parent_types = types.clone();
+            let parent_types = silent.then(|| types.clone());
             let mut types = infer_query_expression_types(inner, types);
-            if *silent {
+            if let Some(parent_types) = parent_types {
                 // On failure, single empty solution
                 types.union_with(parent_types);
             } else if let NamedNodePattern::Variable(v) = name {
@@ -175,6 +178,7 @@ fn add_term_pattern_types(pattern: &TermPattern, types: &mut VariableTypes, is_o
 pub fn infer_expression_type(expression: &Expression, types: &VariableTypes) -> VariableType {
     match expression {
         Expression::NamedNode(_) => VariableType::NAMED_NODE,
+        Expression::Literal(l) if *l.datatype() == xsd::STRING => VariableType::STRING,
         Expression::Literal(_) | Expression::Exists(_) | Expression::Bound(_) => {
             VariableType::LITERAL
         }
@@ -325,11 +329,27 @@ pub fn infer_expression_type(expression: &Expression, types: &VariableTypes) -> 
         {
             VariableType::LITERAL | VariableType::UNDEF // TODO: add xsd: cast functions
         }
-        Expression::If(_, then, els) => {
-            // The result is an error if the condition EBV returns and error
-            infer_expression_type(then, types)
-                | infer_expression_type(els, types)
-                | VariableType::UNDEF
+        Expression::If(condition, then, els) => {
+            let branches = infer_expression_type(then, types) | infer_expression_type(els, types);
+            // Only a total boolean test guarantees that IF evaluates one of its branches.
+            let total = match condition.as_ref() {
+                Expression::Bound(_) | Expression::Exists(_) => true,
+                Expression::FunctionCall(name, args) if *name == sparql::SAME_TERM => args
+                    .iter()
+                    .all(|arg| !infer_expression_type(arg, types).undef),
+                Expression::FunctionCall(name, args)
+                    if *name == sparql::EQUALS || *name == sparql::NOT_EQUALS =>
+                {
+                    args.iter()
+                        .all(|arg| infer_expression_type(arg, types) == VariableType::STRING)
+                }
+                _ => false,
+            };
+            if total {
+                branches
+            } else {
+                branches | VariableType::UNDEF
+            }
         }
         Expression::Coalesce(inner) => {
             let mut t = VariableType::UNDEF;
@@ -378,12 +398,13 @@ impl VariableTypes {
 
     /// Only keeps the given variables, like a projection does
     pub fn restricted_to(&self, variables: &[Variable]) -> Self {
+        if self.inner.is_empty() {
+            return Self::default();
+        }
         Self {
-            inner: self
-                .inner
+            inner: variables
                 .iter()
-                .filter(|(v, _)| variables.contains(v))
-                .map(|(v, t)| (v.clone(), *t))
+                .filter_map(|v| self.inner.get(v).map(|&t| (v.clone(), t)))
                 .collect(),
         }
     }
@@ -396,25 +417,24 @@ impl VariableTypes {
 
     pub fn union_with(&mut self, other: Self) {
         for (v, t) in &mut self.inner {
-            if other.get(v).undef {
+            if !other.inner.contains_key(v) {
                 t.undef = true; // Might be undefined
             }
         }
-        for (v, mut t) in other.inner {
+        for (v, t) in other.inner {
             self.inner
                 .entry(v)
                 .and_modify(|ex| *ex = *ex | t)
-                .or_insert({
-                    t.undef = true;
-                    t
-                });
+                .or_insert(VariableType { undef: true, ..t });
         }
     }
 
     fn intersect_variable_with(&mut self, variable: Variable, t: VariableType) {
-        let t = self.get(&variable) & t;
         if t != VariableType::UNDEF {
-            self.inner.insert(variable, t);
+            self.inner
+                .entry(variable)
+                .and_modify(|old| *old = *old & t)
+                .or_insert(t);
         }
     }
 }
@@ -425,75 +445,67 @@ pub struct VariableType {
     pub undef: bool,
     pub named_node: bool,
     pub blank_node: bool,
-    pub literal: bool,
+    pub string: bool,
+    pub other_literal: bool,
     #[cfg(feature = "sparql-12")]
     pub triple: bool,
 }
 
 impl VariableType {
+    pub fn may_be_literal(self) -> bool {
+        self.string || self.other_literal
+    }
+
+    const EMPTY: Self = Self {
+        undef: false,
+        named_node: false,
+        blank_node: false,
+        string: false,
+        other_literal: false,
+        #[cfg(feature = "sparql-12")]
+        triple: false,
+    };
     pub const ANY: Self = Self {
         undef: true,
-        named_node: true,
-        blank_node: true,
-        literal: true,
-        #[cfg(feature = "sparql-12")]
-        triple: true,
+        ..Self::TERM
     };
     const BLANK_NODE: Self = Self {
-        undef: false,
-        named_node: false,
         blank_node: true,
-        literal: false,
-        #[cfg(feature = "sparql-12")]
-        triple: false,
+        ..Self::EMPTY
+    };
+    const STRING: Self = Self {
+        string: true,
+        ..Self::EMPTY
     };
     const LITERAL: Self = Self {
-        undef: false,
-        named_node: false,
-        blank_node: false,
-        literal: true,
-        #[cfg(feature = "sparql-12")]
-        triple: false,
+        string: true,
+        other_literal: true,
+        ..Self::EMPTY
     };
     const NAMED_NODE: Self = Self {
-        undef: false,
         named_node: true,
-        blank_node: false,
-        literal: false,
-        #[cfg(feature = "sparql-12")]
-        triple: false,
+        ..Self::EMPTY
     };
     const SUBJECT: Self = Self {
-        undef: false,
         named_node: true,
         blank_node: true,
-        literal: false,
         #[cfg(feature = "sparql-12")]
         triple: true,
+        ..Self::EMPTY
     };
     const TERM: Self = Self {
-        undef: false,
-        named_node: true,
-        blank_node: true,
-        literal: true,
-        #[cfg(feature = "sparql-12")]
-        triple: true,
+        string: true,
+        other_literal: true,
+        ..Self::SUBJECT
     };
     #[cfg(feature = "sparql-12")]
     const TRIPLE: Self = Self {
-        undef: false,
-        named_node: false,
-        blank_node: false,
-        literal: false,
         triple: true,
+        ..Self::EMPTY
     };
     pub const UNDEF: Self = Self {
         undef: true,
-        named_node: false,
-        blank_node: false,
-        literal: false,
-        #[cfg(feature = "sparql-12")]
-        triple: false,
+        ..Self::EMPTY
     };
 }
 
@@ -505,7 +517,8 @@ impl BitOr for VariableType {
             undef: self.undef || rhs.undef,
             named_node: self.named_node || rhs.named_node,
             blank_node: self.blank_node || rhs.blank_node,
-            literal: self.literal || rhs.literal,
+            string: self.string || rhs.string,
+            other_literal: self.other_literal || rhs.other_literal,
             #[cfg(feature = "sparql-12")]
             triple: self.triple || rhs.triple,
         }
@@ -515,23 +528,17 @@ impl BitOr for VariableType {
 impl BitAnd for VariableType {
     type Output = Self;
 
-    #[expect(clippy::nonminimal_bool)]
     fn bitand(self, rhs: Self) -> Self {
+        // A kind survives if both sides allow it or the other side can leave it unbound.
+        let compatible = |left, right| (left && (right || rhs.undef)) || (self.undef && right);
         Self {
             undef: self.undef && rhs.undef,
-            named_node: self.named_node && rhs.named_node
-                || (self.undef && rhs.named_node)
-                || (self.named_node && rhs.undef),
-            blank_node: self.blank_node && rhs.blank_node
-                || (self.undef && rhs.blank_node)
-                || (self.blank_node && rhs.undef),
-            literal: self.literal && rhs.literal
-                || (self.undef && rhs.literal)
-                || (self.literal && rhs.undef),
+            named_node: compatible(self.named_node, rhs.named_node),
+            blank_node: compatible(self.blank_node, rhs.blank_node),
+            string: compatible(self.string, rhs.string),
+            other_literal: compatible(self.other_literal, rhs.other_literal),
             #[cfg(feature = "sparql-12")]
-            triple: self.triple && rhs.triple
-                || (self.undef && rhs.triple)
-                || (self.triple && rhs.undef),
+            triple: compatible(self.triple, rhs.triple),
         }
     }
 }

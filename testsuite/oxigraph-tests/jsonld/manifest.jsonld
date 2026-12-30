@@ -5,6 +5,13 @@
   "name": "Oxigraph tests for JSON-LD",
   "sequence": [
     {
+      "@id": "#canonical_numbers",
+      "@type": ["jld:PositiveEvaluationTest", "jld:ToRDFTest"],
+      "name": "Canonicalize JSON numbers as RDF integers or doubles",
+      "input": "canonical_numbers.jsonld",
+      "expect": "canonical_numbers.nq"
+    },
+    {
       "@id": "#aliased_type",
       "@type": ["jld:PositiveEvaluationTest", "jld:ToRDFTest"],
       "name": "type aliased in the same level context",
@@ -24,6 +31,13 @@
       "name": "Keep sibling properties when ignoring free-floating lists in streaming mode",
       "input": "free_floating_list.jsonld",
       "expect": "free_floating_list.nq"
+    },
+    {
+      "@id": "#nested_remote_context_load_failure",
+      "@type": ["jld:NegativeEvaluationTest", "jld:ToRDFTest"],
+      "name": "Report a nested remote context load failure",
+      "input": "nested_remote_context_load_failure.jsonld",
+      "expectErrorCode": "loading remote context failed"
     },
     {
       "@id": "#null_prefix_relative_ids",

@@ -19,6 +19,7 @@ geo.workspace = true
 geojson.workspace = true
 oxrdf.workspace = true
 oxstr.workspace = true
+spareval.workspace = true
 wkt.workspace = true
 
 [lints]

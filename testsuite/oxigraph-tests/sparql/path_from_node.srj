@@ -1,0 +1,13 @@
+{
+  "head": { "vars": ["end"] },
+  "results": {
+    "bindings": [
+      { "end": { "type": "uri", "value": "http://example.org/m" } },
+      { "end": { "type": "uri", "value": "http://example.org/m" } },
+      { "end": { "type": "uri", "value": "http://example.org/s" } },
+      { "end": { "type": "uri", "value": "http://example.org/s" } },
+      { "end": { "type": "uri", "value": "http://example.org/sbis" } },
+      { "end": { "type": "uri", "value": "http://example.org/sbis" } }
+    ]
+  }
+}

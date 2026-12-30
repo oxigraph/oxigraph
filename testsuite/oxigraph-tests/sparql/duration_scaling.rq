@@ -1,0 +1,43 @@
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?case ?result WHERE {
+    VALUES (?case ?left ?operator ?right) {
+        ("year_month_multiply" "P2Y11M"^^xsd:yearMonthDuration "*" 2.3)
+        ("year_month_multiply_reversed" "0.5"^^xsd:float "*" "-P3M"^^xsd:yearMonthDuration)
+        ("year_month_divide" "P3M"^^xsd:yearMonthDuration "/" 2)
+        ("year_month_divide_negative" "-P3M"^^xsd:yearMonthDuration "/" 2e0)
+        ("year_month_divide_below_negative_half" "-P1M"^^xsd:yearMonthDuration "/" 1.999999999999999999)
+        ("year_month_ratio" "P3Y4M"^^xsd:yearMonthDuration "/" "-P1Y4M"^^xsd:yearMonthDuration)
+        ("year_month_multiply_zero" "P1M"^^xsd:yearMonthDuration "*" 0)
+
+        ("day_time_multiply" "PT0.1S"^^xsd:dayTimeDuration "*" 3)
+        ("day_time_multiply_reversed" 2.5 "*" "PT0.1S"^^xsd:dayTimeDuration)
+        ("day_time_multiply_double" "PT0.75S"^^xsd:dayTimeDuration "*" 5e-1)
+        ("day_time_divide" "P1DT2H30M10.5S"^^xsd:dayTimeDuration "/" 1.5)
+        ("day_time_divide_double" "PT0.75S"^^xsd:dayTimeDuration "/" 5e-1)
+        ("day_time_ratio" "PT0.25S"^^xsd:dayTimeDuration "/" "PT0.1S"^^xsd:dayTimeDuration)
+        ("day_time_ratio_zero" "PT0S"^^xsd:dayTimeDuration "/" "PT0.1S"^^xsd:dayTimeDuration)
+        ("day_time_ratio_large" "PT10000000000000000000.1S"^^xsd:dayTimeDuration "/" "PT25000000000000000000.25S"^^xsd:dayTimeDuration)
+        ("day_time_divide_infinity" "PT1S"^^xsd:dayTimeDuration "/" "INF"^^xsd:double)
+
+        ("duration_multiply" "P1M2DT0.25S"^^xsd:duration "*" 2)
+        ("duration_multiply_reversed" "0.5"^^xsd:float "*" "P3M2DT0.5S"^^xsd:duration)
+        ("duration_divide_negative" "-P3M2DT0.5S"^^xsd:duration "/" 2)
+        ("duration_multiply_months_only" "P1M"^^xsd:duration "*" 2)
+        ("duration_divide_seconds_only" "PT0.5S"^^xsd:duration "/" 2)
+        ("duration_multiply_zero" "P1M1D"^^xsd:duration "*" 0)
+        ("duration_divide_infinity" "P1M1D"^^xsd:duration "/" "INF"^^xsd:double)
+
+        ("year_month_multiply_nan" "P1M"^^xsd:yearMonthDuration "*" "NaN"^^xsd:double)
+        ("day_time_multiply_infinity" "PT1S"^^xsd:dayTimeDuration "*" "INF"^^xsd:double)
+        ("year_month_divide_zero" "P1M"^^xsd:yearMonthDuration "/" 0)
+        ("day_time_ratio_zero_divisor" "PT1S"^^xsd:dayTimeDuration "/" "PT0S"^^xsd:dayTimeDuration)
+        ("mixed_duration_ratio" "P1M"^^xsd:yearMonthDuration "/" "PT1S"^^xsd:dayTimeDuration)
+        ("day_time_divide_reversed" 2 "/" "PT1S"^^xsd:dayTimeDuration)
+        ("duration_divide_zero" "P1M1D"^^xsd:duration "/" 0)
+        ("duration_divide_reversed" 2 "/" "P1M1D"^^xsd:duration)
+        ("duration_ratio" "P1M1D"^^xsd:duration "/" "P1M1D"^^xsd:duration)
+        ("duration_multiply_nan" "P1M1D"^^xsd:duration "*" "NaN"^^xsd:double)
+        ("year_month_multiply_overflow" "P9223372036854775807M"^^xsd:yearMonthDuration "*" 2)
+    }
+    BIND(IF(?operator = "*", ?left * ?right, ?left / ?right) AS ?result)
+}

@@ -8,11 +8,9 @@ use oxrdf::{BlankNode, GraphName, NamedOrBlankNode, Quad, Term, Triple};
 use oxstr::{OxString, oxformat};
 #[cfg(feature = "rdfc-10")]
 use sha2::{Digest, Sha256, Sha384};
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
-use std::mem::take;
 
 /// Canonicalize an RDF dataset or an RDF graph following the provided [`CanonicalizationAlgorithm`].
 ///
@@ -221,9 +219,9 @@ pub enum CanonicalizationError {
 type QuadsPerBlankNode<'a> = HashMap<&'a BlankNode, Vec<&'a Quad>>;
 
 /// A RDFC [canonicalization state](https://www.w3.org/TR/rdf-canon/#canon-state)
-struct CanonicalizationState<'a> {
+struct CanonicalizationState<'a, 'hash> {
     blank_node_to_quads_map: QuadsPerBlankNode<'a>,
-    hash_to_blank_nodes_map: BTreeMap<String, Vec<&'a BlankNode>>,
+    first_degree_hashes: HashMap<&'a BlankNode, &'hash str>,
     canonical_issuer: IdentifierIssuer<'a>,
 }
 
@@ -233,11 +231,11 @@ struct IdentifierIssuer<'a> {
     identifier_prefix: &'static str,
     identifier_counter: u32,
     issued_identifier_map: HashMap<&'a BlankNode, BlankNode>,
-    issued_identifier_order: Vec<&'a BlankNode>, /* hack to know the insertion order in the hash map */
+    issued_identifier_order: Vec<&'a BlankNode>,
     already_issued_identifiers: HashSet<BlankNode>,
 }
 
-impl IdentifierIssuer<'_> {
+impl<'a> IdentifierIssuer<'a> {
     fn new(identifier_prefix: &'static str) -> Self {
         Self {
             identifier_prefix,
@@ -246,6 +244,42 @@ impl IdentifierIssuer<'_> {
             issued_identifier_order: Vec::new(),
             already_issued_identifiers: HashSet::new(),
         }
+    }
+
+    /// RDFC [Issue Identifier Algorithm](https://www.w3.org/TR/rdf-canon/#issue-identifier)
+    fn issue(
+        &mut self,
+        blank_node: &'a BlankNode,
+        algorithm: CanonicalizationAlgorithm,
+        hash: &str,
+    ) -> &BlankNode {
+        self.issued_identifier_map
+            .entry(blank_node)
+            .or_insert_with(|| {
+                let issued_identifier = if algorithm == CanonicalizationAlgorithm::UnstableHashedIds
+                {
+                    let mut issued_identifier = BlankNode::new_unchecked(OxString::new_owned(hash));
+                    let mut i = 0;
+                    while !self
+                        .already_issued_identifiers
+                        .insert(issued_identifier.clone())
+                    {
+                        i += 1;
+                        issued_identifier = BlankNode::new_unchecked(oxformat!("{hash}{i}"));
+                    }
+                    issued_identifier
+                } else {
+                    let issued_identifier = BlankNode::new_unchecked(oxformat!(
+                        "{}{}",
+                        self.identifier_prefix,
+                        self.identifier_counter
+                    ));
+                    self.identifier_counter += 1;
+                    issued_identifier
+                };
+                self.issued_identifier_order.push(blank_node);
+                issued_identifier
+            })
     }
 }
 
@@ -284,11 +318,8 @@ fn blank_node_mapping<'a>(
     let supports_triple_terms = cfg!(feature = "rdf-12") && hash_algorithm.is_none();
     // https://www.w3.org/TR/rdf-canon/#canon-algo-algo
     // 1)
-    let mut canonicalization_state = CanonicalizationState {
-        blank_node_to_quads_map: QuadsPerBlankNode::new(),
-        hash_to_blank_nodes_map: BTreeMap::new(),
-        canonical_issuer: IdentifierIssuer::new("c14n"),
-    };
+    let mut blank_node_to_quads_map = QuadsPerBlankNode::new();
+    let mut canonical_issuer = IdentifierIssuer::new("c14n");
     // 2)
     let mut seen_quads = HashSet::new();
     for quad in quads {
@@ -303,78 +334,42 @@ fn blank_node_mapping<'a>(
         if !seen_quads.insert(quad) {
             continue;
         }
-        if let NamedOrBlankNode::BlankNode(bnode) = &quad.subject {
-            add_quad_to_blank_node_to_quads_map_for_blank_node(
-                bnode,
-                quad,
-                &mut canonicalization_state.blank_node_to_quads_map,
-            );
-        }
-        if let Term::BlankNode(bnode) = &quad.object {
-            add_quad_to_blank_node_to_quads_map_for_blank_node(
-                bnode,
-                quad,
-                &mut canonicalization_state.blank_node_to_quads_map,
-            );
-        }
-        #[cfg(feature = "rdf-12")]
-        if let Term::Triple(t) = &quad.object {
-            add_quad_to_blank_node_to_quads_map_based_on_triple(
-                t,
-                quad,
-                &mut canonicalization_state.blank_node_to_quads_map,
-            );
-        }
+        index_triple_blank_nodes(quad.as_triple(), quad, &mut blank_node_to_quads_map);
         if let GraphName::BlankNode(bnode) = &quad.graph_name {
-            add_quad_to_blank_node_to_quads_map_for_blank_node(
-                bnode,
-                quad,
-                &mut canonicalization_state.blank_node_to_quads_map,
-            );
+            index_blank_node(bnode, quad, &mut blank_node_to_quads_map);
         }
     }
     drop(seen_quads);
     // 3)
-    for n in canonicalization_state.blank_node_to_quads_map.keys() {
+    let mut hash_to_blank_nodes = BTreeMap::<_, Vec<_>>::new();
+    for (&node, quads) in &blank_node_to_quads_map {
         // 3.1)
-        let hash = hash_first_degree_quads(&canonicalization_state, n, hash_algorithm);
+        let hash = hash_first_degree_quads(quads, node, hash_algorithm);
         // 3.2)
-        canonicalization_state
-            .hash_to_blank_nodes_map
-            .entry(hash)
-            .or_default()
-            .push(*n);
+        hash_to_blank_nodes.entry(hash).or_default().push(node);
     }
     // 4)
-    canonicalization_state.hash_to_blank_nodes_map = canonicalization_state
-        .hash_to_blank_nodes_map
-        .into_iter()
-        .filter(|(hash, identifier_list)| {
-            match identifier_list.len() {
-                0 => unreachable!(),
-                // 4.1)
-                2.. => true,
-                1 => {
-                    // 4.2)
-                    issue_identifier(
-                        &mut canonicalization_state.canonical_issuer,
-                        identifier_list[0],
-                        algorithm,
-                        hash,
-                    );
-                    // 4.3)
-                    false
-                }
-            }
-        })
-        .collect::<BTreeMap<_, _>>();
+    hash_to_blank_nodes.retain(|hash, identifier_list| {
+        if let [node] = identifier_list.as_slice() {
+            canonical_issuer.issue(node, algorithm, hash);
+            return false;
+        }
+        true
+    });
+    // Singleton groups already have canonical identifiers. Cache the remaining hashes
+    // by blank node, borrowing each hash from its group.
+    let ambiguous_blank_nodes = hash_to_blank_nodes.values().map(Vec::len).sum::<usize>();
+    let mut first_degree_hashes = HashMap::with_capacity(ambiguous_blank_nodes);
+    for (hash, nodes) in &hash_to_blank_nodes {
+        first_degree_hashes.extend(nodes.iter().map(|&node| (node, hash.as_str())));
+    }
+    let mut canonicalization_state = CanonicalizationState {
+        blank_node_to_quads_map,
+        first_degree_hashes,
+        canonical_issuer,
+    };
     // https://www.w3.org/TR/rdf-canon/#h-note-9
     let mut budget = complexity_limit.map(|limit| {
-        let ambiguous_blank_nodes = canonicalization_state
-            .hash_to_blank_nodes_map
-            .values()
-            .map(Vec::len)
-            .sum::<usize>();
         let limit = limit.saturating_mul(ambiguous_blank_nodes);
         CanonicalizationBudget {
             calls: limit,
@@ -382,11 +377,11 @@ fn blank_node_mapping<'a>(
         }
     });
     // 5)
-    for (hash, identifier_list) in take(&mut canonicalization_state.hash_to_blank_nodes_map) {
+    for (hash, identifier_list) in &hash_to_blank_nodes {
         // 5.1)
         let mut hash_path_list = Vec::new();
         // 5.2)
-        for n in identifier_list {
+        for &n in identifier_list {
             // 5.2.1)
             if canonicalization_state
                 .canonical_issuer
@@ -398,12 +393,12 @@ fn blank_node_mapping<'a>(
             // 5.2.2)
             let mut temporary_issuer = IdentifierIssuer::new("b");
             // 5.2.3)
-            issue_identifier(&mut temporary_issuer, n, algorithm, &hash);
+            temporary_issuer.issue(n, algorithm, hash);
             // 5.2.4)
             hash_path_list.push(hash_n_degree_quads(
                 &canonicalization_state,
                 n,
-                &temporary_issuer,
+                temporary_issuer,
                 algorithm,
                 hash_algorithm,
                 &mut budget,
@@ -414,12 +409,9 @@ fn blank_node_mapping<'a>(
         for (result_identifier_issuer, _) in hash_path_list {
             // 5.3.1)
             for existing_identifier in result_identifier_issuer.issued_identifier_order {
-                issue_identifier(
-                    &mut canonicalization_state.canonical_issuer,
-                    existing_identifier,
-                    algorithm,
-                    &hash,
-                );
+                canonicalization_state
+                    .canonical_issuer
+                    .issue(existing_identifier, algorithm, hash);
             }
         }
     }
@@ -432,86 +424,43 @@ fn blank_node_mapping<'a>(
         .collect())
 }
 
-#[cfg(feature = "rdf-12")]
-fn add_quad_to_blank_node_to_quads_map_based_on_triple<'a>(
+fn index_triple_blank_nodes<'a>(
     triple: &'a Triple,
     quad: &'a Quad,
     blank_node_to_quads_map: &mut QuadsPerBlankNode<'a>,
 ) {
     if let NamedOrBlankNode::BlankNode(bnode) = &triple.subject {
-        add_quad_to_blank_node_to_quads_map_for_blank_node(bnode, quad, blank_node_to_quads_map);
+        index_blank_node(bnode, quad, blank_node_to_quads_map);
     }
     if let Term::BlankNode(bnode) = &triple.object {
-        add_quad_to_blank_node_to_quads_map_for_blank_node(bnode, quad, blank_node_to_quads_map);
-    } else if let Term::Triple(t) = &triple.object {
-        add_quad_to_blank_node_to_quads_map_based_on_triple(t, quad, blank_node_to_quads_map);
+        index_blank_node(bnode, quad, blank_node_to_quads_map);
+    }
+    #[cfg(feature = "rdf-12")]
+    if let Term::Triple(triple) = &triple.object {
+        index_triple_blank_nodes(triple, quad, blank_node_to_quads_map);
     }
 }
 
-fn add_quad_to_blank_node_to_quads_map_for_blank_node<'a>(
+fn index_blank_node<'a>(
     bnode: &'a BlankNode,
     quad: &'a Quad,
     blank_node_to_quads_map: &mut QuadsPerBlankNode<'a>,
 ) {
     let entry = blank_node_to_quads_map.entry(bnode).or_default();
-    if !entry.ends_with(&[quad]) {
+    // The same quad can contain this blank node in multiple positions.
+    if entry.last().is_none_or(|&last| !std::ptr::eq(last, quad)) {
         entry.push(quad);
     }
 }
 
-/// RDFC [Issue Identifier Algorithm](https://www.w3.org/TR/rdf-canon/#issue-identifier)
-fn issue_identifier<'a>(
-    issuer: &mut IdentifierIssuer<'a>,
-    blank_node: &'a BlankNode,
-    algorithm: CanonicalizationAlgorithm,
-    hash: &str,
-) -> BlankNode {
-    match issuer.issued_identifier_map.entry(blank_node) {
-        // 1)
-        Entry::Occupied(entry) => entry.get().clone(),
-        Entry::Vacant(entry) => {
-            if algorithm == CanonicalizationAlgorithm::UnstableHashedIds {
-                let mut issued_identifier = BlankNode::new_unchecked(OxString::new_owned(hash));
-                let mut i = 0;
-                while !issuer
-                    .already_issued_identifiers
-                    .insert(issued_identifier.clone())
-                {
-                    i += 1;
-                    issued_identifier = BlankNode::new_unchecked(oxformat!("{hash}{i}"));
-                }
-                entry.insert(issued_identifier.clone());
-                issuer.issued_identifier_order.push(blank_node);
-                issued_identifier
-            } else {
-                // 2)
-                let issued_identifier = BlankNode::new_unchecked(oxformat!(
-                    "{}{}",
-                    issuer.identifier_prefix,
-                    issuer.identifier_counter
-                ));
-                // 3)
-                entry.insert(issued_identifier.clone());
-                issuer.issued_identifier_order.push(blank_node);
-                // 4)
-                issuer.identifier_counter += 1;
-                // 5)
-                issued_identifier
-            }
-        }
-    }
-}
-
 /// RDFC [Hash First Degree Quads](https://www.w3.org/TR/rdf-canon/#hash-1d-quads)
-fn hash_first_degree_quads<'a>(
-    canonicalization_state: &CanonicalizationState<'a>,
-    reference_blank_node_identifier: &'a BlankNode,
+fn hash_first_degree_quads(
+    quads: &[&Quad],
+    reference_blank_node_identifier: &BlankNode,
     hash_algorithm: Option<CanonicalizationHashAlgorithm>,
 ) -> String {
     // 1)
-    let mut nquads = Vec::new();
-    // 2)
-    let quads = &canonicalization_state.blank_node_to_quads_map[&reference_blank_node_identifier];
+    let mut nquads = Vec::with_capacity(quads.len());
     // 3)
     for &quad in quads {
         // 3.1)
@@ -526,14 +475,14 @@ fn hash_first_degree_quads<'a>(
         nquads.push(format!("{quad} .\n"));
     }
     // 3)
-    nquads.sort();
+    nquads.sort_unstable();
     // 4)
     hash_function(&nquads.join(""), hash_algorithm)
 }
 
 /// RDFC [Hash Related Blank Node](https://www.w3.org/TR/rdf-canon/#hash-related-blank-node)
 fn hash_related_blank_node<'a>(
-    canonicalization_state: &CanonicalizationState<'a>,
+    canonicalization_state: &CanonicalizationState<'a, '_>,
     related: &'a BlankNode,
     quad: &'a Quad,
     issuer: &IdentifierIssuer<'a>,
@@ -559,11 +508,7 @@ fn hash_related_blank_node<'a>(
         input.push_str(id.as_str());
     } else {
         // 4)
-        input.push_str(&hash_first_degree_quads(
-            canonicalization_state,
-            related,
-            hash_algorithm,
-        ));
+        input.push_str(canonicalization_state.first_degree_hashes[&related]);
     }
     // 5)
     hash_function(&input, hash_algorithm)
@@ -571,9 +516,9 @@ fn hash_related_blank_node<'a>(
 
 /// RDFC [Hash N Degree Quads](https://www.w3.org/TR/rdf-canon/#hash-nd-quads)
 fn hash_n_degree_quads<'a>(
-    canonicalization_state: &CanonicalizationState<'a>,
+    canonicalization_state: &CanonicalizationState<'a, '_>,
     identifier: &'a BlankNode,
-    issuer: &IdentifierIssuer<'a>,
+    mut issuer: IdentifierIssuer<'a>,
     algorithm: CanonicalizationAlgorithm,
     hash_algorithm: Option<CanonicalizationHashAlgorithm>,
     budget: &mut Option<CanonicalizationBudget>,
@@ -584,7 +529,6 @@ fn hash_n_degree_quads<'a>(
             .checked_sub(1)
             .ok_or(CanonicalizationError::TooComplex)?;
     }
-    let mut issuer = issuer.clone();
     // 1)
     let mut h_n = BTreeMap::<_, Vec<_>>::new();
     // 2)
@@ -592,53 +536,36 @@ fn hash_n_degree_quads<'a>(
     // 3)
     for quad in quads {
         // 3.1)
+        let mut record_related = |component: &'a BlankNode, position| {
+            if component != identifier {
+                let hash = hash_related_blank_node(
+                    canonicalization_state,
+                    component,
+                    quad,
+                    &issuer,
+                    position,
+                    hash_algorithm,
+                );
+                h_n.entry(hash).or_default().push(component);
+            }
+        };
         if let NamedOrBlankNode::BlankNode(component) = &quad.subject {
-            hash_related_blank_node_on_possible_component(
-                canonicalization_state,
-                component,
-                identifier,
-                quad,
-                &issuer,
-                "s",
-                &mut h_n,
-                hash_algorithm,
-            );
+            record_related(component, "s");
         }
         if let Term::BlankNode(component) = &quad.object {
-            hash_related_blank_node_on_possible_component(
-                canonicalization_state,
-                component,
-                identifier,
-                quad,
-                &issuer,
-                "o",
-                &mut h_n,
-                hash_algorithm,
-            );
+            record_related(component, "o");
         }
         #[cfg(feature = "rdf-12")]
-        if let Term::Triple(t) = &quad.object {
-            hash_related_blank_node_on_possible_triple(
-                canonicalization_state,
-                t,
-                identifier,
-                quad,
-                &issuer,
-                &mut h_n,
-                hash_algorithm,
-            );
+        if let Term::Triple(triple) = &quad.object {
+            if let NamedOrBlankNode::BlankNode(component) = &triple.subject {
+                record_related(component, "os");
+            }
+            if let Term::BlankNode(component) = &triple.object {
+                record_related(component, "oo");
+            }
         }
         if let GraphName::BlankNode(component) = &quad.graph_name {
-            hash_related_blank_node_on_possible_component(
-                canonicalization_state,
-                component,
-                identifier,
-                quad,
-                &issuer,
-                "g",
-                &mut h_n,
-                hash_algorithm,
-            );
+            record_related(component, "g");
         }
     }
     // 4)
@@ -668,13 +595,12 @@ fn hash_n_degree_quads<'a>(
             // 5.4.4)
             for related in p {
                 // 5.4.4.1)
-                if let Some(id) = canonicalization_state
+                let id = if let Some(id) = canonicalization_state
                     .canonical_issuer
                     .issued_identifier_map
                     .get(&related)
                 {
-                    path.push_str("_:");
-                    path.push_str(id.as_str());
+                    id
                 } else {
                     // 5.4.4.2)
                     // 5.4.4.2.1)
@@ -682,10 +608,10 @@ fn hash_n_degree_quads<'a>(
                         recursion_list.push(related);
                     }
                     // 5.4.4.2.2)
-                    let id = issue_identifier(&mut issuer_copy, related, algorithm, &related_hash);
-                    path.push_str("_:");
-                    path.push_str(id.as_str());
-                }
+                    issuer_copy.issue(related, algorithm, &related_hash)
+                };
+                path.push_str("_:");
+                path.push_str(id.as_str());
                 // 5.4.4.3)
                 if !chosen_path.is_empty() && path.len() >= chosen_path.len() && path > chosen_path
                 {
@@ -698,15 +624,14 @@ fn hash_n_degree_quads<'a>(
                 let (result_identifier_issuer, result_hash) = hash_n_degree_quads(
                     canonicalization_state,
                     related,
-                    &issuer_copy,
+                    issuer_copy,
                     algorithm,
                     hash_algorithm,
                     budget,
                 )?;
                 // 5.4.5.2)
-                let id = issue_identifier(&mut issuer_copy, related, algorithm, &result_hash);
                 path.push_str("_:");
-                path.push_str(id.as_str());
+                path.push_str(result_identifier_issuer.issued_identifier_map[&related].as_str());
                 // 5.4.5.3)
                 path.push('<');
                 path.push_str(&result_hash);
@@ -734,77 +659,12 @@ fn hash_n_degree_quads<'a>(
     Ok((issuer, hash_function(&data_to_hash, hash_algorithm)))
 }
 
-#[cfg(feature = "rdf-12")]
-fn hash_related_blank_node_on_possible_triple<'a>(
-    canonicalization_state: &CanonicalizationState<'a>,
-    triple: &'a Triple,
-    identifier: &'a BlankNode,
-    quad: &'a Quad,
-    issuer: &IdentifierIssuer<'a>,
-    h_n: &mut BTreeMap<String, Vec<&'a BlankNode>>,
-    hash_algorithm: Option<CanonicalizationHashAlgorithm>,
-) {
-    if let NamedOrBlankNode::BlankNode(component) = &triple.subject {
-        hash_related_blank_node_on_possible_component(
-            canonicalization_state,
-            component,
-            identifier,
-            quad,
-            issuer,
-            "os",
-            h_n,
-            hash_algorithm,
-        );
-    }
-    if let Term::BlankNode(component) = &triple.object {
-        hash_related_blank_node_on_possible_component(
-            canonicalization_state,
-            component,
-            identifier,
-            quad,
-            issuer,
-            "oo",
-            h_n,
-            hash_algorithm,
-        );
-    }
-}
-
-fn hash_related_blank_node_on_possible_component<'a>(
-    canonicalization_state: &CanonicalizationState<'a>,
-    component: &'a BlankNode,
-    identifier: &'a BlankNode,
-    quad: &'a Quad,
-    issuer: &IdentifierIssuer<'a>,
-    position: &str,
-    h_n: &mut BTreeMap<String, Vec<&'a BlankNode>>,
-    hash_algorithm: Option<CanonicalizationHashAlgorithm>,
-) {
-    if component != identifier {
-        // 3.1.1)
-        let hash = hash_related_blank_node(
-            canonicalization_state,
-            component,
-            quad,
-            issuer,
-            position,
-            hash_algorithm,
-        );
-        // 3.1.2)
-        h_n.entry(hash).or_default().push(component);
-    }
-}
-
 fn hash_function(input: &str, hash_algorithm: Option<CanonicalizationHashAlgorithm>) -> String {
     match hash_algorithm {
         #[cfg(feature = "rdfc-10")]
-        Some(CanonicalizationHashAlgorithm::Sha256) => {
-            hex::encode(Sha256::new().chain_update(input).finalize())
-        }
+        Some(CanonicalizationHashAlgorithm::Sha256) => hex::encode(Sha256::digest(input)),
         #[cfg(feature = "rdfc-10")]
-        Some(CanonicalizationHashAlgorithm::Sha384) => {
-            hex::encode(Sha384::new().chain_update(input).finalize())
-        }
+        Some(CanonicalizationHashAlgorithm::Sha384) => hex::encode(Sha384::digest(input)),
         None => {
             let mut hasher = DefaultHasher::new();
             input.hash(&mut hasher);

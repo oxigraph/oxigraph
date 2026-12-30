@@ -15,60 +15,65 @@ pub fn lex_sparql(slice: &str) -> Vec<Spanned<Token<'_>>> {
 }
 
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq)]
-#[logos(skip r"([ \t\n\r]|#[^\r\n]*)+")]
+#[logos(subpattern ws = r"[ \t\r\n]")]
+#[logos(skip r"(?:(?&ws)|#[^\r\n]*)+")]
+#[logos(subpattern hex = r"[0-9A-Fa-f]")]
+#[logos(subpattern echar = r#"\\[tbnrf\\"']"#)]
+#[logos(subpattern uchar = r"\\u(?&hex){4}|\\U(?&hex){8}")]
+#[logos(subpattern integer = r"[0-9]+")]
+#[logos(subpattern decimal = r"[0-9]*\.[0-9]+")]
+#[logos(subpattern exponent = r"[eE][+-]?[0-9]+")]
+#[logos(subpattern double = r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?&exponent)")]
+#[logos(subpattern pn_chars_base = r"[A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}]")]
+#[logos(subpattern pn_chars_u = r"(?&pn_chars_base)|_")]
+#[logos(subpattern varname = r"(?:(?&pn_chars_u)|[0-9])(?:(?&pn_chars_u)|[0-9\u{00B7}\u{0300}-\u{036F}\u{203F}-\u{2040}])*")]
+#[logos(subpattern pn_chars = r"(?&pn_chars_u)|[-0-9\u{00B7}\u{0300}-\u{036F}\u{203F}-\u{2040}]")]
+#[logos(subpattern pn_prefix = r"(?&pn_chars_base)(?:(?:(?&pn_chars)|\.)*(?&pn_chars))?")]
+#[logos(subpattern pname_ns = r"(?&pn_prefix)?:")]
+#[logos(subpattern percent = r"%(?&hex){2}")]
+#[logos(subpattern pn_local_esc = r"\\[_~.\-!$&'()*+,;=/?#@%]")]
+#[logos(subpattern plx = r"(?&percent)|(?&pn_local_esc)")]
+#[logos(subpattern pn_local = r"(?:(?&pn_chars_u)|[:0-9]|(?&plx))(?:(?:(?&pn_chars)|[.:]|(?&plx))*(?:(?&pn_chars)|:|(?&plx)))?")]
 pub enum Token<'a> {
-    #[regex("<([^<>\"{}|^`\\\\\u{00}-\u{20}]|\\\\u[0-9a-fA-F]{4}|\\\\U[0-9a-fA-F]{8})*>")]
+    #[regex(r#"<(?:[^<>"{}|^`\\\u{00}-\u{20}]|(?&uchar))*>"#)]
     IriRef(&'a str),
-    #[regex(
-        "([A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}]([A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}_\\-0-9\u{00B7}\u{0300}-\u{036F}\u{203F}-\u{2040}.]*[A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}_\\-0-9\u{00B7}\u{0300}-\u{036F}\u{203F}-\u{2040}])?)?:([A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}_:0-9]|%[0-9A-Fa-f]{2}|\\\\[_\\~.\\-!$&'()*+,;=/?#@%])(([A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}_\\-0-9\u{00B7}\u{0300}-\u{036F}\u{203F}-\u{2040}.:]|%[0-9A-Fa-f]{2}|\\\\[_\\~.\\-!$&'()*+,;=/?#@%])*([A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}_\\-0-9\u{00B7}\u{0300}-\u{036F}\u{203F}-\u{2040}:]|%[0-9A-Fa-f]{2}|\\\\[_\\~.\\-!$&'()*+,;=/?#@%]))?"
-    )]
+    #[regex(r"(?&pname_ns)(?&pn_local)")]
     PnameLn(&'a str),
-    #[regex(
-        "([A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}]([A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}_\\-0-9\u{00B7}\u{0300}-\u{036F}\u{203F}-\u{2040}.]*[A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}_\\-0-9\u{00B7}\u{0300}-\u{036F}\u{203F}-\u{2040}])?)?:"
-    )]
+    #[regex(r"(?&pname_ns)")]
     PnameNs(&'a str),
-    #[regex(
-        "_:[A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}_0-9]([A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}_\\-0-9\u{00B7}\u{0300}-\u{036F}\u{203F}-\u{2040}.]*[A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}_\\-0-9\u{00B7}\u{0300}-\u{036F}\u{203F}-\u{2040}])?"
-    )]
+    #[regex(r"_:(?:(?&pn_chars_u)|[0-9])(?:(?:(?&pn_chars)|\.)*(?&pn_chars))?")]
     BlankNodeLabel(&'a str),
-    #[regex("'([^'\\\\\r\n]|\\\\[tbnrf\\\\\"']|\\\\u[0-9a-fA-F]{4}|\\\\U[0-9a-fA-F]{8})*'")]
+    #[regex(r"'(?:[^'\\\r\n]|(?&echar)|(?&uchar))*'")]
     StringLiteral1(&'a str),
-    #[regex("\"([^\"\\\\\r\n]|\\\\[tbnrf\\\\\"']|\\\\u[0-9a-fA-F]{4}|\\\\U[0-9a-fA-F]{8})*\"")]
+    #[regex(r#""(?:[^"\\\r\n]|(?&echar)|(?&uchar))*""#)]
     StringLiteral2(&'a str),
-    #[regex("'''('{0,2}([^'\\\\]|\\\\[tbnrf\\\\\"']|\\\\u[0-9a-fA-F]{4}|\\\\U[0-9a-fA-F]{8}))*'''")]
+    #[regex(r"'''(?:'{0,2}(?:[^'\\]|(?&echar)|(?&uchar)))*'''")]
     StringLiteralLong1(&'a str),
-    #[regex(
-        "\"\"\"(\"{0,2}([^\"\\\\]|\\\\[tbnrf\\\\\"']|\\\\u[0-9a-fA-F]{4}|\\\\U[0-9a-fA-F]{8}))*\"\"\""
-    )]
+    #[regex(r#""""(?:"{0,2}(?:[^"\\]|(?&echar)|(?&uchar)))*""""#)]
     StringLiteralLong2(&'a str),
     #[regex("@[a-zA-Z]+(-[a-zA-Z0-9]+)*(--[a-zA-Z]+)?")]
     LangDir(&'a str),
-    #[regex("[0-9]+")]
+    #[regex(r"(?&integer)")]
     Integer(&'a str),
-    #[regex("[0-9]*\\.[0-9]+")]
+    #[regex(r"(?&decimal)")]
     Decimal(&'a str),
-    #[regex("(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))[eE][+\\-]?[0-9]+")]
+    #[regex(r"(?&double)")]
     Double(&'a str),
-    #[regex("\\+[0-9]+")]
+    #[regex(r"\+(?&integer)")]
     IntegerPositive(&'a str),
-    #[regex("\\+[0-9]*\\.[0-9]+")]
+    #[regex(r"\+(?&decimal)")]
     DecimalPositive(&'a str),
-    #[regex("\\+(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))[eE][+\\-]?[0-9]+")]
+    #[regex(r"\+(?&double)")]
     DoublePositive(&'a str),
-    #[regex("-[0-9]+")]
+    #[regex(r"-(?&integer)")]
     IntegerNegative(&'a str),
-    #[regex("-[0-9]*\\.[0-9]+")]
+    #[regex(r"-(?&decimal)")]
     DecimalNegative(&'a str),
-    #[regex("-(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))[eE][+\\-]?[0-9]+")]
+    #[regex(r"-(?&double)")]
     DoubleNegative(&'a str),
-    #[regex(
-        "\\?[A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}_0-9][A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}_0-9\u{00B7}\u{0300}-\u{036F}\u{203F}-\u{2040}]*"
-    )]
-    Var1(&'a str),
-    #[regex(
-        "\\$[A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}_0-9][A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{02FF}\u{0370}-\u{037D}\u{037F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}_0-9\u{00B7}\u{0300}-\u{036F}\u{203F}-\u{2040}]*"
-    )]
-    Var2(&'a str),
+    #[regex(r"\?(?&varname)")]
+    #[regex(r"\$(?&varname)")]
+    Var(&'a str),
     #[regex("[a-zA-Z][a-zA-Z0-9]*(_[a-zA-Z0-9]+)*")]
     Keyword(&'a str),
     #[token("<<(")]
@@ -120,8 +125,7 @@ impl fmt::Display for Token<'_> {
             | Self::StringLiteralLong1(v)
             | Self::StringLiteralLong2(v)
             | Self::LangDir(v)
-            | Self::Var1(v)
-            | Self::Var2(v)
+            | Self::Var(v)
             | Self::Integer(v)
             | Self::Decimal(v)
             | Self::Double(v)

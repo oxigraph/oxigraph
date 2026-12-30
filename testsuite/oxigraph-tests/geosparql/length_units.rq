@@ -1,0 +1,20 @@
+PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX uom: <http://www.opengis.net/def/uom/OGC/1.0/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT (ROUND(geof:length("LINESTRING(0 0, 1 0)"^^geo:wktLiteral, ?unit) * ?scale) AS ?metres) ?case
+WHERE {
+    VALUES (?case ?unit ?scale) {
+        ("metre" uom:metre 1)
+        ("meter" uom:meter 1)
+        ("kilometre" uom:kilometre 1000)
+        ("kilometer" uom:kilometer 1000)
+        ("anyURI literal" "http://www.opengis.net/def/uom/OGC/1.0/kilometre"^^xsd:anyURI 1000)
+        ("plain string" "http://www.opengis.net/def/uom/OGC/1.0/metre" 1)
+        ("area unit" uom:square_metre 1)
+        ("angle unit" uom:radian 1)
+        ("unknown prefix" <http://example.org/uom/metre> 1)
+        ("unknown unit" uom:parsec 1)
+    }
+}

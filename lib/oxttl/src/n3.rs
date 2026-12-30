@@ -1501,7 +1501,7 @@ impl N3Recognizer {
         prefixes: HashMap<OxString, Iri<OxString>>,
     ) -> Parser<Self> {
         Parser::new(
-            Lexer::new(N3Lexer::new(N3LexerMode::N3, lenient), Some(b"#")),
+            Lexer::new(N3Lexer::new(N3LexerMode::N3, lenient)),
             Self {
                 lenient,
                 stack: vec![N3State::N3Doc],

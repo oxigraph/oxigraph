@@ -1,0 +1,10 @@
+PREFIX ex: <http://example.com/>
+
+SELECT * WHERE {
+    VALUES ?p { ex:q2 ex:q3 }
+    LATERAL {
+        ?x ex:q8 ?a .
+        ?y ex:q10 ?b .
+        MINUS { ?x ?p ?y }
+    }
+}

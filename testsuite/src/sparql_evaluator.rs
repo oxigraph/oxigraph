@@ -22,6 +22,7 @@ use spareval::{DefaultServiceHandler, QueryEvaluationError, QueryEvaluator, Quer
 use spargebra::SparqlParser;
 use spargebra::algebra::QueryExpression;
 use spargebra::query::{Query, SelectQuery};
+use spargeo::register_geosparql;
 use sparopt::{Optimizer, Precision, Statistics};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -147,8 +148,8 @@ fn evaluate_negative_result_syntax_test(test: &Test, format: QueryResultsFormat)
         QueryResultsParser::from_format(format)
             .for_reader(read_file(action_file)?)
             .and_then(|output| {
-                if let ReaderQueryResultsParserOutput::Solutions(output) = output {
-                    output.collect::<Result<Vec<_>, _>>()?;
+                if let ReaderQueryResultsParserOutput::Solutions(mut output) = output {
+                    output.try_for_each(|solution| solution.map(drop))?;
                 }
                 Ok(())
             })
@@ -159,20 +160,14 @@ fn evaluate_negative_result_syntax_test(test: &Test, format: QueryResultsFormat)
 }
 
 fn evaluate_evaluation_test(test: &Test) -> Result<()> {
-    let mut dataset = Dataset::new();
-    if let Some(data) = &test.data {
-        load_to_dataset(data, &mut dataset, GraphName::DefaultGraph)?;
-    }
-    for (name, value) in &test.graph_data {
-        load_to_dataset(value, &mut dataset, name.clone())?;
-    }
+    let dataset = load_test_dataset(test)?;
     let query_file = test.query.as_deref().context("No action found")?;
     let query = SparqlParser::new()
         .with_base_iri(query_file)?
         .parse_query(&read_file_to_string(query_file)?)
         .context("Failure to parse query")?;
 
-    let evaluator = QueryEvaluator::new()
+    let evaluator = register_geosparql(QueryEvaluator::new())
         .with_default_service_handler(StaticServiceHandler::new(&test.service_data)?);
 
     let expected_results = load_sparql_query_result(test.result.as_ref().unwrap())
@@ -183,11 +178,7 @@ fn evaluate_evaluation_test(test: &Test) -> Result<()> {
         false
     };
 
-    for with_query_optimizer in [true, false] {
-        let mut evaluator = evaluator.clone();
-        if !with_query_optimizer {
-            evaluator = evaluator.without_optimizations();
-        }
+    for evaluator in [evaluator.clone(), evaluator.without_optimizations()] {
         let actual_results = evaluator.prepare(&query).execute(&dataset)?;
         let actual_results = StaticQueryResults::from_query_results(actual_results, with_order)
             .with_context(|| format!("Error when executing {query}"))?;
@@ -322,9 +313,8 @@ impl DefaultServiceHandler for StaticServiceHandler {
             )))
         })?;
 
-        let evaluator = QueryEvaluator::new().with_default_service_handler(StaticServiceHandler {
-            services: Arc::clone(&self.services),
-        });
+        let evaluator =
+            register_geosparql(QueryEvaluator::new()).with_default_service_handler(self.clone());
         let QueryResults::Solutions(iter) = evaluator
             .prepare(
                 &SelectQuery {
@@ -430,7 +420,7 @@ fn are_query_results_isomorphic(
                             compare_solutions(expected_solution, actual_solution)
                         },
                     )
-                } else {
+                } else if lax_cardinality {
                     expected_solutions.iter().all(|expected_solution| {
                         actual_solutions.iter().any(|actual_solution| {
                             compare_solutions(expected_solution, actual_solution)
@@ -439,6 +429,19 @@ fn are_query_results_isomorphic(
                         expected_solutions.iter().any(|actual_solution| {
                             compare_solutions(expected_solution, actual_solution)
                         })
+                    })
+                } else {
+                    let mut unmatched = actual_solutions.iter().collect::<Vec<_>>();
+                    expected_solutions.iter().all(|expected_solution| {
+                        let Some(index) = unmatched.iter().position(|actual_solution| {
+                            // Checking both directions makes blank node renaming bijective.
+                            compare_solutions(expected_solution, actual_solution)
+                                && compare_solutions(actual_solution, expected_solution)
+                        }) else {
+                            return false;
+                        };
+                        unmatched.swap_remove(index);
+                        true
                     })
                 }
         }
@@ -509,9 +512,11 @@ impl StaticQueryResults {
     fn from_graph(graph: Graph) -> Result<Self> {
         // Hack to normalize literals
         let store = Store::new()?;
-        for t in graph {
-            store.insert(t.in_graph(GraphName::DefaultGraph))?;
-        }
+        store.extend(
+            graph
+                .into_iter()
+                .map(|triple| triple.in_graph(GraphName::DefaultGraph)),
+        )?;
         let graph = store
             .iter()
             .map(|q| Ok(Triple::from(q?)))
@@ -596,18 +601,16 @@ impl StaticQueryResults {
 fn results_diff(expected: StaticQueryResults, actual: StaticQueryResults) -> String {
     match expected {
         StaticQueryResults::Solutions {
-            variables: mut expected_variables,
+            variables: expected_variables,
             solutions: expected_solutions,
             ordered,
         } => match actual {
             StaticQueryResults::Solutions {
-                variables: mut actual_variables,
+                variables: actual_variables,
                 solutions: actual_solutions,
                 ..
             } => {
                 let mut out = String::new();
-                expected_variables.sort_unstable();
-                actual_variables.sort_unstable();
                 if expected_variables != actual_variables {
                     write!(
                         &mut out,
@@ -698,19 +701,30 @@ fn load_to_store(url: &str, store: &Store, to_graph_name: impl Into<GraphName>) 
     Ok(())
 }
 
+fn load_test_dataset(test: &Test) -> Result<Dataset> {
+    let mut dataset = Dataset::new();
+    if let Some(data) = &test.data {
+        load_to_dataset(data, &mut dataset, GraphName::DefaultGraph)?;
+    }
+    for (name, value) in &test.graph_data {
+        load_to_dataset(value, &mut dataset, name.clone())?;
+    }
+    Ok(dataset)
+}
+
 fn load_to_dataset(
     url: &str,
     dataset: &mut Dataset,
     to_graph_name: impl Into<GraphName>,
 ) -> Result<()> {
-    dataset.extend(
-        RdfParser::from_format(guess_rdf_format(url)?)
-            .with_base_iri(url)?
-            .with_default_graph(to_graph_name)
-            .rename_blank_nodes()
-            .for_reader(read_file(url)?)
-            .collect::<Result<Vec<_>, _>>()?,
-    );
+    for quad in RdfParser::from_format(guess_rdf_format(url)?)
+        .with_base_iri(url)?
+        .with_default_graph(to_graph_name)
+        .rename_blank_nodes()
+        .for_reader(read_file(url)?)
+    {
+        dataset.insert(quad?);
+    }
     Ok(())
 }
 
@@ -733,13 +747,7 @@ fn evaluate_query_optimization_test(test: &Test) -> Result<()> {
     let actual = (&if test.data.is_none() && test.graph_data.is_empty() {
         Optimizer::optimize_query_expression(pattern)
     } else {
-        let mut dataset = Dataset::new();
-        if let Some(data) = &test.data {
-            load_to_dataset(data, &mut dataset, GraphName::DefaultGraph)?;
-        }
-        for (name, value) in &test.graph_data {
-            load_to_dataset(value, &mut dataset, name.clone())?;
-        }
+        let dataset = load_test_dataset(test)?;
         Optimizer::optimize_query_expression_with(pattern, &DatasetStatistics(&dataset))
     })
         .into();

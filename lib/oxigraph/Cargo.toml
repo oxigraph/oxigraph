@@ -15,7 +15,7 @@ rust-version.workspace = true
 
 [features]
 default = ["rocksdb"]
-rocksdb = ["oxrocksdb-sys"]
+rocksdb = ["dep:hashlink", "oxrocksdb-sys"]
 js = ["getrandom/wasm_js", "oxsdatatypes/js", "js-sys"]
 http-client = ["oxhttp"]
 http-client-native-tls = ["http-client", "oxhttp/native-tls"]
@@ -24,7 +24,7 @@ http-client-rustls-native = ["http-client", "oxhttp/rustls-ring-native"]
 rocksdb-pkg-config = ["oxrocksdb-sys/pkg-config"]
 rocksdb-debug = []
 rdf-12 = ["oxrdfio/rdf-12", "spareval/sparql-12"]
-geosparql = ["spareval/geosparql"]
+geosparql = ["dep:spargeo"]
 
 [dependencies]
 dashmap.workspace = true
@@ -38,6 +38,7 @@ rustc-hash.workspace = true
 siphasher.workspace = true
 sparesults.workspace = true
 spargebra = { workspace = true, features = ["sep-0002", "sep-0006"] }
+spargeo = { workspace = true, optional = true }
 spareval = { workspace = true, features = [
   "sep-0002",
   "sep-0006",
@@ -47,6 +48,7 @@ thiserror.workspace = true
 url.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+hashlink = { workspace = true, optional = true }
 libc.workspace = true
 oxhttp = { workspace = true, optional = true }
 oxrocksdb-sys = { workspace = true, optional = true }

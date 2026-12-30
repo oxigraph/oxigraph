@@ -1,0 +1,4 @@
+ASK WHERE {
+    <urn:a> ?p 10 .
+    ?p <urn:q>* ?end
+}

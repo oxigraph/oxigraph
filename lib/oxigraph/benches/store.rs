@@ -121,12 +121,27 @@ fn store_load(c: &mut Criterion) {
             do_bulk_load(&store, data);
         })
     });
+    group.bench_function("load BSBM explore 5000 on disk with bulk load", |b| {
+        let data = bsbm_5000_data();
+        b.iter(|| {
+            let path = TempDir::new().unwrap();
+            let store = Store::open(&path).unwrap();
+            do_bulk_load(&store, data);
+        })
+    });
 }
 
 fn bsbm_1000_data() -> &'static [u8] {
     static DATA: OnceLock<Vec<u8>> = OnceLock::new();
     DATA.get_or_init(|| {
         read_bz2_data("https://zenodo.org/records/12663333/files/dataset-1000.nt.bz2")
+    })
+}
+
+fn bsbm_5000_data() -> &'static [u8] {
+    static DATA: OnceLock<Vec<u8>> = OnceLock::new();
+    DATA.get_or_init(|| {
+        read_bz2_data("https://zenodo.org/records/12663333/files/dataset-5000.nt.bz2")
     })
 }
 

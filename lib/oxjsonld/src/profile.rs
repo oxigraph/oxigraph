@@ -149,9 +149,7 @@ impl JsonLdProfileSet {
 impl From<JsonLdProfile> for JsonLdProfileSet {
     #[inline]
     fn from(profile: JsonLdProfile) -> Self {
-        Self {
-            value: profile.to_bit(),
-        }
+        Self::from_profile(profile)
     }
 }
 

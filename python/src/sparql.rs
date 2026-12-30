@@ -8,9 +8,9 @@ use oxigraph::sparql::results::{
     ReaderQueryResultsParserOutput, ReaderSolutionsParser,
 };
 use oxigraph::sparql::{
-    AggregateFunctionAccumulator, PreparedSparqlQuery, QueryEvaluationError, QueryExplanation,
-    QueryResults, QuerySolution, QuerySolutionIter, QueryTripleIter, SparqlEvaluator,
-    SparqlSyntaxError, UpdateEvaluationError, Variable,
+    AggregateFunctionAccumulator, ExpressionTerm, PreparedSparqlQuery, QueryEvaluationError,
+    QueryExplanation, QueryResults, QuerySolution, QuerySolutionIter, QueryTripleIter,
+    SparqlEvaluator, SparqlSyntaxError, UpdateEvaluationError, Variable,
 };
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyRuntimeError, PySyntaxError, PyValueError};
@@ -88,18 +88,15 @@ pub fn sparql_evaluator_from_python(
         for (name, function) in custom_functions {
             evaluator = evaluator.with_custom_function(name.into(), move |args| {
                 Python::attach(|py| {
-                    Some(
-                        function
-                            .call1(
-                                py,
-                                PyTuple::new(py, args.iter().map(|t| PyTerm::from(t.clone())))
-                                    .ok()?,
-                            )
-                            .ok()?
-                            .extract::<Option<PyTerm>>(py)
-                            .ok()??
-                            .into(),
-                    )
+                    let args =
+                        PyTuple::new(py, args.iter().cloned().map(Term::from).map(PyTerm::from))
+                            .ok()?;
+                    function
+                        .call1(py, args)
+                        .ok()?
+                        .extract::<Option<PyTerm>>(py)
+                        .ok()?
+                        .map(|t| Term::from(t).into())
                 })
             })
         }
@@ -142,28 +139,27 @@ struct PyAggregateFunctionAccumulator {
 }
 
 impl AggregateFunctionAccumulator for PyAggregateFunctionAccumulator {
-    fn accumulate(&mut self, element: Term) {
+    fn accumulate(&mut self, element: ExpressionTerm) {
         Python::attach(|py| {
-            self.inner = self.inner.take().and_then(|inner| {
-                inner
-                    .call_method1(py, "accumulate", (PyTerm::from(element),))
-                    .ok()?;
-                Some(inner)
-            })
+            if let Some(inner) = &self.inner
+                && inner
+                    .call_method1(py, "accumulate", (PyTerm::from(Term::from(element)),))
+                    .is_err()
+            {
+                self.inner = None;
+            }
         })
     }
 
-    fn finish(&mut self) -> Option<Term> {
+    fn finish(&mut self) -> Option<ExpressionTerm> {
         Python::attach(|py| {
-            Some(
-                self.inner
-                    .take()?
-                    .call_method0(py, "finish")
-                    .ok()?
-                    .extract::<PyTerm>(py)
-                    .ok()?
-                    .into(),
-            )
+            self.inner
+                .take()?
+                .call_method0(py, "finish")
+                .ok()?
+                .extract::<Option<PyTerm>>(py)
+                .ok()?
+                .map(|t| Term::from(t).into())
         })
     }
 }
@@ -856,26 +852,17 @@ pub fn map_update_evaluation_error(error: UpdateEvaluationError) -> PyErr {
 #[expect(clippy::needless_pass_by_value)]
 pub fn map_sparql_syntax_error(error: SparqlSyntaxError) -> PyErr {
     let location = error.location();
-    // Python 3.9 does not support end line and end column
-    if python_version() >= (3, 10) {
-        let params = (
+    PySyntaxError::new_err((
+        error.to_string(),
+        (
             None::<PathBuf>,
             Some(location.start.line + 1),
             Some(location.start.column + 1),
             None::<Vec<u8>>,
             Some(location.end.line + 1),
             Some(location.end.column + 1),
-        );
-        PySyntaxError::new_err((error.to_string(), params))
-    } else {
-        let params = (
-            None::<PathBuf>,
-            Some(location.start.line + 1),
-            Some(location.start.column + 1),
-            None::<Vec<u8>>,
-        );
-        PySyntaxError::new_err((error.to_string(), params))
-    }
+        ),
+    ))
 }
 
 pub fn map_query_results_parse_error(
@@ -883,36 +870,21 @@ pub fn map_query_results_parse_error(
     file_path: Option<PathBuf>,
 ) -> PyErr {
     match error {
-        QueryResultsParseError::Syntax(error) => {
-            // Python 3.9 does not support end line and end column
-            if python_version() >= (3, 10) {
-                let params = if let Some(location) = error.location() {
-                    (
-                        file_path.map(PathBuf::into_os_string),
-                        Some(location.start.line + 1),
-                        Some(location.start.column + 1),
-                        None::<Vec<u8>>,
-                        Some(location.end.line + 1),
-                        Some(location.end.column + 1),
-                    )
-                } else {
-                    (None, None, None, None, None, None)
-                };
-                PySyntaxError::new_err((error.to_string(), params))
+        QueryResultsParseError::Syntax(error) => PySyntaxError::new_err((
+            error.to_string(),
+            if let Some(location) = error.location() {
+                (
+                    file_path.map(PathBuf::into_os_string),
+                    Some(location.start.line + 1),
+                    Some(location.start.column + 1),
+                    None::<Vec<u8>>,
+                    Some(location.end.line + 1),
+                    Some(location.end.column + 1),
+                )
             } else {
-                let params = if let Some(location) = error.location() {
-                    (
-                        file_path.map(PathBuf::into_os_string),
-                        Some(location.start.line + 1),
-                        Some(location.start.column + 1),
-                        None::<Vec<u8>>,
-                    )
-                } else {
-                    (None, None, None, None)
-                };
-                PySyntaxError::new_err((error.to_string(), params))
-            }
-        }
+                (None, None, None, None, None, None)
+            },
+        )),
         QueryResultsParseError::Io(error) => error.into(),
     }
 }

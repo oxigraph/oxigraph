@@ -16,7 +16,6 @@ use std::fs::File;
 use std::io::{self, BufWriter, Cursor, Read, Write};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 /// Parses RDF graph and dataset serialization formats.
 ///
@@ -136,23 +135,7 @@ pub fn serialize<'py>(
     PyWritable::do_write(
         |output, file_path| {
             let format = lookup_rdf_format(format, file_path.as_deref())?;
-            let mut serializer = RdfSerializer::from_format(format);
-            if let Some(prefixes) = prefixes {
-                for (prefix_name, prefix_iri) in &prefixes {
-                    serializer = serializer
-                        .with_prefix(prefix_name, prefix_iri)
-                        .map_err(|e| {
-                            PyValueError::new_err(format!(
-                                "Could not set prefix {prefix_name:?} to {prefix_iri:?}: {e}"
-                            ))
-                        })?;
-                }
-            }
-            if let Some(base_iri) = base_iri {
-                serializer = serializer.with_base_iri(base_iri).map_err(|e| {
-                    PyValueError::new_err(format!("Invalid base IRI '{base_iri}', {e}"))
-                })?;
-            }
+            let serializer = rdf_serializer(format, prefixes, base_iri)?;
             let mut serializer = serializer.for_writer(output);
             for i in input.try_iter()? {
                 let i = i?;
@@ -174,6 +157,31 @@ pub fn serialize<'py>(
         output,
         py,
     )
+}
+
+pub(crate) fn rdf_serializer(
+    format: RdfFormat,
+    prefixes: Option<BTreeMap<String, String>>,
+    base_iri: Option<&str>,
+) -> PyResult<RdfSerializer> {
+    let mut serializer = RdfSerializer::from_format(format);
+    if let Some(prefixes) = prefixes {
+        for (prefix_name, prefix_iri) in prefixes {
+            serializer = serializer
+                .with_prefix(&prefix_name, &prefix_iri)
+                .map_err(|e| {
+                    PyValueError::new_err(format!(
+                        "Could not set prefix {prefix_name:?} to {prefix_iri:?}: {e}"
+                    ))
+                })?;
+        }
+    }
+    if let Some(base_iri) = base_iri {
+        serializer = serializer
+            .with_base_iri(base_iri)
+            .map_err(|e| PyValueError::new_err(format!("Invalid base IRI '{base_iri}', {e}")))?;
+    }
+    Ok(serializer)
 }
 
 /// An iterator of :py:class:`Quad` returned by :py:func:`parse`.
@@ -622,46 +630,21 @@ pub fn lookup_rdf_format(format: Option<PyRdfFormat>, path: Option<&Path>) -> Py
 
 pub fn map_parse_error(error: RdfParseError, file_path: Option<PathBuf>) -> PyErr {
     match error {
-        RdfParseError::Syntax(error) => {
-            // Python 3.9 does not support end line and end column
-            if python_version() >= (3, 10) {
-                let params = if let Some(location) = error.location() {
-                    (
-                        file_path.map(PathBuf::into_os_string),
-                        Some(location.start.line + 1),
-                        Some(location.start.column + 1),
-                        None::<Vec<u8>>,
-                        Some(location.end.line + 1),
-                        Some(location.end.column + 1),
-                    )
-                } else {
-                    (None, None, None, None, None, None)
-                };
-                PySyntaxError::new_err((error.to_string(), params))
+        RdfParseError::Syntax(error) => PySyntaxError::new_err((
+            error.to_string(),
+            if let Some(location) = error.location() {
+                (
+                    file_path.map(PathBuf::into_os_string),
+                    Some(location.start.line + 1),
+                    Some(location.start.column + 1),
+                    None::<Vec<u8>>,
+                    Some(location.end.line + 1),
+                    Some(location.end.column + 1),
+                )
             } else {
-                let params = if let Some(location) = error.location() {
-                    (
-                        file_path.map(PathBuf::into_os_string),
-                        Some(location.start.line + 1),
-                        Some(location.start.column + 1),
-                        None::<Vec<u8>>,
-                    )
-                } else {
-                    (None, None, None, None)
-                };
-                PySyntaxError::new_err((error.to_string(), params))
-            }
-        }
+                (None, None, None, None, None, None)
+            },
+        )),
         RdfParseError::Io(error) => error.into(),
     }
-}
-
-pub fn python_version() -> (u8, u8) {
-    static VERSION: OnceLock<(u8, u8)> = OnceLock::new();
-    *VERSION.get_or_init(|| {
-        Python::attach(|py| {
-            let v = py.version_info();
-            (v.major, v.minor)
-        })
-    })
 }

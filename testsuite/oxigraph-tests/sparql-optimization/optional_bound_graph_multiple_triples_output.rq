@@ -1,0 +1,11 @@
+SELECT * WHERE {
+    VALUES () { () }
+    BIND(<urn:g:0> AS ?g)
+    LATERAL {
+        VALUES () { () }
+        OPTIONAL {
+            GRAPH ?g { ?s <urn:q> ?o2 }
+            LATERAL { GRAPH ?g { ?s ?p ?o } }
+        }
+    }
+}

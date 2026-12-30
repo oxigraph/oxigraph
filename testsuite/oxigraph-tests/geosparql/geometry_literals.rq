@@ -1,0 +1,15 @@
+PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+
+ASK WHERE {
+    BIND("POINT(1.5 2.5)"^^geo:wktLiteral AS ?point)
+    BIND('{"type":"Point","coordinates":[1.5,2.5]}'^^geo:geoJSONLiteral AS ?geojson)
+    BIND(geof:centroid(?point) AS ?result)
+    BIND(geof:sfEquals("POINT(1.5 2.5)", ?point) AS ?plainString)
+    FILTER(
+        geof:sfEquals(?point, ?geojson) &&
+        STRSTARTS(STR(?result), "<http://www.opengis.net/def/crs/OGC/1.3/CRS84>") &&
+        geof:sfEquals(?point, ?result) &&
+        !BOUND(?plainString)
+    )
+}

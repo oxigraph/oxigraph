@@ -310,7 +310,7 @@ pub fn main() -> anyhow::Result<()> {
                 io::read_to_string(stdin().lock())?
             };
             let store = Store::open_read_only(location)?;
-            let mut evaluator = sparql_evaluator();
+            let mut evaluator = SparqlEvaluator::new();
             if let Some(base) = query_base {
                 evaluator = evaluator.with_base_iri(&base)?;
             }
@@ -462,7 +462,7 @@ pub fn main() -> anyhow::Result<()> {
                 io::read_to_string(stdin().lock())?
             };
             let store = Store::open(location)?;
-            let mut evaluator = sparql_evaluator();
+            let mut evaluator = SparqlEvaluator::new();
             if let Some(base) = update_base {
                 evaluator = evaluator.with_base_iri(&base)?;
             }
@@ -755,7 +755,7 @@ fn serve(
     union_default_graph: bool,
     timeout_s: Option<u64>,
 ) -> anyhow::Result<()> {
-    let sparql_evaluator = sparql_evaluator();
+    let sparql_evaluator = SparqlEvaluator::new();
     let timeout = timeout_s.map(Duration::from_secs);
     let mut server = if cors {
         Server::new(cors_middleware(move |request| {
@@ -1151,7 +1151,12 @@ fn handle_request(
                     .ok_or_else(|| unsupported_media_type(&content_type))?;
                 let mut transaction = store.start_transaction().map_err(internal_server_error)?;
                 transaction.clear().map_err(internal_server_error)?;
-                web_load_dataset(store, request, format, Some(transaction))?;
+                web_load(
+                    store,
+                    request,
+                    RdfParser::from_format(format),
+                    Some(transaction),
+                )?;
                 Response::builder()
                     .status(StatusCode::NO_CONTENT)
                     .body(Body::empty())
@@ -1218,7 +1223,7 @@ fn handle_request(
                 let format = RdfFormat::from_media_type(&content_type)
                     .ok_or_else(|| unsupported_media_type(&content_type))?;
                 if format.supports_datasets() {
-                    web_load_dataset(store, request, format, None)?;
+                    web_load(store, request, RdfParser::from_format(format), None)?;
                     Response::builder().status(StatusCode::NO_CONTENT)
                 } else {
                     let graph =
@@ -1870,10 +1875,6 @@ fn content_type(request: &Request<Body>) -> Option<String> {
     )
 }
 
-fn sparql_evaluator() -> SparqlEvaluator {
-    SparqlEvaluator::new()
-}
-
 fn service_description_response(
     request: &Request<Body>,
     kind: EndpointKind,
@@ -1901,58 +1902,33 @@ fn web_load_graph(
     to_graph_name: &GraphName,
     transaction: Option<Transaction<'_>>,
 ) -> Result<(), HttpError> {
-    let args = RequestParams::from_request_url(request);
-    let base_iri = if let GraphName::NamedNode(graph_name) = to_graph_name {
-        Some(graph_name.as_str())
-    } else {
-        None
-    };
     let mut parser = RdfParser::from_format(format)
         .without_named_graphs()
         .with_default_graph(to_graph_name.clone());
-    if args.contains("lenient") {
-        parser = parser.lenient();
+    if let GraphName::NamedNode(graph_name) = to_graph_name {
+        parser = parser
+            .with_base_iri(graph_name.as_str())
+            .map_err(bad_request)?;
     }
-    if let Some(base_iri) = base_iri {
-        parser = parser.with_base_iri(base_iri).map_err(bad_request)?;
-    }
-    if args.contains("no_transaction") {
-        if let Some(transaction) = transaction {
-            transaction.commit().map_err(internal_server_error)?;
-        }
-        let mut loader = web_bulk_loader(store, request);
-        loader
-            .load_from_reader(parser, request.body_mut())
-            .map_err(loader_to_http_error)?;
-        loader.commit().map_err(internal_server_error)
-    } else if let Some(mut transaction) = transaction {
-        transaction
-            .load_from_reader(parser, request.body_mut())
-            .map_err(loader_to_http_error)?;
-        transaction.commit().map_err(internal_server_error)
-    } else {
-        store
-            .load_from_reader(parser, request.body_mut())
-            .map_err(loader_to_http_error)
-    }
+    web_load(store, request, parser, transaction)
 }
 
-fn web_load_dataset(
+fn web_load(
     store: &Store,
     request: &mut Request<Body>,
-    format: RdfFormat,
+    mut parser: RdfParser,
     transaction: Option<Transaction<'_>>,
 ) -> Result<(), HttpError> {
     let args = RequestParams::from_request_url(request);
-    let mut parser = RdfParser::from_format(format);
-    if args.contains("lenient") {
+    let lenient = args.contains("lenient");
+    if lenient {
         parser = parser.lenient();
     }
     if args.contains("no_transaction") {
         if let Some(transaction) = transaction {
             transaction.commit().map_err(internal_server_error)?;
         }
-        let mut loader = web_bulk_loader(store, request);
+        let mut loader = web_bulk_loader(store, lenient);
         loader
             .load_from_reader(parser, request.body_mut())
             .map_err(loader_to_http_error)?;
@@ -1969,7 +1945,7 @@ fn web_load_dataset(
     }
 }
 
-fn web_bulk_loader<'a>(store: &'a Store, request: &Request<Body>) -> BulkLoader<'a> {
+fn web_bulk_loader(store: &Store, lenient: bool) -> BulkLoader<'_> {
     let start = Instant::now();
     let mut loader = store.bulk_loader().on_progress(move |size| {
         let elapsed = start.elapsed();
@@ -1980,8 +1956,7 @@ fn web_bulk_loader<'a>(store: &'a Store, request: &Request<Body>) -> BulkLoader<
             ((size as f64) / elapsed.as_secs_f64()).round()
         )
     });
-    let args = RequestParams::from_request_url(request);
-    if args.contains("lenient") {
+    if lenient {
         loader = loader.on_parse_error(move |e| {
             eprintln!("Parsing error: {e}");
             Ok(())

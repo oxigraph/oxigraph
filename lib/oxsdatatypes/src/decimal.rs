@@ -115,33 +115,70 @@ impl Decimal {
     #[inline]
     #[must_use]
     pub fn checked_div(self, rhs: impl Into<Self>) -> Option<Self> {
-        // Idea: we shift the dividend left as much as possible to keep as much precision as possible
-        // And we shift right the divisor as much as possible
-        // Do the multiplication and do the required shift
-        let mut left = self.value;
-        let mut shift_left = 0_u32;
-        if left != 0 {
-            while let Some(r) = left.checked_mul(10) {
-                left = r;
-                shift_left += 1;
-            }
+        let rhs = rhs.into();
+        if rhs.value == 0 {
+            return None;
         }
-        let mut right = rhs.into().value;
-        let mut shift_right = 0_u32;
-        if right != 0 {
-            while right % 10 == 0 {
-                right /= 10;
-                shift_right += 1;
-            }
+        if self.value == 0 {
+            return Some(self);
+        }
+        if let Some(result) = self.checked_div_scaled(rhs) {
+            return Some(result);
         }
 
-        // We do division + shift
-        let shift = (shift_left + shift_right).checked_sub(DECIMAL_PART_DIGITS)?;
+        // Generate fractional digits one at a time when scaling the dividend would overflow.
+        let dividend = self.value.unsigned_abs();
+        let divisor = rhs.value.unsigned_abs();
+        let sign = if self.is_negative() == rhs.is_negative() {
+            1
+        } else {
+            -1
+        };
+        let mut quotient = sign * i128::try_from(dividend / divisor).ok()?;
+        let mut remainder = dividend % divisor;
+        for _ in 0..DECIMAL_PART_DIGITS {
+            let mut digit = 0;
+            let mut next_remainder = 0;
+            // Both addends are below the divisor, which is at most 2^127.
+            for _ in 0..10 {
+                next_remainder += remainder;
+                if next_remainder >= divisor {
+                    next_remainder -= divisor;
+                    digit += 1;
+                }
+            }
+            quotient = quotient.checked_mul(10)?.checked_add(sign * digit)?;
+            remainder = next_remainder;
+        }
+        Some(Self { value: quotient })
+    }
+
+    fn checked_div_scaled(self, rhs: Self) -> Option<Self> {
+        // Cancel trailing zeros in the divisor against the dividend's scale.
+        let mut divisor = rhs.value;
+        let mut shift = DECIMAL_PART_DIGITS;
+        while shift > 0 && divisor % 10 == 0 {
+            divisor /= 10;
+            shift -= 1;
+        }
         Some(Self {
-            value: left
-                .checked_div(right)?
-                .checked_div(10_i128.checked_pow(shift)?)?,
+            value: self
+                .value
+                .checked_mul(10_i128.pow(shift))?
+                .checked_div(divisor)?,
         })
+    }
+
+    // Round the exact quotient to an integer, with ties toward positive infinity.
+    pub(super) fn checked_div_round(self, rhs: Self) -> Option<i128> {
+        let quotient = self.value.checked_div(rhs.value)?;
+        let remainder = self.value.checked_rem(rhs.value)?.unsigned_abs();
+        let distance_to_next = rhs.value.unsigned_abs() - remainder;
+        if self.is_negative() == rhs.is_negative() {
+            quotient.checked_add(i128::from(remainder >= distance_to_next))
+        } else {
+            quotient.checked_sub(i128::from(remainder > distance_to_next))
+        }
     }
 
     /// [op:numeric-mod](https://www.w3.org/TR/xpath-functions-31/#func-numeric-mod)
@@ -276,81 +313,63 @@ impl Decimal {
 impl From<bool> for Decimal {
     #[inline]
     fn from(value: bool) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<i8> for Decimal {
     #[inline]
     fn from(value: i8) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<i16> for Decimal {
     #[inline]
     fn from(value: i16) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<i32> for Decimal {
     #[inline]
     fn from(value: i32) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<i64> for Decimal {
     #[inline]
     fn from(value: i64) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<u8> for Decimal {
     #[inline]
     fn from(value: u8) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<u16> for Decimal {
     #[inline]
     fn from(value: u16) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<u32> for Decimal {
     #[inline]
     fn from(value: u32) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
 impl From<u64> for Decimal {
     #[inline]
     fn from(value: u64) -> Self {
-        Self {
-            value: i128::from(value) * DECIMAL_PART_POW,
-        }
+        Self::new_from_i128_unchecked(value.into())
     }
 }
 
@@ -379,12 +398,9 @@ impl TryFrom<u128> for Decimal {
 
     #[inline]
     fn try_from(value: u128) -> Result<Self, Self::Error> {
-        Ok(Self {
-            value: i128::try_from(value)
-                .map_err(|_| TooLargeForDecimalError)?
-                .checked_mul(DECIMAL_PART_POW)
-                .ok_or(TooLargeForDecimalError)?,
-        })
+        i128::try_from(value)
+            .map_err(|_| TooLargeForDecimalError)?
+            .try_into()
     }
 }
 
@@ -473,15 +489,24 @@ impl TryFrom<Decimal> for Integer {
 
     #[inline]
     fn try_from(value: Decimal) -> Result<Self, Self::Error> {
-        Ok(i64::try_from(
-            value
-                .value
-                .checked_div(DECIMAL_PART_POW)
-                .ok_or(TooLargeForIntegerError)?,
-        )
-        .map_err(|_| TooLargeForIntegerError)?
-        .into())
+        Ok(i64::try_from(value.as_i128())
+            .map_err(|_| TooLargeForIntegerError)?
+            .into())
     }
+}
+
+pub(super) fn decimal_prefix(input: &str) -> (&str, &str) {
+    let mut dot_seen = false;
+    for (index, byte) in input.bytes().enumerate() {
+        if byte.is_ascii_digit() {
+            continue;
+        }
+        if byte != b'.' || dot_seen {
+            return input.split_at(index);
+        }
+        dot_seen = true;
+    }
+    (input, "")
 }
 
 impl FromStr for Decimal {

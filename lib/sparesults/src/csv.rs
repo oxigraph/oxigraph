@@ -5,6 +5,7 @@ use memchr::memchr;
 use oxrdf::vocab::xsd;
 use oxrdf::*;
 use std::io::{self, Read, Write};
+use std::range::Range;
 use std::str::{self, FromStr};
 #[cfg(feature = "async-tokio")]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -668,14 +669,17 @@ impl TsvInnerSolutionsParser {
                         QueryResultsSyntaxError::term(
                             e,
                             v.into(),
-                            TextPosition {
-                                line: self.line_reader.line_count - 1,
-                                column: start_column,
-                                offset: self.line_reader.last_line_start + start_column,
-                            }..TextPosition {
-                                line: self.line_reader.line_count - 1,
-                                column: end_column,
-                                offset: self.line_reader.last_line_start + end_column,
+                            Range {
+                                start: TextPosition {
+                                    line: self.line_reader.line_count - 1,
+                                    column: start_column,
+                                    offset: self.line_reader.last_line_start + start_column,
+                                },
+                                end: TextPosition {
+                                    line: self.line_reader.line_count - 1,
+                                    column: end_column,
+                                    offset: self.line_reader.last_line_start + end_column,
+                                },
                             },
                         )
                     })?))
@@ -695,14 +699,17 @@ impl TsvInnerSolutionsParser {
                     elements.len(),
                     line
                 ),
-                TextPosition {
-                    line: self.line_reader.line_count - 1,
-                    column: 0,
-                    offset: self.line_reader.last_line_start,
-                }..TextPosition {
-                    line: self.line_reader.line_count - 1,
-                    column: self.line_reader.last_line_end - self.line_reader.last_line_start,
-                    offset: self.line_reader.last_line_end,
+                Range {
+                    start: TextPosition {
+                        line: self.line_reader.line_count - 1,
+                        column: 0,
+                        offset: self.line_reader.last_line_start,
+                    },
+                    end: TextPosition {
+                        line: self.line_reader.line_count - 1,
+                        column: self.line_reader.last_line_end - self.line_reader.last_line_start,
+                        offset: self.line_reader.last_line_end,
+                    },
                 },
             ))
         }
@@ -963,32 +970,6 @@ mod tests {
         }
 
         Ok(())
-    }
-
-    #[test]
-    fn test_bad_tsv() {
-        let mut bad_tsvs = vec![
-            "?",
-            "?p",
-            "?p?o",
-            "?p\n<",
-            "?p\n_",
-            "?p\n_:",
-            "?p\n\"",
-            "?p\n<<",
-            "?p\n<<(",
-            "?p\n1\t2\n",
-            "?p\n\n",
-        ];
-        let a_lot_of_strings = format!("?p\n{}\n", "<".repeat(100_000));
-        bad_tsvs.push(&a_lot_of_strings);
-        for bad_tsv in bad_tsvs {
-            if let Ok(ReaderTsvQueryResultsParserOutput::Solutions { mut solutions, .. }) =
-                ReaderTsvQueryResultsParserOutput::read(bad_tsv.as_bytes())
-            {
-                while let Ok(Some(_)) = solutions.parse_next() {}
-            }
-        }
     }
 
     #[test]

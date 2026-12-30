@@ -1,0 +1,4 @@
+ASK WHERE {
+    () a? ?start .
+    ?start a|^(a*/a*) ?end
+}

@@ -36,8 +36,6 @@ use rustc_hash::FxHashSet;
 use spargebra::Query;
 use spargebra::algebra::QueryDatasetSpecification as AlQueryDatasetSpecification;
 use spargebra::update::DeleteInsertOperation;
-#[cfg(feature = "geosparql")]
-use spargeo::GEOSPARQL_EXTENSION_FUNCTIONS;
 use sparopt::Optimizer;
 pub use sparopt::Precision;
 use sparopt::algebra::QueryExpression;
@@ -91,15 +89,9 @@ impl Default for QueryEvaluator {
 impl QueryEvaluator {
     #[must_use]
     pub fn new() -> Self {
-        #[cfg_attr(not(feature = "geosparql"), expect(unused_mut))]
-        let mut custom_functions = CustomFunctionRegistry::default();
-        #[cfg(feature = "geosparql")]
-        for (name, implementation) in GEOSPARQL_EXTENSION_FUNCTIONS.iter().cloned() {
-            custom_functions.insert(name, Arc::new(implementation));
-        }
         Self {
             service_handler: ServiceHandlerRegistry::default(),
-            custom_functions,
+            custom_functions: CustomFunctionRegistry::default(),
             custom_aggregate_functions: CustomAggregateFunctionRegistry::default(),
             without_optimizations: false,
             run_stats: false,
@@ -155,24 +147,29 @@ impl QueryEvaluator {
 
     /// Adds a custom SPARQL evaluation function.
     ///
-    /// Example with a function serializing terms to N-Triples:
+    /// Example with a function converting string literals to upper case:
     /// ```
     /// use oxrdf::{Dataset, Literal, NamedNode};
-    /// use spareval::{QueryEvaluator, QueryResults};
+    /// use spareval::{ExpressionTerm, QueryEvaluator, QueryResults};
     /// use spargebra::SparqlParser;
     ///
     /// let evaluator = QueryEvaluator::new().with_custom_function(
-    ///     NamedNode::new("http://www.w3.org/ns/formats/N-Triples")?,
-    ///     |args| args.get(0).map(|t| Literal::from(t.to_string()).into()),
+    ///     NamedNode::new("http://example.com/upper-case")?,
+    ///     |args| {
+    ///         let [ExpressionTerm::StringLiteral(value)] = args else {
+    ///             return None;
+    ///         };
+    ///         Some(ExpressionTerm::StringLiteral(value.to_uppercase().into()))
+    ///     },
     /// );
     /// let query = SparqlParser::new()
-    ///     .parse_query("SELECT (<http://www.w3.org/ns/formats/N-Triples>(1) AS ?nt) WHERE {}")?;
+    ///     .parse_query("SELECT (<http://example.com/upper-case>('foo') AS ?r) WHERE {}")?;
     /// if let QueryResults::Solutions(mut solutions) =
     ///     evaluator.prepare(&query).execute(&Dataset::new())?
     /// {
     ///     assert_eq!(
-    ///         solutions.next().unwrap()?.get("nt"),
-    ///         Some(&Literal::from("\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>").into())
+    ///         solutions.next().unwrap()?.get("r"),
+    ///         Some(&Literal::from("FOO").into())
     ///     );
     /// }
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
@@ -182,7 +179,7 @@ impl QueryEvaluator {
     pub fn with_custom_function(
         mut self,
         name: NamedNode,
-        evaluator: impl Fn(&[Term]) -> Option<Term> + Send + Sync + 'static,
+        evaluator: impl Fn(&[ExpressionTerm]) -> Option<ExpressionTerm> + Send + Sync + 'static,
     ) -> Self {
         self.custom_functions.insert(name, Arc::new(evaluator));
         self
@@ -191,18 +188,23 @@ impl QueryEvaluator {
     /// Returns the list of custom functions currently registered in the evaluator.
     ///
     /// ```
-    /// use oxrdf::{Literal, NamedNode};
-    /// use spareval::QueryEvaluator;
+    /// use oxrdf::NamedNode;
+    /// use spareval::{ExpressionTerm, QueryEvaluator};
     ///
     /// let evaluator = QueryEvaluator::new().with_custom_function(
-    ///     NamedNode::new("http://www.w3.org/ns/formats/N-Triples")?,
-    ///     |args| args.get(0).map(|t| Literal::from(t.to_string()).into()),
+    ///     NamedNode::new("http://example.com/upper-case")?,
+    ///     |args| {
+    ///         let [ExpressionTerm::StringLiteral(value)] = args else {
+    ///             return None;
+    ///         };
+    ///         Some(ExpressionTerm::StringLiteral(value.to_uppercase().into()))
+    ///     },
     /// );
     /// assert!(
     ///     evaluator
     ///         .custom_functions()
     ///         .collect::<Vec<_>>()
-    ///         .contains(&&NamedNode::new("http://www.w3.org/ns/formats/N-Triples")?)
+    ///         .contains(&&NamedNode::new("http://example.com/upper-case")?)
     /// );
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
     /// ```
@@ -216,8 +218,10 @@ impl QueryEvaluator {
     ///
     /// Example with a function doing concatenation:
     /// ```
-    /// use oxrdf::{Dataset, Literal, NamedNode, Term};
-    /// use spareval::{AggregateFunctionAccumulator, QueryEvaluator, QueryResults};
+    /// use oxrdf::{Dataset, Literal, NamedNode};
+    /// use spareval::{
+    ///     AggregateFunctionAccumulator, ExpressionTerm, QueryEvaluator, QueryResults,
+    /// };
     /// use spargebra::SparqlParser;
     /// use std::mem::take;
     ///
@@ -226,17 +230,17 @@ impl QueryEvaluator {
     /// }
     ///
     /// impl AggregateFunctionAccumulator for ConcatAccumulator {
-    ///     fn accumulate(&mut self, element: Term) {
-    ///         if let Term::Literal(v) = element {
+    ///     fn accumulate(&mut self, element: ExpressionTerm) {
+    ///         if let ExpressionTerm::StringLiteral(v) = element {
     ///             if !self.value.is_empty() {
     ///                 self.value.push(' ');
     ///             }
-    ///             self.value.push_str(v.value());
+    ///             self.value.push_str(&v);
     ///         }
     ///     }
     ///
-    ///     fn finish(&mut self) -> Option<Term> {
-    ///         Some(Literal::from(take(&mut self.value)).into())
+    ///     fn finish(&mut self) -> Option<ExpressionTerm> {
+    ///         Some(ExpressionTerm::StringLiteral(take(&mut self.value).into()))
     ///     }
     /// }
     ///
@@ -251,14 +255,14 @@ impl QueryEvaluator {
     /// let query = SparqlParser::new()
     ///     .with_custom_aggregate_function(NamedNode::new("http://example.com/concat")?)
     ///     .parse_query(
-    ///         "SELECT (<http://example.com/concat>(?v) AS ?r) WHERE { VALUES ?v { 1 2 3 } }",
+    ///         "SELECT (<http://example.com/concat>(?v) AS ?r) WHERE { VALUES ?v { \"a\" \"b\" \"c\" } }",
     ///     )?;
     /// if let QueryResults::Solutions(mut solutions) =
     ///     evaluator.prepare(&query).execute(&Dataset::new())?
     /// {
     ///     assert_eq!(
     ///         solutions.next().unwrap()?.get("r"),
-    ///         Some(&Literal::from("1 2 3").into())
+    ///         Some(&Literal::from("a b c").into())
     ///     );
     /// }
     /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
@@ -647,105 +651,49 @@ impl PreparedQuery<'_> {
         QueryExplanation,
     ) {
         let start_planning = Timer::now();
-        let (results, plan_node_with_stats, planning_duration) = match self.query {
-            Query::Select(query) => {
-                let mut pattern = QueryExpression::from(&query.expression);
-                if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression_with(
-                        pattern,
-                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
-                    );
+        let expression = match self.query {
+            Query::Select(query) => &query.expression,
+            Query::Ask(query) => &query.expression,
+            Query::Construct(query) => &query.expression,
+            Query::Describe(query) => &query.pattern,
+        };
+        let mut pattern = QueryExpression::from(expression);
+        if !self.evaluator.without_optimizations {
+            pattern = Optimizer::optimize_query_expression_with(
+                pattern,
+                &QueryDatasetStatistics::new(&dataset, &self.dataset),
+            );
+        }
+        let planning_duration = start_planning.elapsed();
+        let (results, plan_node_with_stats) = match self.evaluator.simple_evaluator(
+            dataset,
+            self.dataset,
+            self.query.base_iri(),
+            explain,
+        ) {
+            Ok(evaluator) => match self.query {
+                Query::Select(_) => {
+                    let (results, explanation) =
+                        evaluator.evaluate_select(&pattern, self.substitutions);
+                    (results.map(QueryResults::Solutions), explanation)
                 }
-                let planning_duration = start_planning.elapsed();
-                let (results, explanation) = match self.evaluator.simple_evaluator(
-                    dataset,
-                    self.dataset,
-                    query.base_iri.as_ref(),
-                    explain,
-                ) {
-                    Ok(evaluator) => evaluator.evaluate_select(&pattern, self.substitutions),
-                    Err(e) => (Err(e), Rc::new(EvalNodeWithStats::empty())),
-                };
-                (
-                    results.map(QueryResults::Solutions),
-                    explanation,
-                    planning_duration,
-                )
-            }
-            Query::Ask(query) => {
-                let mut pattern = QueryExpression::from(&query.expression);
-                if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression_with(
-                        pattern,
-                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
-                    );
+                Query::Ask(_) => {
+                    let (results, explanation) =
+                        evaluator.evaluate_ask(&pattern, self.substitutions);
+                    (results.map(QueryResults::Boolean), explanation)
                 }
-                let planning_duration = start_planning.elapsed();
-                let (results, explanation) = match self.evaluator.simple_evaluator(
-                    dataset,
-                    self.dataset,
-                    query.base_iri.as_ref(),
-                    explain,
-                ) {
-                    Ok(evaluator) => evaluator.evaluate_ask(&pattern, self.substitutions),
-                    Err(e) => (Err(e), Rc::new(EvalNodeWithStats::empty())),
-                };
-                (
-                    results.map(QueryResults::Boolean),
-                    explanation,
-                    planning_duration,
-                )
-            }
-            Query::Construct(query) => {
-                let mut pattern = QueryExpression::from(&query.expression);
-                if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression_with(
-                        pattern,
-                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
-                    );
+                Query::Construct(query) => {
+                    let (results, explanation) =
+                        evaluator.evaluate_construct(&pattern, &query.template, self.substitutions);
+                    (results.map(QueryResults::Graph), explanation)
                 }
-                let planning_duration = start_planning.elapsed();
-                let (results, explanation) = match self.evaluator.simple_evaluator(
-                    dataset,
-                    self.dataset,
-                    query.base_iri.as_ref(),
-                    explain,
-                ) {
-                    Ok(evaluator) => {
-                        evaluator.evaluate_construct(&pattern, &query.template, self.substitutions)
-                    }
-                    Err(e) => (Err(e), Rc::new(EvalNodeWithStats::empty())),
-                };
-                (
-                    results.map(QueryResults::Graph),
-                    explanation,
-                    planning_duration,
-                )
-            }
-            Query::Describe(query) => {
-                let mut pattern = QueryExpression::from(&query.pattern);
-                if !self.evaluator.without_optimizations {
-                    pattern = Optimizer::optimize_query_expression_with(
-                        pattern,
-                        &QueryDatasetStatistics::new(&dataset, &self.dataset),
-                    );
+                Query::Describe(_) => {
+                    let (results, explanation) =
+                        evaluator.evaluate_describe(&pattern, self.substitutions);
+                    (results.map(QueryResults::Graph), explanation)
                 }
-                let planning_duration = start_planning.elapsed();
-                let (results, explanation) = match self.evaluator.simple_evaluator(
-                    dataset,
-                    self.dataset,
-                    query.base_iri.as_ref(),
-                    explain,
-                ) {
-                    Ok(evaluator) => evaluator.evaluate_describe(&pattern, self.substitutions),
-                    Err(e) => (Err(e), Rc::new(EvalNodeWithStats::empty())),
-                };
-                (
-                    results.map(QueryResults::Graph),
-                    explanation,
-                    planning_duration,
-                )
-            }
+            },
+            Err(e) => (Err(e), Rc::new(EvalNodeWithStats::empty())),
         };
         let explanation = QueryExplanation {
             inner: plan_node_with_stats,
@@ -858,15 +806,15 @@ pub(crate) type CustomAggregateFunctionRegistry = HashMap<
     Arc<dyn (Fn() -> Box<dyn AggregateFunctionAccumulator + Send + Sync>) + Send + Sync>,
 >;
 
-/// A trait for custom aggregate function implementation.
+/// A trait for aggregate function implementation.
 ///
 /// The accumulator accumulates values using the [`accumulate`](Self::accumulate) method
 /// and returns a final aggregated value (or an error) using [`finish`](Self::finish).
 ///
 /// See [`QueryEvaluator::with_custom_aggregate_function`] for an example.
 pub trait AggregateFunctionAccumulator {
-    fn accumulate(&mut self, element: Term);
-    fn finish(&mut self) -> Option<Term>;
+    fn accumulate(&mut self, element: ExpressionTerm);
+    fn finish(&mut self) -> Option<ExpressionTerm>;
 }
 
 /// An extended SPARQL query [dataset specification](https://www.w3.org/TR/sparql11-query/#specifyingDataset).
@@ -1443,7 +1391,7 @@ mod tests {
     }
 
     #[test]
-    fn same_term_join_respects_substitutions_in_exists() {
+    fn same_term_join_respects_substitutions() {
         let dataset = Dataset::from_iter(["urn:p", "urn:q"].map(|predicate| {
             Quad::new(
                 NamedNode::new_unchecked("urn:s"),
@@ -1452,33 +1400,63 @@ mod tests {
                 GraphName::DefaultGraph,
             )
         }));
+        let pattern = "?a <urn:p> ?x . ?b <urn:q> ?y . FILTER(sameTerm(?a, ?b))";
+        for pattern in [pattern.to_owned(), format!("FILTER EXISTS {{ {pattern} }}")] {
+            let query = SparqlParser::new()
+                .parse_query(&format!("SELECT ?a ?b WHERE {{ {pattern} }}"))
+                .unwrap();
+            for variable in ["a", "b"] {
+                for (value, expected) in [("urn:s", true), ("urn:other", false)] {
+                    let results = QueryEvaluator::new()
+                        .prepare(&query)
+                        .substitute_variable(
+                            Variable::new_unchecked(variable),
+                            NamedNode::new_unchecked(value),
+                        )
+                        .execute(&dataset)
+                        .unwrap();
+                    let QueryResults::Solutions(mut solutions) = results else {
+                        unreachable!()
+                    };
+                    assert_eq!(
+                        solutions.next().transpose().unwrap().is_some(),
+                        expected,
+                        "{pattern} with ?{variable} = <{value}>"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn variable_bind_in_exists_with_substituted_target() {
         let query = SparqlParser::new()
             .parse_query(
-                "SELECT ?a ?b WHERE {
+                "SELECT ?b WHERE {
+                    VALUES ?a { <urn:value> }
                     FILTER EXISTS {
-                        ?a <urn:p> ?x .
-                        ?b <urn:q> ?y .
-                        FILTER(sameTerm(?a, ?b))
+                        BIND(?a AS ?b)
+                        FILTER(sameTerm(?b, <urn:value>))
                     }
                 }",
             )
             .unwrap();
-        for variable in ["a", "b"] {
-            for (value, expected) in [("urn:s", true), ("urn:other", false)] {
-                let results = QueryEvaluator::new()
-                    .prepare(&query)
-                    .substitute_variable(
-                        Variable::new_unchecked(variable),
-                        NamedNode::new_unchecked(value),
-                    )
-                    .execute(&dataset)
-                    .unwrap();
-                let QueryResults::Solutions(mut solutions) = results else {
-                    unreachable!()
-                };
-                assert_eq!(solutions.next().transpose().unwrap().is_some(), expected);
-            }
-        }
+        let dataset = Dataset::new();
+        let results = QueryEvaluator::new()
+            .prepare(&query)
+            .substitute_variable(
+                Variable::new_unchecked("b"),
+                NamedNode::new_unchecked("urn:other"),
+            )
+            .execute(&dataset)
+            .unwrap();
+        let QueryResults::Solutions(mut solutions) = results else {
+            unreachable!()
+        };
+        assert_eq!(
+            solutions.next().unwrap().unwrap().get("b"),
+            Some(&NamedNode::new_unchecked("urn:other").into())
+        );
     }
 
     #[test]

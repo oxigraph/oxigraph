@@ -143,15 +143,7 @@ impl SelectQuery {
         if let Some(base_iri) = &self.base_iri {
             write!(f, "(base <{base_iri}> ")?;
         }
-        if let Some(dataset) = &self.dataset {
-            f.write_str("(dataset ")?;
-            dataset.fmt_sse(f)?;
-            f.write_str(" ")?;
-        }
-        self.expression.fmt_sse(f)?;
-        if self.dataset.is_some() {
-            f.write_str(")")?;
-        }
+        fmt_sse_query_expression(&self.expression, self.dataset.as_ref(), f)?;
         if self.base_iri.is_some() {
             f.write_str(")")?;
         }
@@ -164,7 +156,7 @@ impl fmt::Display for SelectQuery {
         if let Some(base_iri) = &self.base_iri {
             writeln!(f, "BASE <{base_iri}>")?;
         }
-        SparqlRootQueryExpression::new(&self.expression, self.dataset.as_ref())?.fmt(f)
+        SparqlRootQueryExpression::new(&self.expression, self.dataset.as_ref()).fmt(f)
     }
 }
 
@@ -209,15 +201,7 @@ impl ConstructQuery {
             t.fmt_sse(f)?;
         }
         f.write_str(") ")?;
-        if let Some(dataset) = &self.dataset {
-            f.write_str("(dataset ")?;
-            dataset.fmt_sse(f)?;
-            f.write_str(" ")?;
-        }
-        self.expression.fmt_sse(f)?;
-        if self.dataset.is_some() {
-            f.write_str(")")?;
-        }
+        fmt_sse_query_expression(&self.expression, self.dataset.as_ref(), f)?;
         f.write_str(")")?;
         if self.base_iri.is_some() {
             f.write_str(")")?;
@@ -239,12 +223,7 @@ impl fmt::Display for ConstructQuery {
         if let Some(dataset) = &self.dataset {
             write!(f, " {dataset}")?;
         }
-        let mut pattern = &self.expression;
-        // We ignore the root projection, it's useless
-        if let QueryExpression::Project { inner, .. } = pattern {
-            pattern = inner;
-        }
-        write!(f, " WHERE {{ {pattern} }}")
+        fmt_where_with_modifiers(&self.expression, f)
     }
 }
 
@@ -280,15 +259,7 @@ impl DescribeQuery {
             write!(f, "(base <{base_iri}> ")?;
         }
         f.write_str("(describe ")?;
-        if let Some(dataset) = &self.dataset {
-            f.write_str("(dataset ")?;
-            dataset.fmt_sse(f)?;
-            f.write_str(" ")?;
-        }
-        self.pattern.fmt_sse(f)?;
-        if self.dataset.is_some() {
-            f.write_str(")")?;
-        }
+        fmt_sse_query_expression(&self.pattern, self.dataset.as_ref(), f)?;
         f.write_str(")")?;
         if self.base_iri.is_some() {
             f.write_str(")")?;
@@ -316,30 +287,37 @@ impl fmt::Display for DescribeQuery {
             pattern = inner;
         }
 
-        // If there is a projection, we can inline it too
-        let mut select_variables = Vec::new();
-        if let QueryExpression::Project { inner, variables } = pattern {
-            select_variables.extend(variables);
-            pattern = inner;
+        // The target projection can sit inside the outer LIMIT or OFFSET.
+        let target_pattern = if let QueryExpression::Slice { inner, .. } = pattern {
+            inner.as_ref()
         } else {
-            pattern.on_in_scope_variable(|v| {
-                if !select_variables.contains(&v) {
-                    select_variables.push(v);
-                }
-            })
-        }
-
+            pattern
+        };
         f.write_str("DESCRIBE ")?;
-        if select_variables.is_empty() && iris.is_empty() {
-            // We make sure there is no in-scope variable, if yes, it's not serializable
-            let mut with_in_scope = false;
-            pattern.on_in_scope_variable(|_| with_in_scope = true);
-            if with_in_scope {
-                return Err(fmt::Error);
-            }
+        let mut inferred_variables = Vec::new();
+        let projected_variables =
+            if let QueryExpression::Project { inner, variables } = target_pattern {
+                if variables.is_empty() && iris.is_empty() {
+                    // DESCRIBE * would pick up the variables excluded by the projection.
+                    let mut with_in_scope = false;
+                    inner.on_in_scope_variable(|_| with_in_scope = true);
+                    if with_in_scope {
+                        return Err(fmt::Error);
+                    }
+                }
+                variables.as_slice()
+            } else {
+                target_pattern.on_in_scope_variable(|v| {
+                    if !inferred_variables.contains(&v) {
+                        inferred_variables.push(v);
+                    }
+                });
+                &[]
+            };
+        if projected_variables.is_empty() && inferred_variables.is_empty() && iris.is_empty() {
             f.write_str(" *")?;
         }
-        for variable in select_variables {
+        for variable in projected_variables.iter().chain(inferred_variables) {
             write!(f, " {variable}")?;
         }
         for iri in iris.iter().rev() {
@@ -349,7 +327,7 @@ impl fmt::Display for DescribeQuery {
         if let Some(dataset) = &self.dataset {
             dataset.fmt(f)?;
         }
-        write!(f, " WHERE {{ {pattern} }}")
+        fmt_where_with_modifiers(pattern, f)
     }
 }
 
@@ -385,15 +363,7 @@ impl AskQuery {
             write!(f, "(base <{base_iri}> ")?;
         }
         f.write_str("(ask ")?;
-        if let Some(dataset) = &self.dataset {
-            f.write_str("(dataset ")?;
-            dataset.fmt_sse(f)?;
-            f.write_str(" ")?;
-        }
-        self.expression.fmt_sse(f)?;
-        if self.dataset.is_some() {
-            f.write_str(")")?;
-        }
+        fmt_sse_query_expression(&self.expression, self.dataset.as_ref(), f)?;
         f.write_str(")")?;
         if self.base_iri.is_some() {
             f.write_str(")")?;
@@ -411,13 +381,49 @@ impl fmt::Display for AskQuery {
         if let Some(dataset) = &self.dataset {
             write!(f, " {dataset}")?;
         }
-        let mut pattern = &self.expression;
-        // We ignore the root projection, it's useless
-        if let QueryExpression::Project { inner, .. } = pattern {
-            pattern = inner;
-        }
-        write!(f, " WHERE {{ {pattern} }}")
+        fmt_where_with_modifiers(&self.expression, f)
     }
+}
+
+fn fmt_sse_query_expression(
+    expression: &QueryExpression,
+    dataset: Option<&QueryDatasetSpecification>,
+    f: &mut impl fmt::Write,
+) -> fmt::Result {
+    if let Some(dataset) = dataset {
+        f.write_str("(dataset ")?;
+        dataset.fmt_sse(f)?;
+        f.write_str(" ")?;
+        expression.fmt_sse(f)?;
+        f.write_str(")")
+    } else {
+        expression.fmt_sse(f)
+    }
+}
+
+fn fmt_where_with_modifiers(pattern: &QueryExpression, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let (projection, offset, limit) = if let QueryExpression::Slice {
+        inner,
+        offset,
+        limit,
+    } = pattern
+    {
+        (inner.as_ref(), *offset, *limit)
+    } else {
+        (pattern, 0, None)
+    };
+
+    // The outer projection separates query modifiers from the WHERE pattern.
+    let QueryExpression::Project { inner, .. } = projection else {
+        return write!(f, " WHERE {{ {pattern} }}");
+    };
+    let (pattern, order) = if let QueryExpression::OrderBy { inner, expression } = inner.as_ref() {
+        (inner.as_ref(), expression.as_slice())
+    } else {
+        (inner.as_ref(), [].as_slice())
+    };
+    write!(f, " WHERE {{ {pattern} }}")?;
+    fmt_order_and_slice(f, order, offset, limit)
 }
 
 impl From<AskQuery> for Query {

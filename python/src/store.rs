@@ -1,10 +1,10 @@
 use crate::io::{
     PyIo, PyRdfFormat, PyReadableInput, PyWritable, PyWritableOutput, lookup_rdf_format,
-    map_parse_error,
+    map_parse_error, rdf_serializer,
 };
 use crate::model::*;
 use crate::sparql::*;
-use oxigraph::io::{RdfParser, RdfSerializer};
+use oxigraph::io::RdfParser;
 use oxigraph::model::GraphName;
 use oxigraph::sparql::{QueryExplanation, QueryResults};
 use oxigraph::store::{self, LoaderError, SerializerError, StorageError, Store};
@@ -179,7 +179,7 @@ impl PyStore {
     fn remove(&self, quad: &PyQuad, py: Python<'_>) -> PyResult<()> {
         py.detach(|| {
             self.inner
-                .remove(&quad.clone().into())
+                .remove(quad.as_ref())
                 .map_err(map_storage_error)?;
             Ok(())
         })
@@ -705,24 +705,7 @@ impl PyStore {
             |output, file_path| {
                 py.detach(|| {
                     let format = lookup_rdf_format(format, file_path.as_deref())?;
-                    let mut serializer = RdfSerializer::from_format(format);
-                    if let Some(prefixes) = prefixes {
-                        for (prefix_name, prefix_iri) in &prefixes {
-                            serializer =
-                                serializer
-                                    .with_prefix(prefix_name, prefix_iri)
-                                    .map_err(|e| {
-                                        PyValueError::new_err(format!(
-                                            "Could not set prefix {prefix_name:?} to {prefix_iri:?}: {e}"
-                                        ))
-                                    })?;
-                        }
-                    }
-                    if let Some(base_iri) = base_iri {
-                        serializer = serializer.with_base_iri(base_iri).map_err(|e| {
-                            PyValueError::new_err(format!("Invalid base IRI '{base_iri}', {e}"))
-                        })?;
-                    }
+                    let serializer = rdf_serializer(format, prefixes, base_iri)?;
                     if let Some(from_graph) = from_graph {
                         let from_graph: GraphName = from_graph.into();
                         self.inner
@@ -931,7 +914,7 @@ impl PyStore {
 
     fn __contains__(&self, quad: &PyQuad) -> PyResult<bool> {
         self.inner
-            .contains(&quad.clone().into())
+            .contains(quad.as_ref())
             .map_err(map_storage_error)
     }
 

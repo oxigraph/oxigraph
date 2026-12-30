@@ -20,7 +20,6 @@
     :something_and_false
     :false_and_something
     :equal_to_same_term
-    :same_term_join
     :same_term_chain
     :same_term_conjunction
     :same_term_optional
@@ -38,6 +37,8 @@
     :bind_always_false
     :if_always_true
     :if_always_false
+    :if_graph
+    :if_graph_error
     :exists_always_false
     :exists_union
     :exists_cartesian_product
@@ -71,10 +72,26 @@
     :filter_exists_scope
     :lateral_optional_service
     :lateral_zero_length_path
+    :lateral_path_from_node
+    :lateral_path_to_node
+    :lateral_one_or_more_path
+    :path_join_unbound
+    :path_join_optional
+    :path_join_zero_or_more
+    :path_join_selective
+    :path_lookup_after_join
+    :lateral_path_sparse
+    :lateral_path_values
+    :lateral_path_union
+    :lateral_path_named_graph
+    :lateral_path_other_graph
     :filter_projection_scope
     :graph_minus_graph_variable
     :nested_optional_for_loop
     :optional_bound_graph_for_loop
+    :optional_values_bound_graph
+    :optional_bound_graph_multiple_triples
+    :optional_unbound_graph
     :nested_optional_bind_from_input
     :lateral_subquery_input_bindings
     :lateral_union_reordering
@@ -108,6 +125,28 @@
     :filter_selectivity_scan_cost
     :filter_join_cost
     :filter_scope_join_cost
+    :filter_star
+    :filter_star_lookup
+    :filter_pairs
+    :filter_pairs_bind
+    :pair_bind
+    :pair_bind_volatile
+    :pair_bind_unbound
+    :pair_bind_selective
+    :pair_bind_scope
+    :pair_bind_no_statistics
+    :filter_pairs_lateral
+    :filter_pairs_unbound
+    :filter_pairs_small
+    :filter_pairs_no_statistics
+    :filter_optional_cost_loop
+    :filter_optional_cost_hash
+    :filter_optional_cost_no_statistics
+    :filter_optional_keep_lookup
+    :filter_optional_group_loop
+    :filter_optional_group_hash
+    :filter_optional_group_no_statistics
+    :filter_optional_group_volatile
     :group_join_cost
     :bind_subquery
     :bind_group_subquery
@@ -199,11 +238,6 @@
     mf:action <equal_to_same_term_input.rq> ;
     mf:result <equal_to_same_term_output.rq> .
 
-:same_term_join a ox:QueryOptimizationTest ;
-    mf:name "sameTerm gives the join a shared variable and preserves both bindings" ;
-    mf:action [ qt:query <same_term_join_input.rq> ; qt:data <join_cost_loop.ttl> ] ;
-    mf:result <same_term_join_output.rq> .
-
 :same_term_chain a ox:QueryOptimizationTest ;
     mf:name "A chain of sameTerm filters connects all three inputs for join ordering" ;
     mf:action [ qt:query <same_term_chain_input.rq> ; qt:data <join_enumeration.ttl> ] ;
@@ -288,6 +322,16 @@
     mf:name "IF() always false" ;
     mf:action <if_always_false_input.rq> ;
     mf:result <if_always_false_output.rq> .
+
+:if_graph a ox:QueryOptimizationTest ;
+    mf:name "A string comparison in IF always selects one of two bound graphs" ;
+    mf:action <if_graph_input.rq> ;
+    mf:result <if_graph_output.rq> .
+
+:if_graph_error a ox:QueryOptimizationTest ;
+    mf:name "Comparing an unknown datatype can leave the graph variable unbound" ;
+    mf:action <if_graph_error.rq> ;
+    mf:result <if_graph_error.rq> .
 
 :exists_always_false rdf:type ox:QueryOptimizationTest ;
     mf:name "EXISTS {} always false" ;
@@ -454,6 +498,71 @@
     mf:action <lateral_zero_length_path_input.rq> ;
     mf:result <lateral_zero_length_path_output.rq> .
 
+:lateral_path_from_node rdf:type ox:QueryOptimizationTest ;
+    mf:name "A zero-or-one path starts from the object of a joined triple pattern" ;
+    mf:action <lateral_path_from_node_input.rq> ;
+    mf:result <lateral_path_from_node_output.rq> .
+
+:lateral_path_to_node rdf:type ox:QueryOptimizationTest ;
+    mf:name "A zero-or-more path can be traversed backwards from a known subject" ;
+    mf:action <lateral_path_to_node_input.rq> ;
+    mf:result <lateral_path_to_node_output.rq> .
+
+:lateral_one_or_more_path rdf:type ox:QueryOptimizationTest ;
+    mf:name "A path requiring an edge can start from VALUES" ;
+    mf:action <lateral_one_or_more_path_input.rq> ;
+    mf:result <lateral_one_or_more_path_output.rq> .
+
+:path_join_unbound rdf:type ox:QueryOptimizationTest ;
+    mf:name "Compute the transitive closure once when joining an unselective scan without statistics" ;
+    mf:action <path_join_unbound.rq> ;
+    mf:result <path_join_unbound.rq> .
+
+:path_join_optional rdf:type ox:QueryOptimizationTest ;
+    mf:name "Avoid repeated traversal of an optional path in a named graph after an unselective scan" ;
+    mf:action <path_join_optional.rq> ;
+    mf:result <path_join_optional.rq> .
+
+:path_join_zero_or_more rdf:type ox:QueryOptimizationTest ;
+    mf:name "Use known nodes for a zero-or-more path to avoid enumerating all graph nodes" ;
+    mf:action <path_join_zero_or_more_input.rq> ;
+    mf:result <path_join_zero_or_more_output.rq> .
+
+:path_join_selective rdf:type ox:QueryOptimizationTest ;
+    mf:name "Traverse a one-or-more path from a selective binding when distinct counts are available" ;
+    mf:action [ qt:query <path_join_selective_input.rq> ; qt:data <statistics_named_graph.trig> ] ;
+    mf:result <path_join_selective_output.rq> .
+
+:path_lookup_after_join rdf:type ox:QueryOptimizationTest ;
+    mf:name "Keep a reverse path lookup after a selective join without statistics" ;
+    mf:action <path_lookup_after_join_input.rq> ;
+    mf:result <path_lookup_after_join_output.rq> .
+
+:lateral_path_sparse rdf:type ox:QueryOptimizationTest ;
+    mf:name "Estimate a sparse one-or-more path using only its named graph" ;
+    mf:action [ qt:query <lateral_path_sparse_input.rq> ; qt:data <statistics_named_graph.trig> ] ;
+    mf:result <lateral_path_sparse_output.rq> .
+
+:lateral_path_values rdf:type ox:QueryOptimizationTest ;
+    mf:name "A repeated optional step can match zero edges, even under +" ;
+    mf:action <lateral_path_values_input.rq> ;
+    mf:result <lateral_path_values_input.rq> .
+
+:lateral_path_union rdf:type ox:QueryOptimizationTest ;
+    mf:name "Every UNION branch must bind a graph node for a zero-length lookup" ;
+    mf:action <lateral_path_union_input.rq> ;
+    mf:result <lateral_path_union_output.rq> .
+
+:lateral_path_named_graph rdf:type ox:QueryOptimizationTest ;
+    mf:name "A triple and a path in the same named graph can share an endpoint" ;
+    mf:action <lateral_path_named_graph_input.rq> ;
+    mf:result <lateral_path_named_graph_output.rq> .
+
+:lateral_path_other_graph rdf:type ox:QueryOptimizationTest ;
+    mf:name "A node of a different graph cannot seed a zero-length lookup" ;
+    mf:action <lateral_path_other_graph_input.rq> ;
+    mf:result <lateral_path_other_graph_input.rq> .
+
 :filter_projection_scope rdf:type ox:QueryOptimizationTest ;
     mf:name "Filter pushdown preserves subquery projection scope" ;
     mf:action <filter_projection_scope_input.rq> ;
@@ -478,6 +587,21 @@
     mf:name "Variables bound before a LATERAL sub-query are kept bound after it" ;
     mf:action <lateral_subquery_input_bindings_input.rq> ;
     mf:result <lateral_subquery_input_bindings_output.rq> .
+
+:optional_values_bound_graph a ox:QueryOptimizationTest ;
+    mf:name "OPTIONAL uses LATERAL when VALUES binds the graph" ;
+    mf:action <optional_values_bound_graph_input.rq> ;
+    mf:result <optional_values_bound_graph_output.rq> .
+
+:optional_bound_graph_multiple_triples a ox:QueryOptimizationTest ;
+    mf:name "OPTIONAL uses LATERAL for multiple triples in a bound graph" ;
+    mf:action <optional_bound_graph_multiple_triples_input.rq> ;
+    mf:result <optional_bound_graph_multiple_triples_output.rq> .
+
+:optional_unbound_graph a ox:QueryOptimizationTest ;
+    mf:name "OPTIONAL keeps a left join when the graph is unbound" ;
+    mf:action <optional_unbound_graph_input.rq> ;
+    mf:result <optional_unbound_graph_input.rq> .
 
 :nested_optional_bind_from_input rdf:type ox:QueryOptimizationTest ;
     mf:name "Nested OPTIONAL with a conflicting BIND from input is not converted to a for loop" ;
@@ -593,6 +717,116 @@
     mf:name "Unknown filter selectivity keeps indexed lookups inside the filter scope" ;
     mf:action [ qt:query <filter_scope_join_cost_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
     mf:result <filter_join_cost_output.rq> .
+
+:filter_star a ox:QueryOptimizationTest ;
+    mf:name "Plan a selective star before joining it on a shared object" ;
+    mf:action [ qt:query <filter_star_input.rq> ; qt:data <filter_star.ttl> ] ;
+    mf:result <filter_star_output.rq> .
+
+:filter_star_lookup a ox:QueryOptimizationTest ;
+    mf:name "Keep the indexed lookup when each shared object has one subject" ;
+    mf:action [ qt:query <filter_star_input.rq> ; qt:data <filter_star_lookup.ttl> ] ;
+    mf:result <filter_star_lookup_output.rq> .
+
+:filter_pairs a ox:QueryOptimizationTest ;
+    mf:name "Build a single exclusion table for pairs of bound keys" ;
+    mf:action [ qt:query <filter_pairs_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_pairs_output.rq> .
+
+:filter_pairs_bind a ox:QueryOptimizationTest ;
+    mf:name "Reuse exclusions after pushing a filter through BIND and keep the comparison" ;
+    mf:action [ qt:query <filter_pairs_bind_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_pairs_bind_output.rq> .
+
+:pair_bind a ox:QueryOptimizationTest ;
+    mf:name "Compute each BIND on its own input before comparing and excluding pairs" ;
+    mf:action [ qt:query <pair_bind.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <pair_bind_output.rq> .
+
+:pair_bind_volatile a ox:QueryOptimizationTest ;
+    mf:name "Keep volatile functions and unknown functions per pair" ;
+    mf:action [ qt:query <pair_bind_volatile.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <pair_bind_volatile.rq> .
+
+:pair_bind_unbound a ox:QueryOptimizationTest ;
+    mf:name "Do not move a BIND if its input can be unbound" ;
+    mf:action [ qt:query <pair_bind_unbound.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <pair_bind_unbound.rq> .
+
+:pair_bind_selective a ox:QueryOptimizationTest ;
+    mf:name "A selective comparison leaves fewer pairs than input rows" ;
+    mf:action [ qt:query <pair_bind_selective.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <pair_bind_selective.rq> .
+
+:pair_bind_scope a ox:QueryOptimizationTest ;
+    mf:name "Keep a BIND after MINUS if its target occurs on the right" ;
+    mf:action [ qt:query <pair_bind_scope.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <pair_bind_scope.rq> .
+
+:pair_bind_no_statistics a ox:QueryOptimizationTest ;
+    mf:name "Without statistics keep BIND after the pair filter" ;
+    mf:action <pair_bind.rq> ;
+    mf:result <pair_bind_no_statistics.rq> .
+
+:filter_pairs_lateral a ox:QueryOptimizationTest ;
+    mf:name "A filter lifted above LATERAL still excludes pairs on its right side" ;
+    mf:action [ qt:query <filter_pairs_lateral_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_pairs_lateral_output.rq> .
+
+:filter_pairs_unbound a ox:QueryOptimizationTest ;
+    mf:name "A variable that can be unbound is not a pair key" ;
+    mf:action [ qt:query <filter_pairs_unbound.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_pairs_unbound.rq> .
+
+:filter_pairs_small a ox:QueryOptimizationTest ;
+    mf:name "A small product keeps cheaper correlated lookups" ;
+    mf:action [ qt:query <filter_pairs_small.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_pairs_small.rq> .
+
+:filter_pairs_no_statistics a ox:QueryOptimizationTest ;
+    mf:name "Without statistics, keep the correlated NOT EXISTS checks" ;
+    mf:action <filter_pairs_input.rq> ;
+    mf:result <filter_pairs_input.rq> .
+
+:filter_optional_cost_loop a ox:QueryOptimizationTest ;
+    mf:name "A selective OPTIONAL under a filter can look up the bound key" ;
+    mf:action [ qt:query <filter_optional_cost_input.rq> ; qt:data <join_cost_loop.ttl> ] ;
+    mf:result <filter_optional_cost_loop.rq> .
+
+:filter_optional_cost_hash a ox:QueryOptimizationTest ;
+    mf:name "An OPTIONAL under a filter scans the right side once when repeated lookups cost more" ;
+    mf:action [ qt:query <filter_optional_cost_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_optional_cost_hash.rq> .
+
+:filter_optional_cost_no_statistics a ox:QueryOptimizationTest ;
+    mf:name "An OPTIONAL under a filter keeps the heuristic plan without statistics" ;
+    mf:action <filter_optional_cost_input.rq> ;
+    mf:result <filter_optional_cost_loop.rq> .
+
+:filter_optional_keep_lookup a ox:QueryOptimizationTest ;
+    mf:name "A filter pushed into the left input of an OPTIONAL can reduce the number of lookups" ;
+    mf:action [ qt:query <filter_optional_keep_lookup_input.rq> ; qt:data <filter_selectivity.ttl> ] ;
+    mf:result <filter_optional_keep_lookup_output.rq> .
+
+:filter_optional_group_loop a ox:QueryOptimizationTest ;
+    mf:name "A grouped OPTIONAL can look up a selective join by its group key" ;
+    mf:action [ qt:query <filter_optional_group_input.rq> ; qt:data <join_cost_loop.ttl> ] ;
+    mf:result <filter_optional_group_loop.rq> .
+
+:filter_optional_group_hash a ox:QueryOptimizationTest ;
+    mf:name "A grouped OPTIONAL avoids repeating an expensive join for each key" ;
+    mf:action [ qt:query <filter_optional_group_input.rq> ; qt:data <join_cost_hash.ttl> ] ;
+    mf:result <filter_optional_group_hash.rq> .
+
+:filter_optional_group_no_statistics a ox:QueryOptimizationTest ;
+    mf:name "A grouped OPTIONAL keeps the join outside the loop without statistics" ;
+    mf:action <filter_optional_group_input.rq> ;
+    mf:result <filter_optional_group_hash.rq> .
+
+:filter_optional_group_volatile a ox:QueryOptimizationTest ;
+    mf:name "A grouped OPTIONAL with a volatile aggregate cannot be repeated for each key" ;
+    mf:action [ qt:query <filter_optional_group_volatile.rq> ; qt:data <join_cost_loop.ttl> ] ;
+    mf:result <filter_optional_group_volatile_hash.rq> .
 
 :group_join_cost rdf:type ox:QueryOptimizationTest ;
     mf:name "Unknown group cardinality keeps indexed lookups for the groups" ;
@@ -720,7 +954,7 @@
     mf:result <join_enumeration_self_join_chain.rq> .
 
 :join_enumeration_partial_statistics rdf:type ox:QueryOptimizationTest ;
-    mf:name "A component without statistics does not block enumerating other components" ;
+    mf:name "A component with a heuristic path estimate does not block enumerating other components" ;
     mf:action [ qt:query <join_enumeration_partial_statistics_input.rq> ; qt:data <join_enumeration.ttl> ] ;
     mf:result <join_enumeration_partial_statistics_output.rq> .
 :filter_selectivity_equality rdf:type ox:QueryOptimizationTest ;

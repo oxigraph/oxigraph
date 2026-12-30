@@ -2,7 +2,8 @@ use crate::toolkit::error::{TextPosition, TurtleSyntaxError};
 use memchr::{memchr2, memchr2_iter};
 use std::cmp::{max, min};
 use std::io::{self, Read};
-use std::ops::{Range, RangeInclusive};
+use std::ops;
+use std::range::Range;
 #[cfg(feature = "async-tokio")]
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -10,7 +11,7 @@ pub trait TokenRecognizer {
     type Token<'a>
     where
         Self: 'a;
-    type Options: Default;
+    type Options;
 
     fn recognize_next_token<'a>(
         &mut self,
@@ -33,17 +34,17 @@ pub struct TokenRecognizerError {
     pub message: String,
 }
 
-impl<S: Into<String>> From<(Range<usize>, S)> for TokenRecognizerError {
-    fn from((location, message): (Range<usize>, S)) -> Self {
+impl<S: Into<String>> From<(ops::Range<usize>, S)> for TokenRecognizerError {
+    fn from((location, message): (ops::Range<usize>, S)) -> Self {
         Self {
-            location,
+            location: location.into(),
             message: message.into(),
         }
     }
 }
 
-impl<S: Into<String>> From<(RangeInclusive<usize>, S)> for TokenRecognizerError {
-    fn from((location, message): (RangeInclusive<usize>, S)) -> Self {
+impl<S: Into<String>> From<(ops::RangeInclusive<usize>, S)> for TokenRecognizerError {
+    fn from((location, message): (ops::RangeInclusive<usize>, S)) -> Self {
         (*location.start()..*location.end() + 1, message).into()
     }
 }
@@ -57,11 +58,10 @@ impl<S: Into<String>> From<(usize, S)> for TokenRecognizerError {
 pub struct Lexer<R: TokenRecognizer> {
     parser: R,
     position: TextPosition,
-    line_comment_start: Option<&'static [u8]>,
 }
 
 impl<R: TokenRecognizer> Lexer<R> {
-    pub fn new(parser: R, line_comment_start: Option<&'static [u8]>) -> Self {
+    pub fn new(parser: R) -> Self {
         Self {
             parser,
             position: TextPosition {
@@ -69,7 +69,6 @@ impl<R: TokenRecognizer> Lexer<R> {
                 line: 0,
                 column: 0,
             },
-            line_comment_start,
         }
     }
 
@@ -91,7 +90,10 @@ impl<R: TokenRecognizer> Lexer<R> {
                 read,
                 Some(Ok((
                     TokenOrLineJump::LineJump,
-                    self.position..self.position,
+                    Range {
+                        start: self.position,
+                        end: self.position,
+                    },
                 ))),
             );
         }
@@ -139,7 +141,10 @@ impl<R: TokenRecognizer> Lexer<R> {
                     .map(|token| {
                         (
                             TokenOrLineJump::Token(token),
-                            previous_position..self.position,
+                            Range {
+                                start: previous_position,
+                                end: self.position,
+                            },
                         )
                     })
                     .map_err(|e| {
@@ -171,14 +176,17 @@ impl<R: TokenRecognizer> Lexer<R> {
         if end_extra_line_jumps == 0 {
             end_last_line_size += previous_position.column;
         }
-        TextPosition {
-            line: previous_position.line + start_extra_line_jumps,
-            column: start_last_line_size,
-            offset: previous_position.offset + u64::try_from(offset_range.start).unwrap(),
-        }..TextPosition {
-            line: previous_position.line + end_extra_line_jumps,
-            column: end_last_line_size,
-            offset: previous_position.offset + u64::try_from(offset_range.end).unwrap(),
+        Range {
+            start: TextPosition {
+                line: previous_position.line + start_extra_line_jumps,
+                column: start_last_line_size,
+                offset: previous_position.offset + u64::try_from(offset_range.start).unwrap(),
+            },
+            end: TextPosition {
+                line: previous_position.line + end_extra_line_jumps,
+                column: end_last_line_size,
+                offset: previous_position.offset + u64::try_from(offset_range.end).unwrap(),
+            },
         }
     }
 
@@ -187,45 +195,35 @@ impl<R: TokenRecognizer> Lexer<R> {
         data: &[u8],
         is_ending: bool,
     ) -> (usize, Option<bool>) {
-        let (read, has_line_jump_or_missing) = self.skip_whitespaces(data, is_ending);
-        let Some(has_line_jump_or_missing) = has_line_jump_or_missing else {
-            return (read, None);
-        };
-        if has_line_jump_or_missing {
-            return (read, Some(true));
+        let (read, has_line_jump) = self.skip_whitespaces(data, is_ending);
+        if has_line_jump != Some(false) {
+            return (read, has_line_jump);
         }
 
-        let buf = &data[read..];
-        if let Some(line_comment_start) = self.line_comment_start {
-            if buf.starts_with(line_comment_start) {
-                // Comment
-                if let Some(end) = memchr2(b'\r', b'\n', &buf[line_comment_start.len()..]) {
-                    let mut end_position = line_comment_start.len() + end;
-                    if buf.get(end_position).copied() == Some(b'\r') {
-                        // We look for \n for Windows line end style
-                        if let Some(c) = buf.get(end_position + 1) {
-                            if *c == b'\n' {
-                                end_position += 1;
-                            }
-                        } else if !is_ending {
-                            return (read, None); // We need to read more
-                        }
-                    }
-                    let comment_size = end_position + 1;
-                    self.position.offset += u64::try_from(comment_size).unwrap();
-                    self.position.line += 1;
-                    self.position.column = 0;
-                    return (read + comment_size, Some(true));
+        let Some(comment) = data[read..].strip_prefix(b"#") else {
+            return (read, Some(false));
+        };
+        let Some(end) = memchr2(b'\r', b'\n', comment) else {
+            if is_ending {
+                return (data.len(), Some(false));
+            }
+            return (read, None);
+        };
+
+        let mut comment_size = end + 2; // The '#' and the line ending.
+        if comment[end] == b'\r' {
+            if let Some(next) = comment.get(end + 1) {
+                if *next == b'\n' {
+                    comment_size += 1;
                 }
-                if is_ending {
-                    return (data.len(), Some(false));
-                }
-                return (read, None); // We need more data
-            } else if !is_ending && buf.len() < line_comment_start.len() {
-                return (read, None); // We need more data
+            } else if !is_ending {
+                return (read, None);
             }
         }
-        (read, Some(false))
+        self.position.offset += u64::try_from(comment_size).unwrap();
+        self.position.line += 1;
+        self.position.column = 0;
+        (read + comment_size, Some(true))
     }
 
     fn skip_whitespaces(&mut self, data: &[u8], is_ending: bool) -> (usize, Option<bool>) {
@@ -269,19 +267,12 @@ impl<R: TokenRecognizer> Lexer<R> {
     fn find_number_of_line_jumps_and_size_of_last_line(bytes: &[u8]) -> (u64, u64) {
         let mut num_of_jumps = 0;
         let mut last_jump_pos = 0;
-        let mut previous_cr = 0;
         for pos in memchr2_iter(b'\r', b'\n', bytes) {
-            if bytes[pos] == b'\r' {
-                previous_cr = pos;
+            // Count CRLF as a single line jump.
+            if bytes[pos] == b'\r' || pos == 0 || bytes[pos - 1] != b'\r' {
                 num_of_jumps += 1;
-                last_jump_pos = pos + 1;
-            } else {
-                if previous_cr < pos - 1 {
-                    // We count \r\n as a single line jump
-                    num_of_jumps += 1;
-                }
-                last_jump_pos = pos + 1;
             }
+            last_jump_pos = pos + 1;
         }
         (
             num_of_jumps,

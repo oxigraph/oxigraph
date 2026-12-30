@@ -251,10 +251,18 @@ describe("Store", () => {
             store.load("GRAPH <> { <http://example.com> <http://example.com> <> }", {
                 format: "application/trig",
                 base_iri: "http://example.com",
-                unchecked: true,
+                lenient: true,
                 no_transaction: true,
             });
             assert(store.has(dataModel.quad(ex, ex, ex, ex)));
+        });
+
+        it("load invalid language tag with lenient", () => {
+            const store = new Store();
+            const input = '<http://example.com> <http://example.com> "a"@abcdefghijklmnop .';
+            assert.throws(() => store.load(input, { format: "application/n-triples" }));
+            store.load(input, { format: "application/n-triples", lenient: true });
+            assert.strictEqual(store.size, 1);
         });
     });
 

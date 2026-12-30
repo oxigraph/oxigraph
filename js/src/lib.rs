@@ -38,13 +38,12 @@ export class Store {
     has(quad: Quad): boolean;
 
     load(
-        input: string | UInt8Array | Iterable<string | UInt8Array>,
+        input: string | Uint8Array | Iterable<string | Uint8Array>,
         options: {
             base_iri?: NamedNode | string;
             format: string;
             no_transaction?: boolean;
             to_graph_name?: BlankNode | DefaultGraph | NamedNode;
-            unchecked?: boolean;
             lenient?: boolean;
         }
     ): void;
@@ -70,8 +69,8 @@ export class Store {
     ): void;
 }
 
-function parse(
-    input: string | UInt8Array,
+export function parse(
+    input: string | Uint8Array,
     options: {
         base_iri?: NamedNode | string;
         format: string;
@@ -81,8 +80,8 @@ function parse(
     }
 ): Quad[];
 
-function parse(
-    input: Iterable<string | UInt8Array>,
+export function parse(
+    input: Iterable<string | Uint8Array>,
     options: {
         base_iri?: NamedNode | string;
         format: string;
@@ -92,8 +91,8 @@ function parse(
     }
 ): IterableIterator<Quad>;
 
-function parse(
-    input: AsyncIterable<string | UInt8Array>,
+export function parse(
+    input: AsyncIterable<string | Uint8Array>,
     options: {
         base_iri?: NamedNode | string;
         format: string;

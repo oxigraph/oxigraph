@@ -547,8 +547,10 @@ impl QueryExpression {
     }
 
     pub fn is_empty_singleton(&self) -> bool {
-        if let Self::Values { bindings, .. } = self {
-            bindings.len() == 1 && bindings.iter().all(|b| b.iter().all(Option::is_none))
+        if let Self::Values { bindings, .. } = self
+            && let [binding] = bindings.as_slice()
+        {
+            binding.iter().all(Option::is_none)
         } else {
             false
         }
@@ -698,43 +700,7 @@ impl QueryExpression {
         }
     }
 
-    pub fn values(
-        mut variables: Vec<Variable>,
-        mut bindings: Vec<Vec<Option<GroundTerm>>>,
-    ) -> Self {
-        let empty_rows = (0..variables.len())
-            .filter(|row| !bindings.iter().any(|binding| binding.get(*row).is_some()))
-            .collect::<Vec<_>>();
-        if !empty_rows.is_empty() {
-            // We remove empty rows
-            variables = variables
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, v)| {
-                    if empty_rows.contains(&i) {
-                        None
-                    } else {
-                        Some(v)
-                    }
-                })
-                .collect();
-            bindings = bindings
-                .into_iter()
-                .map(|binding| {
-                    binding
-                        .into_iter()
-                        .enumerate()
-                        .filter_map(|(i, v)| {
-                            if empty_rows.contains(&i) {
-                                None
-                            } else {
-                                Some(v)
-                            }
-                        })
-                        .collect()
-                })
-                .collect();
-        }
+    pub fn values(variables: Vec<Variable>, bindings: Vec<Vec<Option<GroundTerm>>>) -> Self {
         Self::Values {
             variables,
             bindings,

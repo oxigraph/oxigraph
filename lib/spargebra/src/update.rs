@@ -423,12 +423,7 @@ impl fmt::Display for DeleteInsertOperation {
                 }
             }
         }
-        let mut pattern = &*self.pattern;
-        // We ignore the root projection, it's useless
-        if let QueryExpression::Project { inner, .. } = pattern {
-            pattern = inner;
-        }
-        write!(f, " WHERE {{ {pattern} }}")
+        write!(f, " WHERE {{ {} }}", self.pattern)
     }
 }
 

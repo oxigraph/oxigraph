@@ -1,0 +1,106 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+    <head>
+        <variable name="text"/>
+        <variable name="start"/>
+        <variable name="length"/>
+        <variable name="result"/>
+    </head>
+    <results>
+        <result>
+            <binding name="text">
+                <literal>motor car</literal>
+            </binding>
+            <binding name="start">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">6</literal>
+            </binding>
+            <binding name="result">
+                <literal>&#32;car</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="text">
+                <literal>metadata</literal>
+            </binding>
+            <binding name="start">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">4</literal>
+            </binding>
+            <binding name="length">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">3</literal>
+            </binding>
+            <binding name="result">
+                <literal>ada</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="text">
+                <literal>12345</literal>
+            </binding>
+            <binding name="start">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">0</literal>
+            </binding>
+            <binding name="length">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">3</literal>
+            </binding>
+            <binding name="result">
+                <literal>12</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="text">
+                <literal>12345</literal>
+            </binding>
+            <binding name="start">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">5</literal>
+            </binding>
+            <binding name="length">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">-3</literal>
+            </binding>
+            <binding name="result">
+                <literal></literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="text">
+                <literal>12345</literal>
+            </binding>
+            <binding name="start">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">-3</literal>
+            </binding>
+            <binding name="length">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">5</literal>
+            </binding>
+            <binding name="result">
+                <literal>1</literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="text">
+                <literal></literal>
+            </binding>
+            <binding name="start">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">1</literal>
+            </binding>
+            <binding name="length">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">3</literal>
+            </binding>
+            <binding name="result">
+                <literal></literal>
+            </binding>
+        </result>
+        <result>
+            <binding name="text">
+                <literal>aé日z</literal>
+            </binding>
+            <binding name="start">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">2</literal>
+            </binding>
+            <binding name="length">
+                <literal datatype="http://www.w3.org/2001/XMLSchema#integer">2</literal>
+            </binding>
+            <binding name="result">
+                <literal>é日</literal>
+            </binding>
+        </result>
+    </results>
+</sparql>

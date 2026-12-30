@@ -9,6 +9,7 @@
 	mf:entries (
 	    <#invalid_iri>
 	    <#invalid_iri_crlf>
+	    <#invalid_iri_escape_after_lf>
 	    <#invalid_iri_comment>
 	    <#invalid_iri_comment_crlf>
 	    <#invalid_string_escape>
@@ -30,6 +31,12 @@
 	mf:name "bad IRI" ;
 	mf:action <invalid_iri_crlf.nt> ;
 	mf:result <invalid_iri_error.txt> .
+
+<#invalid_iri_escape_after_lf>
+	rdf:type rdft:TestTurtleNegativeSyntax ;
+	mf:name "bad IRI escape after a bare LF" ;
+	mf:action <invalid_iri_escape_after_lf.ttl> ;
+	mf:result <invalid_iri_escape_after_lf_error.txt> .
 
 <#invalid_iri_comment>
 	rdf:type rdft:TestTurtleNegativeSyntax ;
