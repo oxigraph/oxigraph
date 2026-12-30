@@ -3,10 +3,11 @@
 //! includes empty graphs and may contain the same graph in many bulk loads.
 
 use super::distinct::Distinct;
-use super::frequent::Frequent;
+use super::frequent::ObjectStatistics;
 use super::versions::Versions;
 use super::{
-    GraphStatistics, PredicateCounts, PredicateMap, read_count, read_predicate, write_count,
+    GraphStatistics, PredicateCounts, PredicateMap, read_bytes, read_count, read_named_node,
+    write_count,
 };
 
 use crate::storage::binary_encoder::{TermReader, WRITTEN_NODE_SIZE};
@@ -61,8 +62,7 @@ impl Default for PredicateStatistics {
 #[derive(Default)]
 struct Sketches {
     subjects: Distinct,
-    objects: Distinct,
-    frequent: Frequent,
+    objects: ObjectStatistics,
 }
 
 impl PredicateStatistics {
@@ -172,9 +172,9 @@ impl<const SPOG: bool> TableCollector<SPOG> {
                 }
                 (hash, tail)
             };
-            let (predicate, object) = tail.split_first_chunk::<WRITTEN_NODE_SIZE>()?;
-            let pair_hash = combine(subject, Distinct::hash(predicate));
-            let predicate = read_predicate(&mut predicate.as_slice())?;
+            let mut object = tail;
+            let predicate = read_named_node(&mut object)?;
+            let pair_hash = combine(subject, Distinct::iri_hash(predicate));
             let index = self.index(predicate);
             if is_put {
                 if let Some(i) = index {
@@ -226,12 +226,8 @@ impl<const SPOG: bool> TableCollector<SPOG> {
         }
         if let Some(index) = index {
             let counts = &mut self.predicates[index];
-            let sketches = counts.sketches.as_mut()?;
-            sketches.frequent.add(object_hash, is_put);
-            if is_put {
-                counts.quads += 1;
-                sketches.objects.insert(object_hash);
-            }
+            counts.sketches.as_mut()?.objects.add(object_hash, is_put);
+            counts.quads += u64::from(is_put);
         }
         Some(())
     }
@@ -253,11 +249,6 @@ impl<const SPOG: bool> TablePropertyCollector for TableCollector<SPOG> {
         bytes.push(PROPERTY_VERSION);
         write_count(bytes, stats.quads);
         stats.subjects.encode(bytes);
-        let header = bytes.len();
-        bytes.extend([0; 2]);
-        stats.versions.encode(bytes);
-        let sample_len = u16::try_from(bytes.len() - header - 2).unwrap();
-        bytes[header..header + 2].copy_from_slice(&sample_len.to_be_bytes());
         if let Some(pair) = &self.pair {
             bytes.extend_from_slice(&pair.first);
             bytes.extend_from_slice(&pair.last);
@@ -266,31 +257,32 @@ impl<const SPOG: bool> TablePropertyCollector for TableCollector<SPOG> {
         // Even at MAX_ENTRIES the directory fits: 16 bytes for the IRI
         // hash and at most two ten-byte counts per predicate. Details cover
         // a prefix of this directory, prioritizing the busiest predicates.
-        let mut entries: Vec<_> = stats.predicates.into_iter().collect();
-        entries.sort_unstable_by_key(|&(id, index)| {
-            (
-                std::cmp::Reverse(self.predicates[index].quads),
-                id.to_be_bytes(),
-            )
+        let mut directory = stats.predicates;
+        let mut entries: Vec<_> = directory
+            .iter()
+            .map(|(&id, &index)| (id, &self.predicates[index]))
+            .collect();
+        entries.sort_unstable_by_key(|(id, counts)| {
+            (std::cmp::Reverse(counts.quads), id.to_be_bytes())
         });
         bytes.push(u8::from(stats.complete));
         bytes.extend(u16::try_from(entries.len()).unwrap().to_be_bytes());
         let details = bytes.len();
         bytes.extend([0; 2]);
-        for &(predicate, index) in &entries {
-            let counts = &self.predicates[index];
+        for (position, &(predicate, counts)) in entries.iter().enumerate() {
+            // Reuse the collector's index for references in the version sample.
+            *directory.get_mut(&predicate)? = position;
             bytes.extend(predicate.to_be_bytes());
             write_count(bytes, counts.quads);
             write_count(bytes, counts.subject_count);
         }
+        stats.versions.encode(bytes, &directory);
         let mut written = 0_u16;
-        for (_, index) in entries {
+        for (_, counts) in entries {
             let start = bytes.len();
-            let sketches = self.predicates[index].sketches.as_ref()?;
+            let sketches = counts.sketches.as_ref()?;
             sketches.subjects.encode(bytes);
-            sketches
-                .frequent
-                .encode(bytes, self.predicates[index].quads, &sketches.objects);
+            sketches.objects.encode(bytes, counts.quads);
             if bytes.len() > MAX_PROPERTY_BYTES {
                 bytes.truncate(start);
                 break;
@@ -316,15 +308,11 @@ impl TableStatistics {
         let quads = read_count(&mut input)?;
         self.counts.quads = self.counts.quads.checked_add(quads)?;
         self.counts.subjects.merge(&mut input)?;
-        let sample_len = u16::from_be_bytes(input.split_off(..2)?.try_into().ok()?);
-        self.counts
-            .versions
-            .merge(input.split_off(..usize::from(sample_len))?)?;
         if quads != 0 {
             let mut read_pair = || {
                 let start = input;
                 input.read_term().ok()?;
-                read_predicate(&mut input)?;
+                read_named_node(&mut input)?;
                 Some(start[..start.len() - input.len()].to_vec())
             };
             let first = read_pair()?;
@@ -339,15 +327,15 @@ impl TableStatistics {
             1 => true,
             _ => return None,
         };
-        let len = usize::from(u16::from_be_bytes(input.split_off(..2)?.try_into().ok()?));
-        let details = usize::from(u16::from_be_bytes(input.split_off(..2)?.try_into().ok()?));
+        let len = usize::from(u16::from_be_bytes(read_bytes(&mut input)?));
+        let details = usize::from(u16::from_be_bytes(read_bytes(&mut input)?));
         if len > MAX_ENTRIES || details > len {
             return None;
         }
         let mut directory = Vec::with_capacity(len);
         let mut remaining = quads;
         for _ in 0..len {
-            let predicate = StrHash::from_be_bytes(input.split_off(..16)?.try_into().ok()?);
+            let predicate = StrHash::from_be_bytes(read_bytes(&mut input)?);
             let rows = read_count(&mut input)?;
             let subjects = read_count(&mut input)?;
             if (subjects == 0) != (rows == 0) || subjects > rows {
@@ -360,9 +348,15 @@ impl TableStatistics {
             return None;
         }
 
+        self.counts
+            .versions
+            .merge(&mut input, |i| directory.get(i).map(|row| row.0))?;
+
         // A predicate is known only if every incomplete directory lists it.
         let predicates = &mut self.counts.predicates;
-        if !complete {
+        if predicates.is_empty() && self.counts.complete {
+            predicates.reserve(len);
+        } else if !complete && !predicates.is_empty() {
             let known: FxHashSet<_> = directory.iter().map(|(p, _, _)| *p).collect();
             predicates.retain(|p, _| known.contains(p));
         }
@@ -387,9 +381,7 @@ impl TableStatistics {
                 let mut unused = Sketches::default();
                 let sketches = sketches.unwrap_or(&mut unused);
                 sketches.subjects.merge(&mut input)?;
-                sketches
-                    .frequent
-                    .merge(&mut input, rows, &mut sketches.objects)?;
+                sketches.objects.merge(&mut input, rows)?;
             }
         }
         self.counts.complete &= complete;
@@ -413,7 +405,7 @@ impl TableStatistics {
                 // A compaction can split the objects of one pair across files.
                 let mut pair = first.as_slice();
                 pair.read_term().ok()?;
-                if let Some(counts) = self.counts.predicates.get_mut(&read_predicate(&mut pair)?) {
+                if let Some(counts) = self.counts.predicates.get_mut(&read_named_node(&mut pair)?) {
                     counts.subject_count = counts.subject_count.checked_sub(1)?;
                 }
             }
@@ -440,10 +432,12 @@ impl TableStatistics {
                     return (!self.counts.complete).then_some((predicate, PredicateCounts::EMPTY));
                 }
                 let subjects = p.subjects(disjoint).map(|n| n.min(live));
-                let objects = p.sketches.as_ref().map(|s| s.objects.count().min(live));
-                let frequencies = p
-                    .sketches
-                    .and_then(|s| s.frequent.estimate(p.quads, live, objects?));
+                let (objects, frequencies) = if let Some(sketches) = p.sketches {
+                    let (objects, frequencies) = sketches.objects.into_counts(p.quads, live);
+                    (Some(objects), frequencies)
+                } else {
+                    (None, None)
+                };
                 Some((
                     predicate,
                     PredicateCounts {

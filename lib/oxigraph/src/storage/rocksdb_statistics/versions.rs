@@ -1,7 +1,7 @@
 //! Keep the minimum key hash in each of 128 slots. Every version of a
 //! winning key survives sampling, regardless of how SSTs are partitioned.
 
-use super::{PredicateMap, read_count, read_hash, scale, write_count};
+use super::{PredicateMap, read_bytes, read_count, read_hash, scale, write_count};
 use crate::storage::numeric_encoder::StrHash;
 
 const SAMPLE_SIZE: usize = 128;
@@ -67,48 +67,57 @@ impl Versions {
         Some(())
     }
 
-    // Tag 0 denotes graphs. Other tags index predicates
-    // in order of first use. At most SAMPLE_SIZE predicates can occur.
-    pub(super) fn encode(&self, bytes: &mut Vec<u8>) {
-        let mut predicates = PredicateMap::default();
+    // The low tag bit signals explicit version data. A single bulk put
+    // (latest = puts = 1) needs only its key hash and predicate reference.
+    // Reference 0 denotes a graph, 1 an IRI omitted from a partial directory.
+    pub(super) fn encode(&self, bytes: &mut Vec<u8>, directory: &PredicateMap<usize>) {
+        let start = bytes.len();
+        bytes.push(0);
         for entry in self.entries.iter().flatten() {
+            bytes[start] += 1;
             bytes.extend(entry.hash.to_be_bytes());
-            write_count(bytes, entry.latest);
-            write_count(bytes, entry.puts);
-            if let Some(predicate) = entry.predicate {
-                let next = u8::try_from(predicates.len() + 1).unwrap();
-                let tag = *predicates.entry(predicate).or_insert(next);
-                bytes.push(tag);
-                if tag == next {
-                    bytes.extend(predicate.to_be_bytes());
-                }
-            } else {
-                bytes.push(0);
+            let reference = entry
+                .predicate
+                .map_or(0, |p| directory.get(&p).map_or(1, |i| i + 2));
+            let explicit = entry.latest != 1 || entry.puts != 1;
+            write_count(bytes, ((reference as u64) << 1) | u64::from(explicit));
+            if reference == 1
+                && let Some(predicate) = entry.predicate
+            {
+                bytes.extend(predicate.to_be_bytes());
+            }
+            if explicit {
+                write_count(bytes, entry.latest);
+                write_count(bytes, entry.puts);
             }
         }
     }
 
-    pub(super) fn merge(&mut self, mut input: &[u8]) -> Option<()> {
-        let mut predicates = Vec::new();
-        while !input.is_empty() {
-            let hash = read_hash(&mut input)?;
-            let latest = read_count(&mut input)?;
-            let puts = read_count(&mut input)?;
+    pub(super) fn merge(
+        &mut self,
+        input: &mut &[u8],
+        predicate_at: impl Fn(usize) -> Option<StrHash>,
+    ) -> Option<()> {
+        let len = usize::from(*input.split_off_first()?);
+        if len > SAMPLE_SIZE {
+            return None;
+        }
+        for _ in 0..len {
+            let hash = read_hash(input)?;
+            let tag = read_count(input)?;
+            let predicate = match usize::try_from(tag >> 1).ok()? {
+                0 => None,
+                1 => Some(StrHash::from_be_bytes(read_bytes(input)?)),
+                index => Some(predicate_at(index - 2)?),
+            };
+            let (latest, puts) = if tag & 1 == 0 {
+                (1, 1)
+            } else {
+                (read_count(input)?, read_count(input)?)
+            };
             if puts == 0 && latest & 1 != 0 {
                 return None;
             }
-            let tag = *input.split_off_first()?;
-            let predicate = if tag == 0 {
-                None
-            } else {
-                let index = usize::from(tag - 1);
-                if index == predicates.len() {
-                    predicates.push(StrHash::from_be_bytes(
-                        input.split_off(..16)?.try_into().ok()?,
-                    ));
-                }
-                Some(*predicates.get(index)?)
-            };
             self.insert(hash, latest, puts, predicate)?;
         }
         Some(())
@@ -171,5 +180,42 @@ impl Ratio {
             return count;
         }
         scale(count, self.live, self.puts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_references_are_local_to_each_table() {
+        let p = StrHash::new("urn:p");
+        let q = StrHash::new("urn:q");
+        let mut puts = Versions::default();
+        puts.add(0, true, 0, Some(p)).unwrap();
+        puts.add(1, true, 0, Some(q)).unwrap();
+        let mut deletes = Versions::default();
+        deletes.add(0, false, 42, Some(p)).unwrap();
+
+        // The first table omits q. The second puts q first in its directory.
+        let mut bytes = Vec::new();
+        puts.encode(&mut bytes, &[(p, 0)].into_iter().collect());
+        deletes.encode(&mut bytes, &[(q, 0), (p, 1)].into_iter().collect());
+
+        let mut merged = Versions::default();
+        let mut input = bytes.as_slice();
+        merged.merge(&mut input, |i| [p].get(i).copied()).unwrap();
+        merged
+            .merge(&mut input, |i| [q, p].get(i).copied())
+            .unwrap();
+        assert!(input.is_empty());
+        let corrections = merged.corrections();
+        assert_eq!(corrections.predicates[&p].adjust(1), 0);
+        assert_eq!(corrections.predicates[&q].adjust(1), 1);
+        assert!(
+            Versions::default()
+                .merge(&mut bytes.as_slice(), |_| None)
+                .is_none()
+        );
     }
 }

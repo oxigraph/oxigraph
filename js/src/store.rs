@@ -305,7 +305,7 @@ impl JsStore {
                 .transpose()?;
         }
         let format = format
-            .ok_or_else(|| format_err!("The format option should be provided as an argument of Store.dump like store.dump({{format: 'nt'}}"))?;
+            .ok_or_else(|| format_err!("The format option should be provided as an argument of Store.dump like store.dump({{format: 'nt'}})"))?;
 
         let buffer = if let Some(from_graph_name) = from_graph_name_rs {
             self.store

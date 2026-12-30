@@ -63,15 +63,17 @@ impl Counters {
 }
 
 #[derive(Default)]
-pub(super) struct Frequent {
+pub(super) struct ObjectStatistics {
+    distinct: Distinct,
     puts: Counters,
     deletes: Counters,
     deleted: u64,
 }
 
-impl Frequent {
+impl ObjectStatistics {
     pub(super) fn add(&mut self, hash: u64, is_put: bool) {
         if is_put {
+            self.distinct.insert(hash);
             self.puts.add(hash, 1);
         } else {
             self.deletes.add(hash, 1);
@@ -79,12 +81,12 @@ impl Frequent {
         }
     }
 
-    pub(super) fn encode(&self, bytes: &mut Vec<u8>, puts: u64, objects: &Distinct) {
+    pub(super) fn encode(&self, bytes: &mut Vec<u8>, puts: u64) {
         self.puts.encode(bytes);
         // Until the first reduction these counters already contain the
         // complete set of object hashes. Avoid storing that set twice.
         if self.puts.0.iter().map(|(_, n)| *n).sum::<u64>() != puts {
-            objects.encode(bytes);
+            self.distinct.encode(bytes);
         }
         write_count(bytes, self.deleted);
         if self.deleted != 0 {
@@ -92,14 +94,13 @@ impl Frequent {
         }
     }
 
-    pub(super) fn merge(
-        &mut self,
-        input: &mut &[u8],
-        puts: u64,
-        objects: &mut Distinct,
-    ) -> Option<()> {
-        if self.puts.merge(input, puts, |hash| objects.insert(hash))? != 0 {
-            objects.merge(input)?;
+    pub(super) fn merge(&mut self, input: &mut &[u8], puts: u64) -> Option<()> {
+        if self
+            .puts
+            .merge(input, puts, |hash| self.distinct.insert(hash))?
+            != 0
+        {
+            self.distinct.merge(input)?;
         }
         let deleted = read_count(input)?;
         self.deleted = self.deleted.checked_add(deleted)?;
@@ -109,12 +110,12 @@ impl Frequent {
         Some(())
     }
 
-    pub(super) fn estimate(
-        self,
-        puts: u64,
-        live: u64,
-        objects: u64,
-    ) -> Option<Box<ObjectFrequencies>> {
+    pub(super) fn into_counts(self, puts: u64, live: u64) -> (u64, Option<Box<ObjectFrequencies>>) {
+        let objects = self.distinct.count().min(live);
+        (objects, self.estimate(puts, live, objects))
+    }
+
+    fn estimate(self, puts: u64, live: u64, objects: u64) -> Option<Box<ObjectFrequencies>> {
         if objects <= 1 || objects >= live {
             return None;
         }
@@ -124,6 +125,7 @@ impl Frequent {
         let removed = self.deleted.min(puts - live);
         let mut frequent = FxHashMap::default();
         let mut total = 0_u64;
+        let average = live.div_ceil(objects);
         for (hash, count) in self.puts.0 {
             let mut rows = scale(live + removed, count, puts);
             if removed != 0
@@ -131,7 +133,7 @@ impl Frequent {
             {
                 rows = rows.saturating_sub(scale(removed, *n, self.deleted));
             }
-            if rows > live.div_ceil(objects) {
+            if rows > average {
                 frequent.insert(hash, rows);
                 total = total.checked_add(rows)?;
             }
@@ -159,7 +161,7 @@ mod tests {
 
     #[test]
     fn frequent_objects_survive_counter_reductions() {
-        let mut counters = Frequent::default();
+        let mut counters = ObjectStatistics::default();
         for hash in 0..8192 {
             counters.add(
                 if hash < 7168 {
@@ -182,7 +184,7 @@ mod tests {
     #[test]
     fn uniform_objects_use_the_predicate_average() {
         for objects in [8, 32, 128, 512] {
-            let mut counters = Frequent::default();
+            let mut counters = ObjectStatistics::default();
             for i in 0..8192 {
                 counters.add(i % objects, true);
             }

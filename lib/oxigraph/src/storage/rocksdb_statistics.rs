@@ -21,13 +21,11 @@ use std::sync::Arc;
 
 type PredicateMap<T> = HashMap<StrHash, T, BuildHasherDefault<StrHashHasher>>;
 
-fn read_predicate(input: &mut &[u8]) -> Option<StrHash> {
+fn read_named_node(input: &mut &[u8]) -> Option<StrHash> {
     if *input.split_off_first()? != TYPE_NAMED_NODE_ID {
         return None;
     }
-    Some(StrHash::from_be_bytes(
-        input.split_off(..16)?.try_into().ok()?,
-    ))
+    Some(StrHash::from_be_bytes(read_bytes(input)?))
 }
 
 #[derive(Clone)]
@@ -91,7 +89,11 @@ impl GraphStatistics {
         };
         let counts = self.counts(predicate)?;
         if let (None, Some(object), Some(frequencies)) = (subject, object, &counts.frequencies) {
-            let hash = Distinct::hash(&encode_term(&EncodedTerm::from(object)));
+            let hash = if let Term::NamedNode(iri) = object {
+                Distinct::iri_hash(StrHash::new(iri.as_str()))
+            } else {
+                Distinct::hash(&encode_term(&EncodedTerm::from(object)))
+            };
             return Some(
                 frequencies
                     .frequent
@@ -184,8 +186,12 @@ fn read_count(input: &mut &[u8]) -> Option<u64> {
     (high <= 1).then_some(value | (u64::from(high) << 63))
 }
 
+fn read_bytes<const N: usize>(input: &mut &[u8]) -> Option<[u8; N]> {
+    input.split_off(..N)?.try_into().ok()
+}
+
 fn read_hash(input: &mut &[u8]) -> Option<u64> {
-    Some(u64::from_be_bytes(input.split_off(..8)?.try_into().ok()?))
+    Some(u64::from_be_bytes(read_bytes(input)?))
 }
 
 // Round sampled estimates to the nearest row so a small sampling error
