@@ -1505,19 +1505,17 @@ fn expression<'src, E: CParserError<'src>>(
     group_graph_pattern: impl CParser<'src, GraphPattern<'src>, E>,
 ) -> impl CParser<'src, Spanned<Expression<'src>>, E> {
     recursive(|expression| {
-        primary_expression(expression.clone(), group_graph_pattern).pratt((
-            // [127]   	Expression 	  ::=   	ConditionalOrExpression
-
-            // [128]   	ConditionalOrExpression 	  ::=   	ConditionalAndExpression ( '||' ConditionalAndExpression )*
-            infix(left(1), operator("||"), |l, (), r, c| Spanned {
-                inner: Expression::Or(Box::new(l), Box::new(r)),
-                span: c.span(),
-            }),
-            // [129]   	ConditionalAndExpression 	  ::=   	ValueLogical ( '&&' ValueLogical )*
-            infix(left(2), operator("&&"), |l, (), r, c| Spanned {
-                inner: Expression::And(Box::new(l), Box::new(r)),
-                span: c.span(),
-            }),
+        // [128]   	ConditionalOrExpression 	  ::=   	ConditionalAndExpression ( '||' ConditionalAndExpression )*
+        let or = infix(left(1), operator("||"), |l, (), r, c| Spanned {
+            inner: Expression::Or(Box::new(l), Box::new(r)),
+            span: c.span(),
+        });
+        // [129]   	ConditionalAndExpression 	  ::=   	ValueLogical ( '&&' ValueLogical )*
+        let and = infix(left(2), operator("&&"), |l, (), r, c| Spanned {
+            inner: Expression::And(Box::new(l), Box::new(r)),
+            span: c.span(),
+        });
+        let relational = (
             // [130]   	ValueLogical 	  ::=   	RelationalExpression
             // [131]   	RelationalExpression 	  ::=   	NumericExpression ( '=' NumericExpression | '!=' NumericExpression | '<' NumericExpression | '>' NumericExpression | '<=' NumericExpression | '>=' NumericExpression | 'IN' ExpressionList | 'NOT' 'IN' ExpressionList )?
             infix(left(3), operator("="), |l, (), r, c| Spanned {
@@ -1562,6 +1560,8 @@ fn expression<'src, E: CParserError<'src>>(
                     span: c.span(),
                 },
             ),
+        );
+        let additive = (
             // [132]   	NumericExpression 	  ::=   	AdditiveExpression
             // [133]   	AdditiveExpression 	  ::=   	MultiplicativeExpression ( '+' MultiplicativeExpression | '-' MultiplicativeExpression | ( NumericLiteralPositive | NumericLiteralNegative ) ( ( '*' UnaryExpression ) | ( '/' UnaryExpression ) )* )*
             infix(left(4), operator("+"), |l, (), r, c| Spanned {
@@ -1581,6 +1581,8 @@ fn expression<'src, E: CParserError<'src>>(
                     span: c.span(),
                 },
             ),
+        );
+        let multiplicative = (
             // [134]   	MultiplicativeExpression 	  ::=   	UnaryExpression ( '*' UnaryExpression | '/' UnaryExpression )*
             infix(left(5), operator("*"), |l, (), r, c| Spanned {
                 inner: Expression::Multiply(Box::new(l), Box::new(r)),
@@ -1603,7 +1605,17 @@ fn expression<'src, E: CParserError<'src>>(
                 inner: Expression::UnaryMinus(Box::new(a)),
                 span: c.span(),
             }),
-        ))
+        );
+
+        // Pratt parsing rewinds a failed infix operator and its right operand.
+        // Separate precedence levels so that lower-precedence operators cannot
+        // retry the same failed operand at each level of a nested expression.
+        primary_expression(expression, group_graph_pattern)
+            .pratt(multiplicative)
+            .pratt(additive)
+            .pratt(relational)
+            .pratt(and)
+            .pratt(or)
     })
     .boxed()
 }
@@ -2017,4 +2029,26 @@ enum AggregateFunction {
     Max,
     Avg,
     Sample,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::lex_sparql;
+    use std::cell::Cell;
+
+    #[test]
+    fn failed_operand_is_parsed_once() {
+        // The missing ')' makes the operand fail after parsing the EXISTS pattern.
+        let source = "false || true && 1 = 2 + 3 * (EXISTS {}";
+        let tokens = lex_sparql(source);
+        let visits = Cell::new(0);
+        let pattern = group_graph_pattern::<EmptyErr>(sub_select()).map(|pattern| {
+            visits.set(visits.get() + 1);
+            pattern
+        });
+        let input = tokens.split_spanned((source.len()..source.len()).into());
+        assert!(expression(pattern).parse(input).has_errors());
+        assert_eq!(visits.get(), 1);
+    }
 }
