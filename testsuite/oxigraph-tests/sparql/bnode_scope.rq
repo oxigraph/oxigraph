@@ -1,0 +1,12 @@
+ASK {
+  {
+    SELECT (COUNT(DISTINCT ?a) AS ?nodes) (COUNT(DISTINCT BNODE("a b")) AS ?aggregated) (SUM(IF(?same, 1, 0)) AS ?sames) WHERE {
+      VALUES ?x { 1 1 2 }
+      BIND(BNODE("a b") AS ?a)
+      FILTER(isBlank(?a))
+      BIND(EXISTS { VALUES ?y { 1 2 } BIND(BNODE("a b") AS ?z) FILTER(?z != ?a) } AS ?nested)
+      BIND(?nested && ?a = BNODE("a b") && ?a != BNODE("") AS ?same)
+    }
+  }
+  FILTER(?nodes = 3 && ?aggregated = 3 && ?sames = 3)
+}

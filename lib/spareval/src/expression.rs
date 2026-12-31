@@ -18,6 +18,7 @@ use sha2::{Sha256, Sha384, Sha512};
 use spargebra::vocab::sparql;
 use sparopt::algebra::{Expression, QueryExpression};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::range::RangeInclusive;
@@ -60,6 +61,8 @@ pub trait ExpressionEvaluatorContext<'a> {
     fn now(&mut self) -> DateTime;
     fn base_iri(&mut self) -> Option<Iri<OxString>>;
     fn custom_functions(&mut self) -> &CustomFunctionRegistry;
+    /// Identifier of the solution currently evaluated.
+    fn solution_id(&mut self) -> Rc<Cell<u128>>;
 }
 
 pub type ExpressionEvaluator<'a, I, O, E> = Rc<dyn (Fn(&I) -> Result<Option<O>, E>) + 'a>;
@@ -953,12 +956,19 @@ where
                 return Ok(match parameters.first() {
                     Some(id) => {
                         let id = build_expression_evaluator(id, context)?;
+                        let solution_id = context.solution_id();
                         Rc::new(move |tuple| {
                             let ExpressionTerm::StringLiteral(id) = try_or_ok!(id(tuple)?) else {
                                 return Ok(None);
                             };
-                            Ok(Some(ExpressionTerm::BlankNode(try_or_ok!(
-                                BlankNode::new(id).ok()
+                            let hash = Md5::new()
+                                .chain_update(solution_id.get().to_be_bytes())
+                                .chain_update(id.as_bytes())
+                                .finalize();
+                            // The id starts with a letter to be also valid in RDF/XML
+                            let id = u128::from_be_bytes(hash.into()) | (0xa << 124);
+                            Ok(Some(ExpressionTerm::BlankNode(BlankNode::new_unchecked(
+                                format!("{id:x}"),
                             ))))
                         })
                     }

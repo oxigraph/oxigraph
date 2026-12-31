@@ -32,6 +32,7 @@ use oxiri::Iri;
 use oxrdf::{GraphName, Literal, NamedNode, NamedOrBlankNode, Term, Variable};
 use oxsdatatypes::{DateTime, DayTimeDuration, Float};
 use oxstr::OxString;
+use rand::random;
 use rustc_hash::FxHashSet;
 use spargebra::Query;
 use spargebra::algebra::QueryDatasetSpecification as AlQueryDatasetSpecification;
@@ -39,6 +40,7 @@ use spargebra::update::DeleteInsertOperation;
 use sparopt::Optimizer;
 pub use sparopt::Precision;
 use sparopt::algebra::QueryExpression;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -347,6 +349,7 @@ impl QueryEvaluator {
         struct Context<'a> {
             now: Option<DateTime>,
             custom_functions: &'a CustomFunctionRegistry,
+            solution_id: Rc<Cell<u128>>,
         }
 
         impl<'a> ExpressionEvaluatorContext<'a> for Context<'a> {
@@ -427,6 +430,10 @@ impl QueryEvaluator {
             fn custom_functions(&mut self) -> &CustomFunctionRegistry {
                 self.custom_functions
             }
+
+            fn solution_id(&mut self) -> Rc<Cell<u128>> {
+                Rc::clone(&self.solution_id)
+            }
         }
 
         build_expression_evaluator(
@@ -434,6 +441,7 @@ impl QueryEvaluator {
             &mut Context {
                 now: None,
                 custom_functions: &self.custom_functions,
+                solution_id: Rc::new(Cell::new(random())),
             },
         )
         .ok()?(&substitutions.into_iter().collect::<HashMap<_, _>>())

@@ -37,6 +37,7 @@
 - `oxrdf`: Removed the model's `*Ref` types. Pass Rust references such as `&Quad` to dataset and graph lookups. `sparopt::Statistics` and `sparesults::QuerySolution` lookups also use ordinary references.
 
 ### Fixed
+- SPARQL: `BNODE("a")` returns a different blank node for each solution, and still the same one inside of a solution. It used the string as the blank node identifier, so all solutions shared the node, and strings that are not valid identifiers, like `"a b"`, gave an error.
 - `oxsdatatypes`: adding a duration with months and a very large number of days to a `dateTime` (or comparing such durations) no longer takes time proportional to the number of days.
 - N-Triples and N-Quads: `RdfParser::split_slice_for_parallel_parsing` and `RdfParser::split_file_for_parallel_parsing` with `rename_blank_nodes` map a blank node to the same new blank node in all the chunks. `Store::bulk_loader` and Python `Store.bulk_load` gave each chunk its own mapping, so a blank node used in two chunks of a large file was loaded as two different blank nodes.
 - `spargeo`: `length` measures polygon boundaries, and `perimeter` returns the length of lines.

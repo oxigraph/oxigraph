@@ -23,6 +23,7 @@ use oxsdatatypes::{DateTime, DayTimeDuration, Decimal, Double, Float, Integer};
 #[cfg(feature = "sep-0002")]
 use oxsdatatypes::{Duration, YearMonthDuration};
 use oxstr::OxString;
+use rand::random;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use spargebra::algebra::PropertyPathExpression;
 #[cfg(feature = "sparql-12")]
@@ -404,6 +405,8 @@ pub struct SimpleEvaluator<'a, D: QueryableDataset<'a>> {
     custom_aggregate_functions: Rc<CustomAggregateFunctionRegistry>,
     run_stats: bool,
     explain: bool,
+    /// Identifier of the solution currently evaluated: BNODE("a") returns the same blank node only inside of a solution
+    solution_id: Rc<Cell<u128>>,
 }
 
 impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
@@ -427,6 +430,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
             custom_aggregate_functions,
             run_stats,
             explain,
+            solution_id: Rc::new(Cell::new(random())),
         })
     }
 
@@ -1414,6 +1418,25 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         }))
     }
 
+    /// Gives a new identifier to each solution, unless they already have one.
+    fn with_solution_ids(
+        &self,
+        expression: &QueryExpression,
+        evaluator: InternalTupleEvaluator<'a, D::InternalTerm>,
+    ) -> InternalTupleEvaluator<'a, D::InternalTerm> {
+        if sets_solution_id(expression) {
+            return evaluator;
+        }
+        let solution_id = Rc::clone(&self.solution_id);
+        Rc::new(move |from| {
+            let solution_id = Rc::clone(&solution_id);
+            Box::new(
+                evaluator(from)
+                    .inspect(move |_| solution_id.set(solution_id.get().wrapping_add(1))),
+            )
+        })
+    }
+
     fn extend_evaluator(
         &self,
         inner: &QueryExpression,
@@ -1424,7 +1447,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
     ) -> Result<InternalTupleEvaluator<'a, D::InternalTerm>, QueryEvaluationError> {
         let (child, child_stats) = self.query_expression_evaluator(inner, encoded_variables);
         stat_children.push(child_stats);
-        let child = child?;
+        let child = self.with_solution_ids(inner, child?);
 
         let position = encode_variable(encoded_variables, variable);
         if let Some(expression) =
@@ -1635,7 +1658,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
     ) -> Result<InternalTupleEvaluator<'a, D::InternalTerm>, QueryEvaluationError> {
         let (child, child_stats) = self.query_expression_evaluator(inner, encoded_variables);
         stat_children.push(child_stats);
-        let child = child?;
+        let child = self.with_solution_ids(inner, child?);
         let key_variables = variables
             .iter()
             .map(|k| encode_variable(encoded_variables, k))
@@ -2032,6 +2055,7 @@ impl<'a, D: QueryableDataset<'a>> Clone for SimpleEvaluator<'a, D> {
             custom_aggregate_functions: Rc::clone(&self.custom_aggregate_functions),
             run_stats: self.run_stats,
             explain: self.explain,
+            solution_id: Rc::clone(&self.solution_id),
         }
     }
 }
@@ -2072,9 +2096,12 @@ impl<'a, D: QueryableDataset<'a>> ExpressionEvaluatorContext<'a>
         impl Fn(&InternalTuple<D::InternalTerm>) -> Result<bool, Self::Error> + 'a,
         QueryEvaluationError,
     > {
-        let (eval, stats) = self
-            .evaluator
-            .query_expression_evaluator(plan, self.encoded_variables);
+        // The plan runs while a solution is evaluated and must not change its identifier
+        let evaluator = SimpleEvaluator {
+            solution_id: Rc::new(Cell::new(random())),
+            ..self.evaluator.clone()
+        };
+        let (eval, stats) = evaluator.query_expression_evaluator(plan, self.encoded_variables);
         self.stat_children.push(stats);
         let eval = eval?;
         Ok(move |tuple: &InternalTuple<D::InternalTerm>| {
@@ -2122,6 +2149,19 @@ impl<'a, D: QueryableDataset<'a>> ExpressionEvaluatorContext<'a>
 
     fn custom_functions(&mut self) -> &CustomFunctionRegistry {
         &self.evaluator.custom_functions
+    }
+
+    fn solution_id(&mut self) -> Rc<Cell<u128>> {
+        Rc::clone(&self.evaluator.solution_id)
+    }
+}
+
+/// If the solutions returned by this expression already got their own identifier.
+fn sets_solution_id(expression: &QueryExpression) -> bool {
+    match expression {
+        QueryExpression::Extend { .. } => true,
+        QueryExpression::Filter { inner, .. } => sets_solution_id(inner),
+        _ => false,
     }
 }
 
