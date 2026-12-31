@@ -81,8 +81,17 @@ pub fn sparql_evaluator_from_python(
     prefixes: Option<HashMap<String, String>>,
     custom_functions: Option<HashMap<PyNamedNode, Py<PyAny>>>,
     custom_aggregate_functions: Option<HashMap<PyNamedNode, Py<PyAny>>>,
+    without_default_http_service_handler: bool,
 ) -> PyResult<SparqlEvaluator> {
     let mut evaluator = SparqlEvaluator::default();
+
+    if without_default_http_service_handler {
+        // There is no HTTP client on WASM, so nothing to disable
+        #[cfg(not(target_family = "wasm"))]
+        {
+            evaluator = evaluator.without_default_http_service_handler();
+        }
+    }
 
     if let Some(custom_functions) = custom_functions {
         for (name, function) in custom_functions {

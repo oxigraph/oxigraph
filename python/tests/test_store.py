@@ -271,6 +271,19 @@ class TestStore(unittest.TestCase):
         self.assertEqual(len(all_solutions), 1)
         self.assertEqual(all_solutions[0]["s"], foo)
 
+    def test_query_without_default_http_service_handler(self) -> None:
+        store = Store()
+        with self.assertRaisesRegex(RuntimeError, "not supported"):
+            store.query(
+                "ASK { SERVICE <http://example.com/sparql> { ?s ?p ?o } }", without_default_http_service_handler=True
+            )
+        solutions = store.query(
+            "SELECT * WHERE { SERVICE SILENT <http://example.com/sparql> { ?s ?p ?o } }",
+            without_default_http_service_handler=True,
+        )
+        assert isinstance(solutions, QuerySolutions)
+        self.assertEqual(len(list(solutions)), 1)
+
     def test_select_query_dump(self) -> None:
         store = Store()
         store.add(Quad(foo, bar, baz))
@@ -329,6 +342,15 @@ class TestStore(unittest.TestCase):
         store = Store()
         store.update("LOAD <https://www.w3.org/1999/02/22-rdf-syntax-ns>")
         self.assertGreater(len(store), 100)
+
+    def test_update_without_default_http_service_handler(self) -> None:
+        store = Store()
+        with self.assertRaisesRegex(RuntimeError, "not supported"):
+            store.update(
+                "INSERT { ?s ?s ?s } WHERE { SERVICE <http://example.com/sparql> { ?s ?p ?o } }",
+                without_default_http_service_handler=True,
+            )
+        self.assertEqual(len(store), 0)
 
     def test_update_star(self) -> None:
         store = Store()
