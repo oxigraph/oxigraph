@@ -507,9 +507,9 @@ jobs:
       - uses: actions/cache/restore@v6.1.0
         with:
           path: lib/oxigraph/benches/data
-          key: bench-data-content-
+          key: bench-data-v2-content-
           restore-keys: |
-            bench-data-
+            bench-data-v2-content-
       - uses: taiki-e/install-action@v2.91.8
         with: { tool: cargo-codspeed }
       - run: cargo codspeed build -p oxigraph --features http-client-native-tls
@@ -520,7 +520,7 @@ jobs:
       - uses: actions/cache/save@v6.1.0
         with:
           path: lib/oxigraph/benches/data
-          key: bench-data-content-${{ hashFiles('lib/oxigraph/benches/data') }}
+          key: bench-data-v2-content-${{ hashFiles('lib/oxigraph/benches/data') }}
 
   codecov:
     runs-on: ubuntu-latest
