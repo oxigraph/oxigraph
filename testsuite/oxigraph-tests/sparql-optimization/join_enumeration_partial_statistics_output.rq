@@ -2,6 +2,6 @@ PREFIX ex: <http://example.com/>
 SELECT * WHERE {
     ?t ex:next+ ?u .
     ?s ex:p ?a .
-    ?s ex:r ?c .
     ?s ex:q ?b .
+    ?s ex:r ?c .
 }

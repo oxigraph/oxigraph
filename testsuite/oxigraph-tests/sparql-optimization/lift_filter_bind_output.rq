@@ -1,8 +1,8 @@
 PREFIX ex: <http://example.com/>
 SELECT * WHERE {
     ?s ex:p ?a .
-    ?s ex:r ?c .
     ?s ex:q ?b .
+    ?s ex:r ?c .
     BIND(STR(?b) AS ?text)
     BIND(STRLEN(?text) AS ?length)
     FILTER(?length > 0)
