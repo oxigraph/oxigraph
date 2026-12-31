@@ -2064,7 +2064,7 @@ where
                         Some(ExpressionTerm::DateTimeLiteral(match t {
                             ExpressionTerm::DateTimeLiteral(value) => value,
                             #[cfg(feature = "sep-0002")]
-                            ExpressionTerm::DateLiteral(value) => value.try_into().ok()?,
+                            ExpressionTerm::DateLiteral(value) => value.into(),
                             ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))
@@ -2143,7 +2143,7 @@ where
                         Some(ExpressionTerm::GYearMonthLiteral(match t {
                             ExpressionTerm::GYearMonthLiteral(value) => value,
                             ExpressionTerm::DateLiteral(value) => value.into(),
-                            ExpressionTerm::DateTimeLiteral(value) => value.try_into().ok()?,
+                            ExpressionTerm::DateTimeLiteral(value) => value.into(),
                             ExpressionTerm::StringLiteral(value) => from_string_cast(&value)?,
                             _ => return None,
                         }))

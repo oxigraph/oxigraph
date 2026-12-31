@@ -6,6 +6,8 @@ use std::cmp::{Ordering, min};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::str::FromStr;
+#[cfg(not(target_os = "zkvm"))]
+use std::time::SystemTime;
 
 /// [XML Schema `dateTime` datatype](https://www.w3.org/TR/xmlschema11-2/#dateTime)
 ///
@@ -47,12 +49,67 @@ impl DateTime {
         })
     }
 
+    #[cfg(not(all(target_os = "zkvm", feature = "custom-now")))]
+    #[inline]
+    fn unix_epoch() -> Self {
+        Self::new(
+            1970,
+            1,
+            1,
+            0,
+            0,
+            Decimal::default(),
+            Some(TimezoneOffset::UTC),
+        )
+        .expect("The Unix epoch is representable")
+    }
+
     /// [fn:current-dateTime](https://www.w3.org/TR/xpath-functions-31/#func-current-dateTime)
+    #[cfg(feature = "custom-now")]
+    #[expect(unsafe_code)]
     #[inline]
     pub fn now() -> Self {
-        Self {
-            timestamp: Timestamp::now(),
+        unsafe extern "Rust" {
+            fn custom_ox_now() -> DateTime;
         }
+
+        // SAFETY: Must be defined, if not compilation fails
+        unsafe { custom_ox_now() }
+    }
+
+    /// [fn:current-dateTime](https://www.w3.org/TR/xpath-functions-31/#func-current-dateTime)
+    #[cfg(all(
+        not(feature = "custom-now"),
+        feature = "js",
+        target_family = "wasm",
+        target_os = "unknown"
+    ))]
+    #[inline]
+    pub fn now() -> Self {
+        Self::unix_epoch()
+            .checked_add_day_time_duration(DayTimeDuration::new(
+                Decimal::try_from(crate::Double::from(js_sys::Date::now() / 1000.))
+                    .expect("The current time seems way in the future, it's strange"),
+            ))
+            .expect("The current time seems way in the future, it's strange")
+    }
+
+    /// [fn:current-dateTime](https://www.w3.org/TR/xpath-functions-31/#func-current-dateTime)
+    #[cfg(all(not(feature = "custom-now"), target_os = "zkvm"))]
+    #[inline]
+    pub fn now() -> Self {
+        Self::unix_epoch()
+    }
+
+    /// [fn:current-dateTime](https://www.w3.org/TR/xpath-functions-31/#func-current-dateTime)
+    #[cfg(not(any(
+        feature = "custom-now",
+        target_os = "zkvm",
+        all(feature = "js", target_family = "wasm", target_os = "unknown")
+    )))]
+    #[inline]
+    pub fn now() -> Self {
+        SystemTime::now().into()
     }
 
     #[inline]
@@ -253,11 +310,9 @@ impl DateTime {
 }
 
 /// Conversion according to [XPath cast rules](https://www.w3.org/TR/xpath-functions-31/#casting-to-datetimes).
-impl TryFrom<Date> for DateTime {
-    type Error = DateTimeOverflowError;
-
+impl From<Date> for DateTime {
     #[inline]
-    fn try_from(date: Date) -> Result<Self, Self::Error> {
+    fn from(date: Date) -> Self {
         let (year, month, day) = date.timestamp.year_month_day();
         Self::new(
             year,
@@ -268,6 +323,23 @@ impl TryFrom<Date> for DateTime {
             Decimal::default(),
             date.timezone_offset(),
         )
+        .expect("Casting from xsd:date to xsd:dateTime can't fail")
+    }
+}
+
+#[cfg(not(target_os = "zkvm"))]
+impl From<SystemTime> for DateTime {
+    #[inline]
+    fn from(value: SystemTime) -> Self {
+        let epoch = Self::unix_epoch();
+        match value.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(since_unix_epoch) => epoch
+                .checked_add_day_time_duration(since_unix_epoch)
+                .expect("The current time seems way in the future, it's strange"),
+            Err(error) => epoch
+                .checked_sub_day_time_duration(error.duration())
+                .expect("The current time seems way in the past, it's strange"),
+        }
     }
 }
 
@@ -368,9 +440,7 @@ impl Time {
     /// [fn:current-time](https://www.w3.org/TR/xpath-functions-31/#func-current-time)
     #[inline]
     pub fn now() -> Self {
-        Self {
-            timestamp: Timestamp::now(),
-        }
+        DateTime::now().into()
     }
 
     /// [fn:hour-from-time](https://www.w3.org/TR/xpath-functions-31/#func-hours-from-time)
@@ -511,7 +581,7 @@ impl From<DateTime> for Time {
             date_time.second(),
             date_time.timezone_offset(),
         )
-        .expect("Casting from xsd:dateTime to xsd:date can't fail")
+        .expect("Casting from xsd:dateTime to xsd:time can't fail")
     }
 }
 
@@ -681,8 +751,7 @@ impl Date {
     #[inline]
     #[must_use]
     pub fn checked_add_duration(self, rhs: impl Into<Duration>) -> Option<Self> {
-        DateTime::try_from(self)
-            .ok()?
+        DateTime::from(self)
             .checked_add_duration(rhs)?
             .try_into()
             .ok()
@@ -713,8 +782,7 @@ impl Date {
     #[inline]
     #[must_use]
     pub fn checked_sub_duration(self, rhs: impl Into<Duration>) -> Option<Self> {
-        DateTime::try_from(self)
-            .ok()?
+        DateTime::from(self)
             .checked_sub_duration(rhs)?
             .try_into()
             .ok()
@@ -724,8 +792,7 @@ impl Date {
     #[inline]
     #[must_use]
     pub fn adjust(self, timezone_offset: Option<TimezoneOffset>) -> Option<Self> {
-        DateTime::try_from(self)
-            .ok()?
+        DateTime::from(self)
             .adjust(timezone_offset)?
             .try_into()
             .ok()
@@ -870,13 +937,12 @@ impl GYearMonth {
 }
 
 /// Conversion according to [XPath cast rules](https://www.w3.org/TR/xpath-functions-31/#casting-to-datetimes).
-impl TryFrom<DateTime> for GYearMonth {
-    type Error = DateTimeOverflowError;
-
+impl From<DateTime> for GYearMonth {
     #[inline]
-    fn try_from(date_time: DateTime) -> Result<Self, Self::Error> {
+    fn from(date_time: DateTime) -> Self {
         let (year, month, _) = date_time.timestamp.year_month_day();
         Self::new(year, month, date_time.timezone_offset())
+            .expect("Casting from xsd:dateTime to xsd:gYearMonth can't fail")
     }
 }
 
@@ -1601,26 +1667,6 @@ impl Timestamp {
     }
 
     #[inline]
-    fn now() -> Self {
-        Self::new(
-            &date_time_plus_duration(
-                since_unix_epoch(),
-                &DateTimeSevenPropertyModel {
-                    year: Some(1970),
-                    month: Some(1),
-                    day: Some(1),
-                    hour: Some(0),
-                    minute: Some(0),
-                    second: Some(Decimal::default()),
-                    timezone_offset: Some(TimezoneOffset::UTC),
-                },
-            )
-            .expect("The current time seems way in the future, it's strange"),
-        )
-        .expect("The current time seems way in the future, it's strange")
-    }
-
-    #[inline]
     fn from_be_bytes(bytes: [u8; 18]) -> Self {
         let timezone_offset = i16::from_be_bytes(bytes[16..18].try_into().unwrap());
         Self {
@@ -1805,51 +1851,6 @@ impl Timestamp {
     pub fn is_identical_with(self, other: Self) -> bool {
         self.value == other.value && self.timezone_offset == other.timezone_offset
     }
-}
-
-#[cfg(feature = "custom-now")]
-#[expect(unsafe_code)]
-pub fn since_unix_epoch() -> Duration {
-    unsafe extern "Rust" {
-        fn custom_ox_now() -> Duration;
-    }
-
-    // SAFETY: Must be defined, if not compilation fails
-    unsafe { custom_ox_now() }
-}
-
-#[cfg(all(not(feature = "custom-now"), target_os = "zkvm"))]
-fn since_unix_epoch() -> Duration {
-    DayTimeDuration::new(0).into()
-}
-
-#[cfg(all(
-    feature = "js",
-    not(feature = "custom-now"),
-    target_family = "wasm",
-    target_os = "unknown"
-))]
-fn since_unix_epoch() -> Duration {
-    DayTimeDuration::new(
-        Decimal::try_from(crate::Double::from(js_sys::Date::now() / 1000.))
-            .expect("The current time seems way in the future, it's strange"),
-    )
-    .into()
-}
-
-#[cfg(not(any(
-    feature = "custom-now",
-    target_os = "zkvm",
-    all(feature = "js", target_family = "wasm", target_os = "unknown")
-)))]
-fn since_unix_epoch() -> Duration {
-    use std::time::SystemTime;
-
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .expect("System time before UNIX epoch")
-        .try_into()
-        .expect("The current time seems way in the future, it's strange")
 }
 
 /// The [normalizeMonth](https://www.w3.org/TR/xmlschema11-2/#f-dt-normMo) function
@@ -2327,9 +2328,11 @@ pub struct InvalidTimezoneError {
 mod tests {
     use super::*;
     use std::error::Error;
+    #[cfg(not(target_os = "zkvm"))]
     use std::time::{Duration as StdDuration, Instant};
 
     #[test]
+    #[cfg(not(target_os = "zkvm"))]
     fn add_duration_with_months_and_many_days_is_fast() -> Result<(), Box<dyn Error>> {
         let start = Instant::now();
         let dt = DateTime::from_str("2000-01-01T00:00:00")?;
@@ -3090,16 +3093,17 @@ mod tests {
 
     #[cfg(feature = "custom-now")]
     #[test]
-    fn custom_now() {
+    fn custom_now() -> Result<(), ParseDateTimeError> {
         #[expect(unsafe_code)]
         #[unsafe(no_mangle)]
-        extern "Rust" fn custom_ox_now() -> Duration {
-            Duration::default()
+        extern "Rust" fn custom_ox_now() -> DateTime {
+            DateTime::from_str("2024-01-01T00:00:00Z").expect("The date is valid")
         }
-        DateTime::now();
+        assert_eq!(DateTime::now(), DateTime::from_str("2024-01-01T00:00:00Z")?);
+        Ok(())
     }
 
-    #[cfg(not(feature = "custom-now"))]
+    #[cfg(all(not(feature = "custom-now"), not(target_os = "zkvm")))]
     #[test]
     fn now() -> Result<(), ParseDateTimeError> {
         let now = DateTime::now();
