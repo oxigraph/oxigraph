@@ -134,20 +134,188 @@ fn bulk_load_provides_join_statistics_without_an_index_scan()
         loader.commit()?;
     }
     let store = Store::open_read_only(dir.path())?;
+    check_pattern_rows(
+        &store,
+        "SELECT ?s WHERE { ?s <urn:common> ?v . ?s <urn:rare> ?r }",
+        1,
+    )
+}
+
+// For these joins, each pattern can produce at most as many rows as the
+// final result, even when counting all repeated lookups together.
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+fn check_pattern_rows(
+    store: &Store,
+    query: &str,
+    expected_rows: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
     let (results, explanation) = SparqlEvaluator::new()
-        .parse_query("SELECT ?s WHERE { ?s <urn:common> ?v . ?s <urn:rare> ?r }")?
-        .on_store(&store)
+        .parse_query(query)?
+        .on_store(store)
         .compute_statistics()
         .explain();
     let QueryResults::Solutions(solutions) = results? else {
         panic!("expected solutions");
     };
-    assert_eq!(solutions.collect::<Result<Vec<_>, _>>()?.len(), 1);
+    assert_eq!(
+        solutions.collect::<Result<Vec<_>, _>>()?.len(),
+        usize::try_from(expected_rows)?
+    );
     let mut buffer = Vec::new();
     explanation.write_in_json(&mut buffer)?;
     let explanation: Value = serde_json::from_slice(&buffer)?;
-    assert_eq!(max_quad_pattern_exec_count(&explanation["plan"]), 1);
+    let rows = max_quad_pattern_exec_count(&explanation["plan"]);
+    assert!(
+        (1..=expected_rows).contains(&rows),
+        "maximum pattern output was {rows}, expected 1..={expected_rows}\n{explanation:#}"
+    );
     Ok(())
+}
+
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+mod disk_statistics {
+    use super::*;
+    use oxigraph::model::GraphName::DefaultGraph;
+
+    fn item(i: u32) -> NamedNode {
+        NamedNode::new_unchecked(format!("urn:item:{i}"))
+    }
+
+    fn serial(i: u32) -> Quad {
+        Quad::new(
+            item(i),
+            NamedNode::new_unchecked("urn:serial"),
+            Literal::from(i),
+            DefaultGraph,
+        )
+    }
+
+    #[test]
+    fn rare_class_drives_join() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let mut loader = store.bulk_loader();
+        // Averaging the two less common classes gives 100 rows for the single prototype.
+        loader.load_quads((0..1_000).map(|i| {
+            let class = if i == 0 {
+                "urn:Prototype"
+            } else if i < 200 {
+                "urn:Sample"
+            } else {
+                "urn:Product"
+            };
+            Quad::new(
+                item(i),
+                rdf::TYPE,
+                NamedNode::new_unchecked(class),
+                DefaultGraph,
+            )
+        }))?;
+        loader.load_quads((0..50).map(serial))?;
+        loader.commit()?;
+
+        check_pattern_rows(
+            &store,
+            "SELECT ?id WHERE { ?s a <urn:Prototype> ; <urn:serial> ?id }",
+            1,
+        )
+    }
+
+    fn other_class(i: u32) -> Quad {
+        let class = NamedNode::new_unchecked(format!("urn:class:{i}"));
+        Quad::new(item(i), rdf::TYPE, class, DefaultGraph)
+    }
+
+    fn load_products(
+        store: &Store,
+        products: u32,
+        others: u32,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut loader = store.bulk_loader();
+        let product = NamedNode::new("urn:Product")?;
+        let types =
+            (0..products).map(|i| Quad::new(item(i), rdf::TYPE, product.clone(), DefaultGraph));
+        loader.load_quads(types.chain((products..products + others).map(other_class)))?;
+        loader.load_quads((0..5).map(serial))?;
+        loader.commit()?;
+        Ok(())
+    }
+
+    const PRODUCTS: &str = "SELECT ?id WHERE { ?s a <urn:Product> ; <urn:serial> ?id }";
+
+    #[test]
+    fn selective_join_with_many_classes() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        // The average class has about one member, but 100 products share a class.
+        load_products(&store, 100, 5_000)?;
+        check_pattern_rows(&store, PRODUCTS, 5)
+    }
+
+    #[test]
+    fn selective_join_after_deleting_other_classes() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        load_products(&store, 400, 600)?;
+        check_pattern_rows(&store, PRODUCTS, 5)?;
+
+        // Keep the old versions alive until we have checked the plan with tombstones.
+        let snapshot = store.snapshot();
+        let mut tx = store.start_transaction()?;
+        for i in 400..1_000 {
+            tx.remove(&other_class(i));
+        }
+        tx.commit()?;
+        store.flush()?;
+        check_pattern_rows(&store, PRODUCTS, 5)?;
+        drop(snapshot);
+        store.optimize()?;
+        check_pattern_rows(&store, PRODUCTS, 5)
+    }
+
+    #[test]
+    fn optional_with_repeated_keys() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let rack = |i| NamedNode::new_unchecked(format!("urn:rack:{i}"));
+        let location = NamedNode::new("urn:rack")?;
+        let state = NamedNode::new("urn:state")?;
+        let targets = NamedNode::new("urn:targets")?;
+        let mut loader = store.bulk_loader();
+        // Rack 0 has 200 devices. Each of the other 50 racks has four.
+        loader.load_quads((0..400).map(|i| {
+            let r = if i < 200 { 0 } else { 1 + (i - 200) / 4 };
+            Quad::new(item(i), location.clone(), rack(r), DefaultGraph)
+        }))?;
+        loader.load_quads((0..32).map(|i| {
+            let code = if i < 16 { 0 } else { i };
+            Quad::new(item(i), state.clone(), Literal::from(code), DefaultGraph)
+        }))?;
+        loader.load_quads((0..100).map(|i| {
+            let ticket = NamedNode::new_unchecked(format!("urn:ticket:{i}"));
+            let r = if i < 8 { 0 } else { i };
+            Quad::new(ticket, targets.clone(), rack(r), DefaultGraph)
+        }))?;
+        loader.load_quads([Quad::new(
+            rack(0),
+            NamedNode::new("urn:active")?,
+            Literal::from(true),
+            DefaultGraph,
+        )])?;
+        loader.commit()?;
+
+        // Only 16 devices have state 0. Scanning the active rack for each
+        // ticket produces 8 * 200 intermediate rows for 8 * 16 matches.
+        check_pattern_rows(
+            &store,
+            "SELECT ?ticket ?device WHERE {
+                ?rack <urn:active> true .
+                ?ticket <urn:targets> ?rack .
+                OPTIONAL { ?device <urn:rack> ?rack ; <urn:state> 0 }
+            }",
+            8 * 16,
+        )
+    }
 }
 
 #[test]
