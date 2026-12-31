@@ -261,7 +261,7 @@ fn do_store_bsbm(c: &mut Criterion, data_size: usize, without_opts: bool) {
     }
 }
 
-fn store_sparqloscope(c: &mut Criterion) {
+fn do_store_sparqloscope_like(c: &mut Criterion, name: &str, file_name: &str) {
     let store_fixture = LazyCell::new(|| {
         let store = Store::new().unwrap();
         do_bulk_load(&store, bsbm_1000_data());
@@ -269,12 +269,11 @@ fn store_sparqloscope(c: &mut Criterion) {
         store
     });
     let mut group = c.benchmark_group("store operations");
-    let mut queries =
-        csv::Reader::from_reader(include_bytes!("sparqloscope-bsbm-5000.csv").as_slice());
+    let mut queries = csv::Reader::from_path(Path::new("benches").join(file_name)).unwrap();
     for record in queries.records() {
         let record = record.unwrap();
         group.bench_function(
-            format!("Sparqloscope BSBM 1000 in memory - {}", &record[0]),
+            format!("{name} BSBM 1000 in memory - {}", &record[0]),
             |b| {
                 let store = &*store_fixture;
                 let operations = [Operation::Query(Query::from_str(&record[1]).unwrap())];
@@ -282,6 +281,14 @@ fn store_sparqloscope(c: &mut Criterion) {
             },
         );
     }
+}
+
+fn store_sparqloscope(c: &mut Criterion) {
+    do_store_sparqloscope_like(c, "Sparqloscope", "sparqloscope-bsbm-5000.csv");
+}
+
+fn store_sparqloscope_extra(c: &mut Criterion) {
+    do_store_sparqloscope_like(c, "Sparqloscope Extra", "sparqloscope-extra-bsbm-5000.csv");
 }
 
 fn store_watdiv(c: &mut Criterion) {
@@ -398,7 +405,7 @@ criterion_group!(
 criterion_group!(
     name = store;
     config = Criterion::default().sample_size(10);
-    targets = sparql_parsing, store_bsbm, store_sparqloscope, store_load, store_watdiv
+    targets = sparql_parsing, store_bsbm, store_sparqloscope, store_sparqloscope_extra, store_load, store_watdiv
 );
 
 criterion_main!(parse, store);
