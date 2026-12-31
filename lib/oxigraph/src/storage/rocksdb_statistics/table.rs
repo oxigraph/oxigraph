@@ -303,6 +303,27 @@ mod tests {
     }
 
     #[test]
+    fn version_one_graph_property() {
+        // Version 1 of the graphs index stores a small set of graph hashes,
+        // followed by the predicate and class counts as big-endian u64s.
+        let mut property = vec![1, 1];
+        property.extend(42_u64.to_be_bytes());
+        property.extend(0_u64.to_be_bytes());
+        property.extend(0_u64.to_be_bytes());
+
+        let mut merged = TableStatistics::default();
+        if merged.merge(&property).is_some() {
+            assert_eq!(merged.distinct_subjects(), 1);
+        } else {
+            assert_ne!(
+                PROPERTY_VERSION, 1,
+                "incompatible SST properties need a new version"
+            );
+            assert_eq!(merged.distinct_subjects(), 0);
+        }
+    }
+
+    #[test]
     fn incomplete_properties_are_not_used() {
         let term = EncodedTerm::from(&rdf::TYPE);
         let key = encode_term_triple(&term, &term, &term);

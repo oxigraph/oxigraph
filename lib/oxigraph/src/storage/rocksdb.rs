@@ -2071,6 +2071,84 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn optimize_after_range_deletions() -> Result<(), StorageError> {
+        use crate::storage::Statistic;
+        use crate::store::Store;
+
+        let dir = TempDir::new()?;
+        let store = Store::open(dir.path())?;
+        let node = NamedNode::new_unchecked("urn:item");
+        let quad = |graph| Quad::new(node.clone(), node.clone(), node.clone(), graph);
+        store.extend([quad(GraphName::DefaultGraph), quad(node.clone().into())])?;
+        store.flush()?;
+        let counts = || {
+            let reader = store.storage().snapshot();
+            [
+                Statistic::Quads(None, None, None, Some(GraphName::DefaultGraph)),
+                Statistic::Quads(None, None, None, None),
+                Statistic::NamedGraphs,
+            ]
+            .map(|stat| reader.statistic(&stat).value())
+        };
+        assert_eq!(counts(), [Some(1); 3]);
+
+        // Keep the old keys alive across compaction so the range tombstones matter.
+        let snapshot = store.snapshot();
+        store.clear()?;
+        store.flush()?;
+        store.optimize()?;
+        assert_eq!(snapshot.len()?, 2);
+        assert_eq!(store.len()?, 0);
+        assert_eq!(counts(), [Some(0); 3]);
+        Ok(())
+    }
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn optimize_restores_statistics_for_legacy_tables() -> Result<(), StorageError> {
+        use crate::storage::Statistic;
+        use crate::store::Store;
+
+        let dir = TempDir::new()?;
+        let node = NamedNode::new_unchecked("urn:item");
+        let quad = Quad::new(
+            node.clone(),
+            node.clone(),
+            node.clone(),
+            GraphName::DefaultGraph,
+        );
+        {
+            let mut families = RocksDbStorage::column_families();
+            for cf in &mut families {
+                cf.table_property_collector = None;
+            }
+            let storage = RocksDbStorage::setup(Db::open_read_write(
+                dir.path(),
+                families,
+                DbOptions::default(),
+            )?)?;
+            let mut tx = storage.start_transaction()?;
+            tx.insert(quad);
+            tx.commit()?;
+            storage.flush()?;
+            // A later compaction may leave this bottommost file untouched.
+            storage.compact()?;
+        }
+        let pattern = Statistic::Quads(None, Some(node), None, Some(GraphName::DefaultGraph));
+        let count = |store: &Store| store.storage().snapshot().statistic(&pattern).value();
+        {
+            let store = Store::open(dir.path())?;
+            assert_eq!(count(&store), None);
+            store.optimize()?;
+            assert_eq!(count(&store), Some(1));
+        }
+        let store = Store::open_read_only(dir.path())?;
+        assert_eq!(count(&store), Some(1));
+        Ok(())
+    }
+
+    #[test]
     fn test_send_sync() {
         fn is_send_sync<T: Send + Sync>() {}
         is_send_sync::<RocksDbStorage>();
