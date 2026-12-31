@@ -2071,17 +2071,18 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::panic_in_result_fn)]
-    fn optimize_after_range_deletions() -> Result<(), StorageError> {
+    fn optimize_after_range_deletions() {
         use crate::storage::Statistic;
         use crate::store::Store;
 
-        let dir = TempDir::new()?;
-        let store = Store::open(dir.path())?;
+        let dir = TempDir::new().unwrap();
+        let store = Store::open(dir.path()).unwrap();
         let node = NamedNode::new_unchecked("urn:item");
         let quad = |graph| Quad::new(node.clone(), node.clone(), node.clone(), graph);
-        store.extend([quad(GraphName::DefaultGraph), quad(node.clone().into())])?;
-        store.flush()?;
+        store
+            .extend([quad(GraphName::DefaultGraph), quad(node.clone().into())])
+            .unwrap();
+        store.flush().unwrap();
         let counts = || {
             let reader = store.storage().snapshot();
             [
@@ -2095,22 +2096,20 @@ mod tests {
 
         // Keep the old keys alive across compaction so the range tombstones matter.
         let snapshot = store.snapshot();
-        store.clear()?;
-        store.flush()?;
-        store.optimize()?;
-        assert_eq!(snapshot.len()?, 2);
-        assert_eq!(store.len()?, 0);
+        store.clear().unwrap();
+        store.flush().unwrap();
+        store.optimize().unwrap();
+        assert_eq!(snapshot.len().unwrap(), 2);
+        assert_eq!(store.len().unwrap(), 0);
         assert_eq!(counts(), [Some(0); 3]);
-        Ok(())
     }
 
     #[test]
-    #[expect(clippy::panic_in_result_fn)]
-    fn optimize_restores_statistics_for_legacy_tables() -> Result<(), StorageError> {
+    fn optimize_restores_statistics_for_legacy_tables() {
         use crate::storage::Statistic;
         use crate::store::Store;
 
-        let dir = TempDir::new()?;
+        let dir = TempDir::new().unwrap();
         let node = NamedNode::new_unchecked("urn:item");
         let quad = Quad::new(
             node.clone(),
@@ -2123,29 +2122,27 @@ mod tests {
             for cf in &mut families {
                 cf.table_property_collector = None;
             }
-            let storage = RocksDbStorage::setup(Db::open_read_write(
-                dir.path(),
-                families,
-                DbOptions::default(),
-            )?)?;
-            let mut tx = storage.start_transaction()?;
+            let storage = RocksDbStorage::setup(
+                Db::open_read_write(dir.path(), families, DbOptions::default()).unwrap(),
+            )
+            .unwrap();
+            let mut tx = storage.start_transaction().unwrap();
             tx.insert(quad);
-            tx.commit()?;
-            storage.flush()?;
+            tx.commit().unwrap();
+            storage.flush().unwrap();
             // A later compaction may leave this bottommost file untouched.
-            storage.compact()?;
+            storage.compact().unwrap();
         }
         let pattern = Statistic::Quads(None, Some(node), None, Some(GraphName::DefaultGraph));
         let count = |store: &Store| store.storage().snapshot().statistic(&pattern).value();
         {
-            let store = Store::open(dir.path())?;
+            let store = Store::open(dir.path()).unwrap();
             assert_eq!(count(&store), None);
-            store.optimize()?;
+            store.optimize().unwrap();
             assert_eq!(count(&store), Some(1));
         }
-        let store = Store::open_read_only(dir.path())?;
+        let store = Store::open_read_only(dir.path()).unwrap();
         assert_eq!(count(&store), Some(1));
-        Ok(())
     }
 
     #[test]
