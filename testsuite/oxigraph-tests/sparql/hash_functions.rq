@@ -1,0 +1,7 @@
+SELECT ?md5 ?sha1 ?sha256 ?sha384 ?sha512 WHERE {
+    BIND(MD5("abc") AS ?md5)
+    BIND(SHA1("abc") AS ?sha1)
+    BIND(SHA256("abc") AS ?sha256)
+    BIND(SHA384("abc") AS ?sha384)
+    BIND(SHA512("abc") AS ?sha512)
+}
