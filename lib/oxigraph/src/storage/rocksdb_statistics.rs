@@ -3,8 +3,6 @@
 mod distinct;
 mod table;
 
-pub(super) use table::{TableCollector, TableStatistics};
-
 use crate::model::vocab::rdf;
 use crate::model::{GraphName, NamedNode, Term};
 use crate::storage::binary_encoder::{TermReader, write_term};
@@ -13,6 +11,7 @@ use crate::storage::rocksdb::RocksDbStorageReader;
 use crate::storage::{Statistic, StorageError};
 use rustc_hash::FxHashMap;
 use spareval::Precision;
+pub(super) use table::{TableCollector, TableStatistics};
 
 pub(super) struct RocksDbStatistics {
     pub default_graph: GraphStatistics,
