@@ -2449,15 +2449,17 @@ impl AggregateFunctionAccumulator for GroupConcatAccumulator {
         let Some(concat) = self.concat.as_mut() else {
             return;
         };
-        let value = match element {
-            ExpressionTerm::StringLiteral(value) => value,
-            ExpressionTerm::LangStringLiteral { value, .. } => value,
+        // Same conversion as STR
+        let value = match element.into() {
+            Term::NamedNode(term) => Some(term.into_string()),
+            Term::Literal(term) => Some(term.into_value()),
+            Term::BlankNode(_) => None,
             #[cfg(feature = "sparql-12")]
-            ExpressionTerm::DirLangStringLiteral { value, .. } => value,
-            _ => {
-                self.concat = None;
-                return;
-            }
+            Term::Triple(_) => None,
+        };
+        let Some(value) = value else {
+            self.concat = None;
+            return;
         };
         if self.is_continue {
             concat.push_str(&self.separator);
