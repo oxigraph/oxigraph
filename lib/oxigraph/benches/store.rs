@@ -262,24 +262,34 @@ fn do_store_bsbm(c: &mut Criterion, data_size: usize, without_opts: bool) {
 }
 
 fn do_store_sparqloscope_like(c: &mut Criterion, name: &str, file_name: &str) {
-    let store_fixture = LazyCell::new(|| {
-        let store = Store::new().unwrap();
-        do_bulk_load(&store, bsbm_1000_data());
-        store.update_statistics().unwrap();
-        store
-    });
+    let queries = csv::Reader::from_path(Path::new("benches").join(file_name))
+        .unwrap()
+        .records()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     let mut group = c.benchmark_group("store operations");
-    let mut queries = csv::Reader::from_path(Path::new("benches").join(file_name)).unwrap();
-    for record in queries.records() {
-        let record = record.unwrap();
-        group.bench_function(
-            format!("{name} BSBM 1000 in memory - {}", &record[0]),
-            |b| {
-                let store = &*store_fixture;
-                let operations = [Operation::Query(Query::from_str(&record[1]).unwrap())];
-                b.iter(|| run_operations(store, &operations, true));
-            },
-        );
+    for (location, on_disk) in [("in memory", false), ("on disk", true)] {
+        let path = LazyCell::new(|| TempDir::new().unwrap());
+        let store_fixture = LazyCell::new(|| {
+            let store = if on_disk {
+                Store::open(&*path).unwrap()
+            } else {
+                Store::new().unwrap()
+            };
+            do_bulk_load(&store, bsbm_1000_data());
+            store.update_statistics().unwrap();
+            store
+        });
+        for record in &queries {
+            group.bench_function(
+                format!("{name} BSBM 1000 {location} - {}", &record[0]),
+                |b| {
+                    let store = &*store_fixture;
+                    let operations = [Operation::Query(Query::from_str(&record[1]).unwrap())];
+                    b.iter(|| run_operations(store, &operations, true));
+                },
+            );
+        }
     }
 }
 
