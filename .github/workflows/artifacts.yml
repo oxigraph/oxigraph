@@ -26,7 +26,7 @@ jobs:
       - run: bash trim_rocksdb.sh
         working-directory: ./oxrocksdb-sys
       - uses: $/.github/actions/setup-rust
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.15"
           enable-cache: false
@@ -62,7 +62,7 @@ jobs:
           submodules: true
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.15"
           enable-cache: false
@@ -104,7 +104,7 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.15"
           enable-cache: false
@@ -141,7 +141,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
         with:
           target: ${{ matrix.target }}
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.15"
           enable-cache: false
@@ -195,7 +195,7 @@ jobs:
           submodules: true
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.15"
           enable-cache: false
@@ -295,7 +295,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
         with:
           target: wasm32-unknown-unknown
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org

@@ -10,6 +10,7 @@
 use crate::storage::error::{CorruptionError, StorageError};
 use oxrocksdb_sys::*;
 use rand::random;
+use rustc_hash::FxHashMap;
 use std::borrow::Borrow;
 #[cfg(unix)]
 use std::cmp::min;
@@ -19,7 +20,7 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::available_parallelism;
 use std::{fmt, io, ptr, slice};
 
@@ -502,6 +503,7 @@ impl Db {
                 DbKind::ReadOnly(db) => {
                     let options = oxrocksdb_readoptions_create_copy(db.read_options);
                     Reader {
+                        iter_cache: Arc::default(),
                         inner: InnerReader::ReadOnly(Arc::clone(db)),
                         options,
                     }
@@ -512,6 +514,7 @@ impl Db {
                     assert!(!snapshot.is_null(), "rocksdb_create_snapshot returned null");
                     rocksdb_readoptions_set_snapshot(options, snapshot);
                     Reader {
+                        iter_cache: Arc::default(),
                         inner: InnerReader::ReadWrite(Arc::new(SnapshotReader {
                             db: Arc::clone(db),
                             snapshot,
@@ -823,7 +826,11 @@ pub struct ColumnFamily(*mut rocksdb_column_family_handle_t);
 unsafe impl Send for ColumnFamily {}
 unsafe impl Sync for ColumnFamily {}
 
+const MAX_IDLE_CURSORS_PER_COLUMN_FAMILY: usize = 4;
+type IterCache<'a> = Arc<Mutex<FxHashMap<ColumnFamily, Vec<Cursor<'a>>>>>;
+
 pub struct Reader<'a> {
+    iter_cache: IterCache<'a>,
     inner: InnerReader<'a>,
     options: *mut rocksdb_readoptions_t,
 }
@@ -864,6 +871,7 @@ unsafe impl Sync for TransactionReader<'_> {}
 impl Clone for Reader<'_> {
     fn clone(&self) -> Self {
         Self {
+            iter_cache: Arc::clone(&self.iter_cache),
             inner: self.inner.clone(),
             options: unsafe { oxrocksdb_readoptions_create_copy(self.options) },
         }
@@ -973,21 +981,36 @@ impl<'a> Reader<'a> {
     }
 
     pub fn scan_prefix(&self, column_family: &ColumnFamily, prefix: &[u8]) -> Iter<'a> {
-        let upper_bound = prefix_upper_bound(prefix);
+        // Share cursors (creating/deleting them is costly)
+        let cached = self
+            .iter_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(column_family)
+            .and_then(Vec::pop);
+        let mut cursor = cached.unwrap_or_else(|| self.new_cursor(column_family));
+        prefix.clone_into(&mut cursor.prefix);
+        unsafe {
+            if prefix.is_empty() {
+                rocksdb_iter_seek_to_first(cursor.inner);
+            } else {
+                rocksdb_iter_seek(cursor.inner, prefix.as_ptr().cast(), prefix.len());
+            }
+        }
+        Iter {
+            cursor: Some(cursor),
+            column_family: column_family.clone(),
+            cache: Arc::clone(&self.iter_cache),
+        }
+    }
 
+    fn new_cursor(&self, column_family: &ColumnFamily) -> Cursor<'a> {
         unsafe {
             let options = oxrocksdb_readoptions_create_copy(self.options);
             assert!(
                 !options.is_null(),
                 "rocksdb_readoptions_create returned null"
             );
-            if let Some(upper_bound) = &upper_bound {
-                rocksdb_readoptions_set_iterate_upper_bound(
-                    options,
-                    upper_bound.as_ptr().cast(),
-                    upper_bound.len(),
-                );
-            }
             let iter = match &self.inner {
                 InnerReader::ReadOnly(inner) => {
                     rocksdb_create_iterator_cf(inner.db, options, column_family.0)
@@ -1005,18 +1028,11 @@ impl<'a> Reader<'a> {
                 }
             };
             assert!(!iter.is_null(), "rocksdb_create_iterator returned null");
-            if prefix.is_empty() {
-                rocksdb_iter_seek_to_first(iter);
-            } else {
-                rocksdb_iter_seek(iter, prefix.as_ptr().cast(), prefix.len());
-            }
-            let is_currently_valid = rocksdb_iter_valid(iter) != 0;
-            Iter {
+            Cursor {
                 inner: iter,
                 options,
-                _upper_bound: upper_bound,
-                _reader: self.clone(),
-                is_currently_valid,
+                prefix: Vec::new(),
+                _reader: self.inner.clone(),
             }
         }
     }
@@ -1024,7 +1040,7 @@ impl<'a> Reader<'a> {
     pub fn len(&self, column_family: &ColumnFamily) -> Result<usize, StorageError> {
         let mut count = 0;
         let mut iter = self.iter(column_family);
-        while iter.is_valid() {
+        while iter.is_positioned() {
             count += 1;
             iter.next();
         }
@@ -1035,7 +1051,7 @@ impl<'a> Reader<'a> {
     pub fn is_empty(&self, column_family: &ColumnFamily) -> Result<bool, StorageError> {
         let iter = self.iter(column_family);
         iter.status()?; // We make sure there is no read problem
-        Ok(!iter.is_valid())
+        Ok(!iter.is_positioned())
     }
 }
 
@@ -1126,6 +1142,7 @@ impl Drop for ReadableTransaction<'_> {
 impl ReadableTransaction<'_> {
     pub fn reader(&self) -> Reader<'_> {
         Reader {
+            iter_cache: Arc::default(),
             inner: InnerReader::Transaction(TransactionReader {
                 db: self.db,
                 batch: self.batch,
@@ -1247,15 +1264,15 @@ impl From<Buffer> for Vec<u8> {
     }
 }
 
-pub struct Iter<'a> {
+struct Cursor<'a> {
     inner: *mut rocksdb_iterator_t,
-    is_currently_valid: bool,
-    _upper_bound: Option<Vec<u8>>,
-    _reader: Reader<'a>, // needed to ensure that DB still lives while iter is used
-    options: *mut rocksdb_readoptions_t, /* needed to ensure that options still lives while iter is used */
+    options: *mut rocksdb_readoptions_t,
+    prefix: Vec<u8>,
+    // Keep the database and snapshot alive until the iterator is destroyed.
+    _reader: InnerReader<'a>,
 }
 
-impl Drop for Iter<'_> {
+impl Drop for Cursor<'_> {
     fn drop(&mut self) {
         unsafe {
             rocksdb_iter_destroy(self.inner);
@@ -1264,37 +1281,60 @@ impl Drop for Iter<'_> {
     }
 }
 
-unsafe impl Send for Iter<'_> {}
+unsafe impl Send for Cursor<'_> {}
+unsafe impl Sync for Cursor<'_> {}
 
-unsafe impl Sync for Iter<'_> {}
+pub struct Iter<'a> {
+    cursor: Option<Cursor<'a>>, // Taken only on drop.
+    column_family: ColumnFamily,
+    cache: IterCache<'a>,
+}
 
-impl Iter<'_> {
-    pub fn is_valid(&self) -> bool {
-        self.is_currently_valid
+impl Drop for Iter<'_> {
+    fn drop(&mut self) {
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let cursors = cache.entry(self.column_family.clone()).or_default();
+        if cursors.len() < MAX_IDLE_CURSORS_PER_COLUMN_FAMILY
+            && let Some(cursor) = self.cursor.take()
+        {
+            cursors.push(cursor);
+        }
+    }
+}
+
+impl<'a> Iter<'a> {
+    fn cursor(&self) -> &Cursor<'a> {
+        self.cursor.as_ref().unwrap()
+    }
+
+    // Checks the native iterator position, independent of the scan prefix.
+    fn is_positioned(&self) -> bool {
+        unsafe { rocksdb_iter_valid(self.cursor().inner) != 0 }
     }
 
     pub fn status(&self) -> Result<(), StorageError> {
         unsafe {
-            ffi_result!(rocksdb_iter_get_error(self.inner))?;
+            ffi_result!(rocksdb_iter_get_error(self.cursor().inner))?;
         }
         Ok(())
     }
 
     pub fn next(&mut self) {
         unsafe {
-            rocksdb_iter_next(self.inner);
-            self.is_currently_valid = rocksdb_iter_valid(self.inner) != 0;
+            rocksdb_iter_next(self.cursor().inner);
         }
     }
 
     pub fn key(&self) -> Option<&[u8]> {
-        if self.is_valid() {
-            unsafe {
-                let key = oxrocksdb_iter_key_slice(self.inner);
-                Some(slice::from_raw_parts(key.data.cast(), key.size))
-            }
-        } else {
-            None
+        if !self.is_positioned() {
+            return None;
+        }
+        let cursor = self.cursor();
+        unsafe {
+            let key = oxrocksdb_iter_key_slice(cursor.inner);
+            let key = slice::from_raw_parts(key.data.cast(), key.size);
+            // We ensure we are not beyond the prefix
+            key.starts_with(&cursor.prefix).then_some(key)
         }
     }
 }
@@ -1407,16 +1447,6 @@ fn path_to_cstring(path: &Path) -> Result<CString, StorageError> {
             format!("The DB path contains null bytes: {e}"),
         )
     })?)
-}
-
-fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
-    let index = prefix.iter().rposition(|x| *x != u8::MAX)?;
-
-    let mut bound = prefix[..=index].to_vec();
-
-    bound[index] += 1;
-
-    Some(bound)
 }
 
 #[cfg(unix)]

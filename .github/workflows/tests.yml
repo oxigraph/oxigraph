@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@v2.90.8
+      - uses: taiki-e/install-action@v2.91.8
         with: { tool: taplo }
       - run: taplo check
 
@@ -176,7 +176,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@v2.90.8
+      - uses: taiki-e/install-action@v2.91.8
         with: { tool: cargo-deny }
       - run: cargo deny check
 
@@ -188,7 +188,7 @@ jobs:
           submodules: true
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
-      - uses: taiki-e/install-action@v2.90.8
+      - uses: taiki-e/install-action@v2.91.8
         with: { tool: cargo-semver-checks }
       - uses: actions/cache@v6.1.0
         with:
@@ -311,7 +311,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
         with:
           target: wasm32-wasip1
-      - uses: taiki-e/install-action@v2.90.8
+      - uses: taiki-e/install-action@v2.91.8
         with: { tool: "wasmtime" }
       - run: cargo test --target wasm32-wasip1 --workspace --exclude oxigraph-js --exclude oxigraph-cli --exclude oxigraph-testsuite --exclude oxrocksdb-sys --exclude pyoxigraph
         env:
@@ -341,7 +341,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
         with:
           target: wasm32-unknown-unknown
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -361,7 +361,7 @@ jobs:
           submodules: true
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.15"
       - run: uv run --locked -m unittest
@@ -394,7 +394,7 @@ jobs:
         with:
           version: ${{ steps.metadata.outputs.rust-version }}
       - run: rustup toolchain install nightly
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.10"
       - run: rm Cargo.lock && cargo +nightly update -Z direct-minimal-versions
@@ -407,7 +407,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@v2.90.8
+      - uses: taiki-e/install-action@v2.91.8
         with: { tool: typos-cli }
       - run: typos
 
@@ -510,10 +510,10 @@ jobs:
           key: bench-data-content-
           restore-keys: |
             bench-data-
-      - uses: taiki-e/install-action@v2.90.8
+      - uses: taiki-e/install-action@v2.91.8
         with: { tool: cargo-codspeed }
       - run: cargo codspeed build -p oxigraph --features http-client-native-tls
-      - uses: CodSpeedHQ/action@v5.8.0
+      - uses: CodSpeedHQ/action@v5.8.3
         with:
           run: cargo codspeed run
           mode: simulation
@@ -535,12 +535,12 @@ jobs:
       - uses: $/.github/actions/setup-rust
         with:
           component: llvm-tools-preview
-      - uses: taiki-e/install-action@v2.90.8
+      - uses: taiki-e/install-action@v2.91.8
         with: { tool: cargo-llvm-cov }
       - run: cargo llvm-cov --features oxrdfio/async-tokio,sparesults/async-tokio --codecov --output-path codecov.json
         env:
           PYO3_PYTHON: /usr/bin/python3
-      - uses: codecov/codecov-action@v7.1.1
+      - uses: codecov/codecov-action@v7.2.0
         with:
           files: codecov.json
           flags: rust

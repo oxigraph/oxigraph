@@ -229,12 +229,10 @@ impl Duration {
 }
 
 #[cfg(not(target_os = "zkvm"))]
-impl TryFrom<StdDuration> for Duration {
-    type Error = DurationOverflowError;
-
+impl From<StdDuration> for Duration {
     #[inline]
-    fn try_from(value: StdDuration) -> Result<Self, Self::Error> {
-        Ok(DayTimeDuration::try_from(value)?.into())
+    fn from(value: StdDuration) -> Self {
+        DayTimeDuration::from(value).into()
     }
 }
 
@@ -735,18 +733,17 @@ impl TryFrom<Duration> for DayTimeDuration {
 }
 
 #[cfg(not(target_os = "zkvm"))]
-impl TryFrom<StdDuration> for DayTimeDuration {
-    type Error = DurationOverflowError;
-
+impl From<StdDuration> for DayTimeDuration {
+    #[expect(clippy::expect_used)]
     #[inline]
-    fn try_from(value: StdDuration) -> Result<Self, Self::Error> {
-        Ok(Self {
+    fn from(value: StdDuration) -> Self {
+        Self {
             seconds: Decimal::new(
-                i128::try_from(value.as_nanos()).map_err(|_| DurationOverflowError)?,
+                i128::try_from(value.as_nanos()).expect("StdDuration fits in i128"),
                 9,
             )
-            .map_err(|_| DurationOverflowError)?,
-        })
+            .expect("StdDuration fits in Decimal"),
+        }
     }
 }
 
@@ -1147,12 +1144,13 @@ mod tests {
 
     #[test]
     #[cfg(not(target_os = "zkvm"))]
-    fn from_std() -> Result<(), DurationOverflowError> {
+    fn from_std() {
         assert_eq!(
-            Duration::try_from(StdDuration::new(10, 10))?.to_string(),
+            Duration::from(StdDuration::new(10, 10)).to_string(),
             "PT10.00000001S"
         );
-        Ok(())
+        // Ensure it does not panic
+        let _max = Duration::from(StdDuration::MAX);
     }
 
     #[test]
