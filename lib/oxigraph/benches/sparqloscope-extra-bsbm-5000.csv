@@ -86,3 +86,68 @@ reverse path including self,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#
 SELECT * WHERE {
   ?root rdfs:label 'Thing' . ?descendant rdfs:subClassOf* ?root
 }"
+grouped lookup,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX bsbm_inst: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/>
+SELECT * WHERE {
+  VALUES ?s { bsbm_inst:ProductType1 bsbm_inst:ProductType2 bsbm_inst:ProductType3 }
+  { SELECT ?s (COUNT(?child) AS ?n) WHERE { ?child rdfs:subClassOf ?s } GROUP BY ?s }
+}"
+group key filter,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX bsbm_inst: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/>
+SELECT * WHERE {
+  { SELECT ?s (COUNT(?child) AS ?n) WHERE { ?child rdfs:subClassOf ?s } GROUP BY ?s }
+  FILTER(?s IN (bsbm_inst:ProductType1, bsbm_inst:ProductType2, bsbm_inst:ProductType3) && ?n > 1)
+}"
+selective prefix,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX dc: <http://purl.org/dc/elements/1.1/>
+SELECT * WHERE {
+  ?s dc:date ?date .
+  { ?s rdfs:label ?label . FILTER(STRSTARTS(?label, 'amour')) }
+}"
+filtered OPTIONAL,"PREFIX bsbm: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/>
+PREFIX foaf: <http://xmlns.com/foaf/0.1/>
+SELECT * WHERE {
+  ?s foaf:homepage ?page .
+  OPTIONAL { ?s bsbm:country ?country . ?other bsbm:country ?country }
+  FILTER(STRSTARTS(STR(?page), 'http://www.Producer1.'))
+}"
+filtered grouped OPTIONAL,"PREFIX bsbm: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/>
+PREFIX dc: <http://purl.org/dc/elements/1.1/>
+PREFIX foaf: <http://xmlns.com/foaf/0.1/>
+SELECT * WHERE {
+  ?s foaf:homepage ?page .
+  OPTIONAL {
+    SELECT ?s (COUNT(?other) AS ?n) WHERE {
+      ?s bsbm:country ?country . ?other bsbm:country ?country . ?other dc:date ?date
+    } GROUP BY ?s
+  }
+  FILTER(STRSTARTS(STR(?page), 'http://www.Producer1.'))
+}"
+pair exclusions,"PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT * WHERE {
+  ?x rdfs:subClassOf ?a . ?y rdfs:subClassOf ?b .
+  FILTER NOT EXISTS { ?x rdfs:subClassOf ?parent . ?y rdfs:subClassOf ?parent }
+  FILTER NOT EXISTS { ?x rdfs:subClassOf ?y }
+}"
+pair BIND,"PREFIX foaf: <http://xmlns.com/foaf/0.1/>
+SELECT * WHERE {
+  ?x foaf:homepage ?a . ?y foaf:homepage ?b .
+  FILTER(STR(?a) < STR(?b))
+  BIND(REPLACE(STR(?a), '^http://', '') AS ?first)
+  BIND(REPLACE(STR(?b), '^http://', '') AS ?second)
+}"
+repeated STR,"PREFIX foaf: <http://xmlns.com/foaf/0.1/>
+SELECT ?x ?y WHERE {
+  ?x foaf:homepage ?a . ?y foaf:homepage ?b .
+  FILTER(STR(?x) < STR(?y))
+}"
+repeated result IRIs,"PREFIX bsbm: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/>
+SELECT ?s ?country WHERE {
+  ?s bsbm:country ?country . VALUES ?i { 1 2 3 4 5 6 7 8 }
+}"
+bushy join,"PREFIX bsbm: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/>
+PREFIX foaf: <http://xmlns.com/foaf/0.1/>
+SELECT * WHERE {
+  ?x foaf:homepage ?a ; bsbm:country ?country .
+  ?y bsbm:country ?country ; foaf:homepage ?b
+}"

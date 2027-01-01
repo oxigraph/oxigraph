@@ -1,4 +1,4 @@
-use codspeed_criterion_compat::{BatchSize, Bencher, Criterion, criterion_group, criterion_main};
+use codspeed_criterion_compat::{Bencher, Criterion, criterion_group, criterion_main};
 use oxigraph::io::RdfFormat;
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use oxigraph::store::Store;
@@ -7,29 +7,20 @@ use std::fmt::Write;
 use std::hint::black_box;
 use tempfile::TempDir;
 
-// Two batches so RocksDB has statistics from multiple SSTs to merge. Each subject
-// has one peer and two labels. The peers form disjoint chains of eight nodes.
-fn batch(start: usize) -> String {
+// Each predicate in the join comparison has 512 triples. The :kind triples
+// have 512 distinct subjects, while the :dense triples have only eight.
+fn load_batch(store: &Store, start: usize) {
     let mut data = String::from("PREFIX : <http://example.org/>\n");
     for i in start..start + 256 {
-        let kind = if i < 4 { "keep" } else { "drop" };
         let bucket = i % 8;
         writeln!(
             data,
-            ":s{i} a :Common ; :peer :t{i} ; :bucket :b{bucket} ; :kind '{kind}' ;
-                :label 'first{i}', 'second{i}' .
-             :t{i} :rank {i} .
+            ":s{i} a :Common ; :peer :t{i} ; :bucket :b{bucket} ; :kind 'item' .
              :s{bucket} :dense {i} .
              :g{} {{ :s{i} :peer :t{i} }}",
             i % 64
         )
         .unwrap();
-        if bucket < 7 {
-            writeln!(data, ":t{i} :next :t{} .", i + 1).unwrap();
-        }
-        if i % 2 == 0 {
-            writeln!(data, ":s{i} :note {i}, {} .", i + 1).unwrap();
-        }
         if i < 8 {
             writeln!(
                 data,
@@ -38,26 +29,12 @@ fn batch(start: usize) -> String {
             .unwrap();
         }
         if i < 16 {
-            writeln!(
-                data,
-                ":s{i} :left {i} . :s{} :right {i} . :t{i} :chapter :b{bucket} .",
-                i + 16
-            )
-            .unwrap();
+            writeln!(data, ":t{i} :chapter :b{bucket} .").unwrap();
         }
         if i < 32 {
-            writeln!(
-                data,
-                ":s{i} :reason {i} ; :pair :b{bucket} ; :excludes :s{} .",
-                16 + (i + 1) % 16
-            )
-            .unwrap();
+            writeln!(data, ":s{i} :reason {i} .").unwrap();
         }
     }
-    data
-}
-
-fn load(store: &Store, data: &str) {
     let mut loader = store.bulk_loader();
     loader
         .load_from_slice(RdfFormat::TriG, data.as_bytes())
@@ -123,97 +100,12 @@ const ROCKSDB: &[(&str, usize, &str)] = &[
         }",
     ),
     (
-        "selective prefix",
-        4,
-        "SELECT * WHERE {
-            ?s :peer ?peer . { ?s :kind ?k . FILTER(STRSTARTS(?k, 'keep')) }
-        }",
-    ),
-    (
-        "bushy join",
-        32,
-        "SELECT * WHERE {
-            ?x :left ?a ; :bucket ?key . ?y :bucket ?key ; :right ?b
-        }",
-    ),
-    (
-        "grouped lookup",
-        3,
-        "SELECT * WHERE {
-            VALUES ?s { :s1 :s2 :s3 }
-            { SELECT ?s (COUNT(?name) AS ?n) WHERE { ?s :label ?name } GROUP BY ?s }
-        }",
-    ),
-    (
-        "group key filter",
-        3,
-        "SELECT * WHERE {
-            { SELECT ?s (COUNT(?name) AS ?n) WHERE { ?s :label ?name } GROUP BY ?s }
-            FILTER(?s IN (:s1, :s2, :s3) && ?n > 1)
-        }",
-    ),
-    (
-        "filtered OPTIONAL",
-        2,
-        "SELECT * WHERE {
-            ?s :left ?x .
-            OPTIONAL { ?s :peer ?t . ?other :peer ?t }
-            FILTER(?x < 2)
-        }",
-    ),
-    (
-        "filtered grouped OPTIONAL",
-        2,
-        "SELECT * WHERE {
-            ?s :left ?x .
-            OPTIONAL {
-                SELECT ?s (COUNT(?t) AS ?n) WHERE {
-                    ?s :peer ?t . ?other :peer ?t . ?third :peer ?t
-                } GROUP BY ?s
-            }
-            FILTER(?x < 2)
-        }",
-    ),
-    (
         "filtered star",
         62,
         "SELECT * WHERE {
             ?x :chapter ?key .
             ?y :bucket ?key ; :reason ?r .
             FILTER(?r > 0 && ?x != ?y)
-        }",
-    ),
-    (
-        "pair exclusions",
-        208,
-        "SELECT * WHERE {
-            ?x :left ?a . ?y :right ?b .
-            FILTER NOT EXISTS { ?x :pair ?key . ?y :pair ?key }
-            FILTER NOT EXISTS { ?x :excludes ?y }
-        }",
-    ),
-    (
-        "pair BIND",
-        120,
-        "SELECT * WHERE {
-            ?x :left ?a . ?y :right ?b .
-            FILTER(?a < ?b)
-            BIND(REPLACE(STR(?a), '^0', '') AS ?first)
-            BIND(REPLACE(STR(?b), '^0', '') AS ?second)
-        }",
-    ),
-    (
-        "repeated STR",
-        120,
-        "SELECT ?x ?y WHERE {
-            ?x :left ?a . ?y :left ?b . FILTER(STR(?x) < STR(?y))
-        }",
-    ),
-    (
-        "repeated result IRIs",
-        4096,
-        "SELECT ?s ?peer WHERE {
-            ?s :peer ?peer . VALUES ?i { 1 2 3 4 5 6 7 8 }
         }",
     ),
 ];
@@ -247,7 +139,7 @@ fn optimizer(c: &mut Criterion) {
                 Store::new().unwrap()
             };
             for start in [0, 256] {
-                load(&store, &batch(start));
+                load_batch(&store, start);
             }
             if on_disk {
                 drop(store);
@@ -262,17 +154,6 @@ fn optimizer(c: &mut Criterion) {
             group.bench_function(case, |b| bench_query(b, &fixture, query, expected));
         }
         if on_disk {
-            group.bench_function("bulk load with SST statistics", |b| {
-                let data = batch(0);
-                b.iter_batched_ref(
-                    || {
-                        let dir = TempDir::new().unwrap();
-                        (Store::open(&dir).unwrap(), dir)
-                    },
-                    |(store, _)| load(store, &data),
-                    BatchSize::PerIteration,
-                );
-            });
             group.bench_function("merge SST statistics", |b| {
                 let store = &*fixture;
                 b.iter(|| store.update_statistics().unwrap());
