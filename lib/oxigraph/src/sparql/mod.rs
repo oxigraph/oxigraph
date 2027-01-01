@@ -2,7 +2,6 @@
 //!
 //! The entry point for SPARQL execution is the [`SparqlEvaluator`] type.
 
-mod dataset;
 mod error;
 #[cfg(feature = "http-client")]
 mod http;
@@ -11,24 +10,23 @@ mod update;
 
 use crate::model::{IriParseError, NamedNode, Term};
 pub use crate::model::{Variable, VariableNameParseError};
-use crate::sparql::dataset::DatasetView;
 pub use crate::sparql::error::UpdateEvaluationError;
 #[cfg(feature = "http-client")]
 use crate::sparql::http::HttpServiceHandler;
 pub use crate::sparql::update::{BoundPreparedSparqlUpdate, PreparedSparqlUpdate};
+use crate::storage::StorageReader;
 use crate::store::{Store, Transaction};
 pub use spareval::{
     AggregateFunctionAccumulator, CancellationToken, DefaultServiceHandler, ExpressionTerm,
     QueryDatasetSpecification, QueryEvaluationError, QueryExplanation, QueryResults, QuerySolution,
     QuerySolutionIter, QueryTripleIter, ServiceHandler,
 };
-use spareval::{QueryEvaluator, QueryableDataset};
+use spareval::{PreparedQuery, QueryEvaluator};
 use spargebra::SparqlParser;
 pub use spargebra::{Query, SparqlSyntaxError, Update};
 #[cfg(feature = "geosparql")]
 use spargeo::register_geosparql;
 use std::collections::HashMap;
-use std::marker::PhantomData;
 use std::mem::take;
 #[cfg(feature = "http-client")]
 use std::time::Duration;
@@ -609,9 +607,10 @@ impl PreparedSparqlQuery {
 
     /// Bind the prepared query to the [`Store`] it should be evaluated on.
     pub fn on_store(self, store: &Store) -> BoundPreparedSparqlQuery<'static> {
-        let reader = store.storage().snapshot();
-        let queryable_dataset = DatasetView::new(reader);
-        self.on_queryable_dataset(queryable_dataset)
+        BoundPreparedSparqlQuery {
+            prepared: self,
+            reader: store.storage().snapshot(),
+        }
     }
 
     /// Bind the prepared query to the [`Transaction`] it should be evaluated on.
@@ -619,23 +618,9 @@ impl PreparedSparqlQuery {
         self,
         transaction: &'b Transaction<'_>,
     ) -> BoundPreparedSparqlQuery<'b> {
-        let reader = transaction.inner().reader();
-        let dataset = DatasetView::new(reader);
-        self.on_queryable_dataset(dataset)
-    }
-
-    /// Bind the prepared query to the [`QueryableDataset`] it should be evaluated on.
-    pub fn on_queryable_dataset<'a, D: QueryableDataset<'a>>(
-        self,
-        queryable_dataset: D,
-    ) -> BoundPreparedSparqlQuery<'a, D> {
         BoundPreparedSparqlQuery {
-            evaluator: self.evaluator,
-            query: self.query,
-            queryable_dataset,
-            substitutions: self.substitutions,
-            dataset: self.dataset,
-            marker: PhantomData,
+            prepared: self,
+            reader: transaction.inner().reader(),
         }
     }
 }
@@ -663,16 +648,12 @@ impl PreparedSparqlQuery {
 /// # Result::<_, Box<dyn std::error::Error>>::Ok(())
 /// ```
 #[must_use]
-pub struct BoundPreparedSparqlQuery<'a, D: QueryableDataset<'a> = DatasetView<'a>> {
-    evaluator: QueryEvaluator,
-    query: Query,
-    queryable_dataset: D,
-    substitutions: HashMap<Variable, Term>,
-    dataset: QueryDatasetSpecification,
-    marker: PhantomData<&'a ()>,
+pub struct BoundPreparedSparqlQuery<'a> {
+    prepared: PreparedSparqlQuery,
+    reader: StorageReader<'a>,
 }
 
-impl<'a, D: QueryableDataset<'a>> BoundPreparedSparqlQuery<'a, D> {
+impl<'a> BoundPreparedSparqlQuery<'a> {
     /// Substitute a variable with a given RDF term in the SPARQL query.
     ///
     /// The variable must be part of the `SELECT` clause to be substituted.
@@ -702,23 +683,18 @@ impl<'a, D: QueryableDataset<'a>> BoundPreparedSparqlQuery<'a, D> {
         variable: impl Into<Variable>,
         term: impl Into<Term>,
     ) -> Self {
-        self.substitutions.insert(variable.into(), term.into());
+        self.prepared = self.prepared.substitute_variable(variable, term);
         self
     }
 
     /// Evaluate the query against the given store.
     pub fn execute(self) -> Result<QueryResults<'a>, QueryEvaluationError> {
-        let mut prepared = self.evaluator.prepare(&self.query);
-        for (variable, term) in self.substitutions {
-            prepared = prepared.substitute_variable(variable, term);
-        }
-        *prepared.dataset_mut() = self.dataset;
-        prepared.execute(self.queryable_dataset)
+        self.evaluate(StorageReader::execute_query)
     }
 
     /// Compute statistics during evaluation and fills them in the explanation tree.
     pub fn compute_statistics(mut self) -> Self {
-        self.evaluator = self.evaluator.compute_statistics();
+        self.prepared.evaluator = self.prepared.evaluator.compute_statistics();
         self
     }
 
@@ -750,11 +726,15 @@ impl<'a, D: QueryableDataset<'a>> BoundPreparedSparqlQuery<'a, D> {
         Result<QueryResults<'a>, QueryEvaluationError>,
         QueryExplanation,
     ) {
-        let mut prepared = self.evaluator.prepare(&self.query);
-        for (variable, term) in self.substitutions {
+        self.evaluate(StorageReader::explain_query)
+    }
+
+    fn evaluate<T>(self, run: impl FnOnce(StorageReader<'a>, PreparedQuery<'_>) -> T) -> T {
+        let mut prepared = self.prepared.evaluator.prepare(&self.prepared.query);
+        for (variable, term) in self.prepared.substitutions {
             prepared = prepared.substitute_variable(variable, term);
         }
-        *prepared.dataset_mut() = self.dataset;
-        prepared.explain(self.queryable_dataset)
+        *prepared.dataset_mut() = self.prepared.dataset;
+        run(self.reader, prepared)
     }
 }

@@ -5,7 +5,6 @@ use crate::io::DocumentLoader;
 #[cfg(feature = "http-client")]
 use crate::io::{RdfFormat, RdfParser};
 use crate::model::{GraphName as OxGraphName, Quad as OxQuad};
-use crate::sparql::dataset::DatasetView;
 use crate::sparql::error::UpdateEvaluationError;
 use crate::storage::numeric_encoder::{Decoder, EncodedTerm};
 use crate::storage::{Storage, StorageError, StorageReadableTransaction, StorageTransaction};
@@ -377,8 +376,10 @@ impl<'a, 'b: 'a> ReadableUpdateEvaluator<'a, 'b> {
     ) -> Result<(), UpdateEvaluationError> {
         let mut prepared = self.query_evaluator.prepare_delete_insert(operation);
         *prepared.dataset_mut() = using.clone();
-        let mutations = prepared
-            .execute(DatasetView::new(self.transaction.reader()))?
+        let mutations = self
+            .transaction
+            .reader()
+            .execute_delete_insert(prepared)?
             .collect::<Result<Vec<_>, _>>()?;
         for mutation in &mutations {
             if let DeleteInsertQuad::Delete(quad) = mutation {
@@ -585,8 +586,9 @@ impl WriteOnlyUpdateEvaluator<'_, '_> {
         };
         let mut prepared = self.query_evaluator.prepare_delete_insert(operation);
         *prepared.dataset_mut() = using.clone();
-        let mutations = prepared
-            .execute(DatasetView::new(storage.snapshot()))?
+        let mutations = storage
+            .snapshot()
+            .execute_delete_insert(prepared)?
             .collect::<Result<Vec<_>, _>>()?;
         for mutation in &mutations {
             if let DeleteInsertQuad::Delete(quad) = mutation {

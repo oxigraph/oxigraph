@@ -1,12 +1,11 @@
 use crate::model::{GraphName, NamedNode, NamedOrBlankNode, Quad, Term};
+use crate::storage::dataset::DatasetView;
 pub use crate::storage::error::{CorruptionError, LoaderError, SerializerError, StorageError};
 use crate::storage::memory::{
     MemoryDecodingGraphIterator, MemoryStorage, MemoryStorageBulkLoader, MemoryStorageReader,
     MemoryStorageTransaction, QuadIterator,
 };
-use crate::storage::numeric_encoder::{
-    EncodedQuad, EncodedTerm, EncodedTriple, StrHash, StrLookup,
-};
+use crate::storage::numeric_encoder::{EncodedQuad, EncodedTerm, StrHash, StrLookup};
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 use crate::storage::rocksdb::{
     RocksDbChainedDecodingQuadIterator, RocksDbDecodingGraphIterator, RocksDbStorage,
@@ -14,8 +13,10 @@ use crate::storage::rocksdb::{
     RocksDbStorageReader, RocksDbStorageTransaction,
 };
 use oxstr::OxString;
-use rustc_hash::{FxBuildHasher, FxHashSet};
-use spareval::Precision;
+use spareval::{
+    DeleteInsertIter, PreparedDeleteInsertUpdate, PreparedQuery, QueryEvaluationError,
+    QueryExplanation, QueryResults,
+};
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 use std::path::Path;
 #[cfg(not(target_family = "wasm"))]
@@ -23,6 +24,7 @@ use std::{io, thread};
 
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 mod binary_encoder;
+mod dataset;
 mod error;
 mod memory;
 pub mod numeric_encoder;
@@ -272,44 +274,6 @@ impl<'a> StorageReader<'a> {
             .try_fold(0, |count, quad| quad.map(|_| count + 1))
     }
 
-    pub fn triples_for_pattern(
-        &self,
-        subject: Option<&EncodedTerm>,
-        predicate: Option<&EncodedTerm>,
-        object: Option<&EncodedTerm>,
-        graph_names: Option<&[Option<EncodedTerm>]>,
-    ) -> Box<dyn Iterator<Item = Result<EncodedTriple, StorageError>> + 'a> {
-        match &self.kind {
-            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
-            StorageReaderKind::RocksDb(reader) => {
-                reader.triples_for_pattern(subject, predicate, object, graph_names)
-            }
-            StorageReaderKind::Memory(_) => {
-                if let Some(graph_names) = graph_names {
-                    let iters = graph_names
-                        .iter()
-                        .map(|graph_name| {
-                            self.quads_for_pattern(
-                                subject,
-                                predicate,
-                                object,
-                                Some(graph_name.as_ref().unwrap_or(&EncodedTerm::DefaultGraph)),
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    Box::new(hash_deduplicate(
-                        iters.into_iter().flatten().map(|quad| Ok(quad?.into())),
-                    ))
-                } else {
-                    Box::new(hash_deduplicate(
-                        self.quads_for_pattern(subject, predicate, object, None)
-                            .map(|quad| Ok(quad?.into())),
-                    ))
-                }
-            }
-        }
-    }
-
     pub fn named_graphs(&self) -> DecodingGraphIterator<'a> {
         DecodingGraphIterator {
             kind: match &self.kind {
@@ -332,11 +296,39 @@ impl<'a> StorageReader<'a> {
         }
     }
 
-    pub fn contains_str(&self, key: &StrHash) -> Result<bool, StorageError> {
-        match &self.kind {
+    pub fn execute_query(
+        self,
+        query: PreparedQuery<'_>,
+    ) -> Result<QueryResults<'a>, QueryEvaluationError> {
+        match self.kind {
             #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
-            StorageReaderKind::RocksDb(reader) => reader.contains_str(key),
-            StorageReaderKind::Memory(reader) => Ok(reader.contains_str(key)),
+            StorageReaderKind::RocksDb(reader) => query.execute(DatasetView::new(reader)),
+            StorageReaderKind::Memory(reader) => query.execute(DatasetView::new(reader)),
+        }
+    }
+
+    pub fn explain_query(
+        self,
+        query: PreparedQuery<'_>,
+    ) -> (
+        Result<QueryResults<'a>, QueryEvaluationError>,
+        QueryExplanation,
+    ) {
+        match self.kind {
+            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+            StorageReaderKind::RocksDb(reader) => query.explain(DatasetView::new(reader)),
+            StorageReaderKind::Memory(reader) => query.explain(DatasetView::new(reader)),
+        }
+    }
+
+    pub fn execute_delete_insert<'b>(
+        self,
+        update: PreparedDeleteInsertUpdate<'b>,
+    ) -> Result<DeleteInsertIter<'a, 'b>, QueryEvaluationError> {
+        match self.kind {
+            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+            StorageReaderKind::RocksDb(reader) => update.execute(DatasetView::new(reader)),
+            StorageReaderKind::Memory(reader) => update.execute(DatasetView::new(reader)),
         }
     }
 
@@ -346,26 +338,6 @@ impl<'a> StorageReader<'a> {
             #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
             StorageReaderKind::RocksDb(reader) => reader.validate(),
             StorageReaderKind::Memory(reader) => reader.validate(),
-        }
-    }
-
-    pub fn has_statistics(&self) -> bool {
-        match &self.kind {
-            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
-            StorageReaderKind::RocksDb(reader) => reader.statistics().is_some(),
-            StorageReaderKind::Memory(_) => true,
-        }
-    }
-
-    pub fn statistic(&self, statistic: &Statistic) -> Precision<u64> {
-        match &self.kind {
-            #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
-            StorageReaderKind::RocksDb(reader) => {
-                reader.statistics().map_or(Precision::Absent, |summary| {
-                    summary.estimate(statistic, reader)
-                })
-            }
-            StorageReaderKind::Memory(reader) => reader.statistic(statistic),
         }
     }
 }
@@ -378,20 +350,13 @@ pub enum Statistic {
         Option<Term>,
         Option<GraphName>,
     ),
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
     DistinctSubjects(Option<NamedNode>, Option<GraphName>),
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
     DistinctObjects(Option<NamedNode>, Option<GraphName>),
+    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
     DistinctPredicates(Option<GraphName>),
     NamedGraphs,
-}
-
-fn hash_deduplicate<T: Eq + std::hash::Hash + Clone, E>(
-    iter: impl Iterator<Item = Result<T, E>>,
-) -> impl Iterator<Item = Result<T, E>> {
-    let mut already_seen = FxHashSet::with_capacity_and_hasher(iter.size_hint().0, FxBuildHasher);
-    iter.filter(move |result| match result {
-        Ok(value) => already_seen.insert(value.clone()),
-        Err(_) => true,
-    })
 }
 
 #[must_use]

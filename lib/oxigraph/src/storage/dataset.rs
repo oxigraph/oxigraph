@@ -1,9 +1,11 @@
 use crate::model::{GraphName, NamedNode, Term};
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+use crate::storage::RocksDbStorageReader;
 use crate::storage::numeric_encoder::{
     Decoder, EncodedQuad, EncodedTerm, EncodedTriple, StrHash, StrHashHasher, StrLookup,
     insert_term,
 };
-use crate::storage::{CorruptionError, Statistic, StorageError, StorageReader};
+use crate::storage::{CorruptionError, MemoryStorageReader, Statistic, StorageError};
 use oxsdatatypes::Boolean;
 use oxstr::OxString;
 use rustc_hash::FxHashMap;
@@ -17,14 +19,14 @@ use std::hash::BuildHasherDefault;
 #[cfg(feature = "rdf-12")]
 use std::sync::Arc;
 
-pub struct DatasetView<'a> {
-    reader: StorageReader<'a>,
+pub(super) struct DatasetView<R> {
+    reader: R,
     extra: RefCell<HashMap<StrHash, OxString, BuildHasherDefault<StrHashHasher>>>,
     statistics: RefCell<FxHashMap<Statistic, Precision<u64>>>,
 }
 
-impl<'a> DatasetView<'a> {
-    pub fn new(reader: StorageReader<'a>) -> Self {
+impl<R> DatasetView<R> {
+    pub(super) fn new(reader: R) -> Self {
         Self {
             reader,
             extra: RefCell::new(HashMap::default()),
@@ -32,29 +34,139 @@ impl<'a> DatasetView<'a> {
         }
     }
 
-    pub fn insert_str(&self, key: &StrHash, value: OxString) {
-        if let Entry::Vacant(e) = self.extra.borrow_mut().entry(*key)
-            && !matches!(self.reader.contains_str(key), Ok(true))
-        {
-            e.insert(value);
-        }
+    fn encode_term(&self, term: Term, contains_str: impl Fn(&StrHash) -> bool) -> EncodedTerm {
+        let encoded = (&term).into();
+        insert_term(term, &encoded, &mut |key, value| {
+            if let Entry::Vacant(e) = self.extra.borrow_mut().entry(*key)
+                && !contains_str(key)
+            {
+                e.insert(value);
+            }
+        });
+        encoded
     }
 
-    fn statistic(&self, statistic: impl FnOnce() -> Statistic) -> Precision<u64> {
-        if !self.reader.has_statistics() {
-            return Precision::Absent;
-        }
-        let statistic = statistic();
-        if let Some(value) = self.statistics.borrow().get(&statistic) {
-            return *value;
-        }
-        let value = self.reader.statistic(&statistic);
-        self.statistics.borrow_mut().insert(statistic, value);
-        value
+    fn cached_statistic(
+        &self,
+        statistic: Statistic,
+        estimate: impl FnOnce(&Statistic) -> Precision<u64>,
+    ) -> Precision<u64> {
+        *self
+            .statistics
+            .borrow_mut()
+            .entry(statistic)
+            .or_insert_with_key(estimate)
     }
 }
 
-impl<'a> QueryableDataset<'a> for DatasetView<'a> {
+impl<R: StrLookup> StrLookup for DatasetView<R> {
+    fn get_str(&self, key: &StrHash) -> Result<Option<OxString>, StorageError> {
+        Ok(if let Some(value) = self.extra.borrow().get(key) {
+            Some(value.clone())
+        } else {
+            self.reader.get_str(key)?
+        })
+    }
+}
+
+impl DatasetView<MemoryStorageReader<'_>> {
+    fn query_statistic(&self, statistic: Statistic) -> Precision<u64> {
+        self.cached_statistic(statistic, |s| self.reader.statistic(s))
+    }
+}
+
+impl<'a> QueryableDataset<'a> for DatasetView<MemoryStorageReader<'a>> {
+    type InternalTerm = EncodedTerm;
+    type Error = StorageError;
+
+    fn internal_quads_for_pattern(
+        &self,
+        subject: Option<&EncodedTerm>,
+        predicate: Option<&EncodedTerm>,
+        object: Option<&EncodedTerm>,
+        graph_name: Option<Option<&EncodedTerm>>,
+    ) -> impl Iterator<Item = Result<InternalQuad<EncodedTerm>, StorageError>> + use<'a> {
+        self.reader
+            .quads_for_pattern(
+                subject,
+                predicate,
+                object,
+                graph_name.map(|graph_name| graph_name.unwrap_or(&EncodedTerm::DefaultGraph)),
+            )
+            .map(|q| Ok(q.into()))
+    }
+
+    fn internal_named_graphs(
+        &self,
+    ) -> impl Iterator<Item = Result<EncodedTerm, StorageError>> + use<'a> {
+        self.reader.named_graphs().map(Ok)
+    }
+
+    fn contains_internal_graph_name(&self, graph_name: &EncodedTerm) -> Result<bool, StorageError> {
+        Ok(self.reader.contains_named_graph(graph_name))
+    }
+
+    fn internalize_term(&self, term: Term) -> Result<EncodedTerm, StorageError> {
+        Ok(self.encode_term(term, |key| self.reader.contains_str(key)))
+    }
+
+    fn externalize_term(&self, term: EncodedTerm) -> Result<Term, StorageError> {
+        self.decode_term(&term)
+    }
+
+    fn externalize_expression_term(
+        &self,
+        term: EncodedTerm,
+    ) -> Result<ExpressionTerm, StorageError> {
+        externalize_expression_term(self, term)
+    }
+
+    fn internalize_expression_term(
+        &self,
+        term: ExpressionTerm,
+    ) -> Result<EncodedTerm, StorageError> {
+        internalize_expression_term(self, term)
+    }
+
+    fn internal_term_effective_boolean_value(
+        &self,
+        term: EncodedTerm,
+    ) -> Result<Option<bool>, StorageError> {
+        Ok(effective_boolean_value(&term))
+    }
+
+    fn quad_count(
+        &self,
+        subject: Option<&Term>,
+        predicate: Option<&NamedNode>,
+        object: Option<&Term>,
+        graph_name: Option<&GraphName>,
+    ) -> Precision<u64> {
+        self.query_statistic(Statistic::Quads(
+            subject.cloned(),
+            predicate.cloned(),
+            object.cloned(),
+            graph_name.cloned(),
+        ))
+    }
+
+    fn named_graph_count(&self) -> Precision<u64> {
+        self.query_statistic(Statistic::NamedGraphs)
+    }
+}
+
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+impl DatasetView<RocksDbStorageReader<'_>> {
+    fn query_statistic(&self, statistic: impl FnOnce() -> Statistic) -> Precision<u64> {
+        let Some(summary) = self.reader.statistics() else {
+            return Precision::Absent;
+        };
+        self.cached_statistic(statistic(), |s| summary.estimate(s, &self.reader))
+    }
+}
+
+#[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
+impl<'a> QueryableDataset<'a> for DatasetView<RocksDbStorageReader<'a>> {
     type InternalTerm = EncodedTerm;
     type Error = StorageError;
 
@@ -97,6 +209,37 @@ impl<'a> QueryableDataset<'a> for DatasetView<'a> {
         self.reader.contains_named_graph(graph_name)
     }
 
+    fn internalize_term(&self, term: Term) -> Result<EncodedTerm, StorageError> {
+        Ok(self.encode_term(term, |key| {
+            matches!(self.reader.contains_str(key), Ok(true))
+        }))
+    }
+
+    fn externalize_term(&self, term: EncodedTerm) -> Result<Term, StorageError> {
+        self.decode_term(&term)
+    }
+
+    fn externalize_expression_term(
+        &self,
+        term: EncodedTerm,
+    ) -> Result<ExpressionTerm, StorageError> {
+        externalize_expression_term(self, term)
+    }
+
+    fn internalize_expression_term(
+        &self,
+        term: ExpressionTerm,
+    ) -> Result<EncodedTerm, StorageError> {
+        internalize_expression_term(self, term)
+    }
+
+    fn internal_term_effective_boolean_value(
+        &self,
+        term: EncodedTerm,
+    ) -> Result<Option<bool>, StorageError> {
+        Ok(effective_boolean_value(&term))
+    }
+
     fn quad_count(
         &self,
         subject: Option<&Term>,
@@ -104,7 +247,7 @@ impl<'a> QueryableDataset<'a> for DatasetView<'a> {
         object: Option<&Term>,
         graph_name: Option<&GraphName>,
     ) -> Precision<u64> {
-        self.statistic(|| {
+        self.query_statistic(|| {
             Statistic::Quads(
                 subject.cloned(),
                 predicate.cloned(),
@@ -119,7 +262,9 @@ impl<'a> QueryableDataset<'a> for DatasetView<'a> {
         predicate: Option<&NamedNode>,
         graph_name: Option<&GraphName>,
     ) -> Precision<u64> {
-        self.statistic(|| Statistic::DistinctSubjects(predicate.cloned(), graph_name.cloned()))
+        self.query_statistic(|| {
+            Statistic::DistinctSubjects(predicate.cloned(), graph_name.cloned())
+        })
     }
 
     fn distinct_object_count(
@@ -127,120 +272,101 @@ impl<'a> QueryableDataset<'a> for DatasetView<'a> {
         predicate: Option<&NamedNode>,
         graph_name: Option<&GraphName>,
     ) -> Precision<u64> {
-        self.statistic(|| Statistic::DistinctObjects(predicate.cloned(), graph_name.cloned()))
+        self.query_statistic(|| Statistic::DistinctObjects(predicate.cloned(), graph_name.cloned()))
     }
 
     fn distinct_predicate_count(&self, graph_name: Option<&GraphName>) -> Precision<u64> {
-        self.statistic(|| Statistic::DistinctPredicates(graph_name.cloned()))
+        self.query_statistic(|| Statistic::DistinctPredicates(graph_name.cloned()))
     }
 
     fn named_graph_count(&self) -> Precision<u64> {
-        self.statistic(|| Statistic::NamedGraphs)
+        self.query_statistic(|| Statistic::NamedGraphs)
     }
+}
 
-    fn internalize_term(&self, term: Term) -> Result<EncodedTerm, StorageError> {
-        let encoded = (&term).into();
-        insert_term(term, &encoded, &mut |key, value| {
-            self.insert_str(key, value)
-        });
-        Ok(encoded)
-    }
+fn externalize_expression_term<'a>(
+    dataset: &impl QueryableDataset<'a, InternalTerm = EncodedTerm, Error = StorageError>,
+    term: EncodedTerm,
+) -> Result<ExpressionTerm, StorageError> {
+    Ok(match term {
+        EncodedTerm::DefaultGraph => {
+            return Err(CorruptionError::new("Unexpected default graph").into());
+        }
+        EncodedTerm::BooleanLiteral(value) => ExpressionTerm::BooleanLiteral(value),
+        EncodedTerm::FloatLiteral(value) => ExpressionTerm::FloatLiteral(value),
+        EncodedTerm::DoubleLiteral(value) => ExpressionTerm::DoubleLiteral(value),
+        EncodedTerm::IntegerLiteral(value) => ExpressionTerm::IntegerLiteral(value),
+        EncodedTerm::DecimalLiteral(value) => ExpressionTerm::DecimalLiteral(value),
+        EncodedTerm::DateTimeLiteral(value) => ExpressionTerm::DateTimeLiteral(value),
+        EncodedTerm::TimeLiteral(value) => ExpressionTerm::TimeLiteral(value),
+        EncodedTerm::DateLiteral(value) => ExpressionTerm::DateLiteral(value),
+        EncodedTerm::GYearMonthLiteral(value) => ExpressionTerm::GYearMonthLiteral(value),
+        EncodedTerm::GYearLiteral(value) => ExpressionTerm::GYearLiteral(value),
+        EncodedTerm::GMonthDayLiteral(value) => ExpressionTerm::GMonthDayLiteral(value),
+        EncodedTerm::GDayLiteral(value) => ExpressionTerm::GDayLiteral(value),
+        EncodedTerm::GMonthLiteral(value) => ExpressionTerm::GMonthLiteral(value),
+        EncodedTerm::DurationLiteral(value) => ExpressionTerm::DurationLiteral(value),
+        EncodedTerm::YearMonthDurationLiteral(value) => {
+            ExpressionTerm::YearMonthDurationLiteral(value)
+        }
+        EncodedTerm::DayTimeDurationLiteral(value) => ExpressionTerm::DayTimeDurationLiteral(value),
+        #[cfg(feature = "rdf-12")]
+        EncodedTerm::Triple(t) => ExpressionTriple::new(
+            dataset.externalize_expression_term(t.subject.clone())?,
+            dataset.externalize_expression_term(t.predicate.clone())?,
+            dataset.externalize_expression_term(t.object.clone())?,
+        )
+        .ok_or_else(|| CorruptionError::msg("Invalid triple term in the storage"))?
+        .into(),
+        _ => dataset.externalize_term(term)?.into(), // No escape
+    })
+}
 
-    fn externalize_term(&self, term: EncodedTerm) -> Result<Term, StorageError> {
-        self.decode_term(&term)
-    }
+fn internalize_expression_term<'a>(
+    dataset: &impl QueryableDataset<'a, InternalTerm = EncodedTerm, Error = StorageError>,
+    term: ExpressionTerm,
+) -> Result<EncodedTerm, StorageError> {
+    Ok(match term {
+        ExpressionTerm::BooleanLiteral(value) => EncodedTerm::BooleanLiteral(value),
+        ExpressionTerm::FloatLiteral(value) => EncodedTerm::FloatLiteral(value),
+        ExpressionTerm::DoubleLiteral(value) => EncodedTerm::DoubleLiteral(value),
+        ExpressionTerm::IntegerLiteral(value) => EncodedTerm::IntegerLiteral(value),
+        ExpressionTerm::DecimalLiteral(value) => EncodedTerm::DecimalLiteral(value),
+        ExpressionTerm::DateTimeLiteral(value) => EncodedTerm::DateTimeLiteral(value),
+        ExpressionTerm::TimeLiteral(value) => EncodedTerm::TimeLiteral(value),
+        ExpressionTerm::DateLiteral(value) => EncodedTerm::DateLiteral(value),
+        ExpressionTerm::GYearMonthLiteral(value) => EncodedTerm::GYearMonthLiteral(value),
+        ExpressionTerm::GYearLiteral(value) => EncodedTerm::GYearLiteral(value),
+        ExpressionTerm::GMonthDayLiteral(value) => EncodedTerm::GMonthDayLiteral(value),
+        ExpressionTerm::GDayLiteral(value) => EncodedTerm::GDayLiteral(value),
+        ExpressionTerm::GMonthLiteral(value) => EncodedTerm::GMonthLiteral(value),
+        ExpressionTerm::DurationLiteral(value) => EncodedTerm::DurationLiteral(value),
+        ExpressionTerm::YearMonthDurationLiteral(value) => {
+            EncodedTerm::YearMonthDurationLiteral(value)
+        }
+        ExpressionTerm::DayTimeDurationLiteral(value) => EncodedTerm::DayTimeDurationLiteral(value),
+        #[cfg(feature = "rdf-12")]
+        ExpressionTerm::Triple(t) => EncodedTerm::Triple(Arc::new(EncodedTriple {
+            subject: dataset.internalize_expression_term(t.subject.into())?,
+            predicate: dataset.internalize_expression_term(t.predicate.into())?,
+            object: dataset.internalize_expression_term(t.object)?,
+        })),
+        _ => dataset.internalize_term(term.into())?, // No fast path
+    })
+}
 
-    fn externalize_expression_term(
-        &self,
-        term: EncodedTerm,
-    ) -> Result<ExpressionTerm, StorageError> {
-        Ok(match term {
-            EncodedTerm::DefaultGraph => {
-                return Err(CorruptionError::new("Unexpected default graph").into());
-            }
-            EncodedTerm::BooleanLiteral(value) => ExpressionTerm::BooleanLiteral(value),
-            EncodedTerm::FloatLiteral(value) => ExpressionTerm::FloatLiteral(value),
-            EncodedTerm::DoubleLiteral(value) => ExpressionTerm::DoubleLiteral(value),
-            EncodedTerm::IntegerLiteral(value) => ExpressionTerm::IntegerLiteral(value),
-            EncodedTerm::DecimalLiteral(value) => ExpressionTerm::DecimalLiteral(value),
-            EncodedTerm::DateTimeLiteral(value) => ExpressionTerm::DateTimeLiteral(value),
-            EncodedTerm::TimeLiteral(value) => ExpressionTerm::TimeLiteral(value),
-            EncodedTerm::DateLiteral(value) => ExpressionTerm::DateLiteral(value),
-            EncodedTerm::GYearMonthLiteral(value) => ExpressionTerm::GYearMonthLiteral(value),
-            EncodedTerm::GYearLiteral(value) => ExpressionTerm::GYearLiteral(value),
-            EncodedTerm::GMonthDayLiteral(value) => ExpressionTerm::GMonthDayLiteral(value),
-            EncodedTerm::GDayLiteral(value) => ExpressionTerm::GDayLiteral(value),
-            EncodedTerm::GMonthLiteral(value) => ExpressionTerm::GMonthLiteral(value),
-            EncodedTerm::DurationLiteral(value) => ExpressionTerm::DurationLiteral(value),
-            EncodedTerm::YearMonthDurationLiteral(value) => {
-                ExpressionTerm::YearMonthDurationLiteral(value)
-            }
-            EncodedTerm::DayTimeDurationLiteral(value) => {
-                ExpressionTerm::DayTimeDurationLiteral(value)
-            }
-            #[cfg(feature = "rdf-12")]
-            EncodedTerm::Triple(t) => ExpressionTriple::new(
-                self.externalize_expression_term(t.subject.clone())?,
-                self.externalize_expression_term(t.predicate.clone())?,
-                self.externalize_expression_term(t.object.clone())?,
-            )
-            .ok_or_else(|| CorruptionError::msg("Invalid triple term in the storage"))?
-            .into(),
-            _ => self.decode_term(&term)?.into(), // No escape
-        })
-    }
-
-    fn internalize_expression_term(
-        &self,
-        term: ExpressionTerm,
-    ) -> Result<EncodedTerm, StorageError> {
-        Ok(match term {
-            ExpressionTerm::BooleanLiteral(value) => EncodedTerm::BooleanLiteral(value),
-            ExpressionTerm::FloatLiteral(value) => EncodedTerm::FloatLiteral(value),
-            ExpressionTerm::DoubleLiteral(value) => EncodedTerm::DoubleLiteral(value),
-            ExpressionTerm::IntegerLiteral(value) => EncodedTerm::IntegerLiteral(value),
-            ExpressionTerm::DecimalLiteral(value) => EncodedTerm::DecimalLiteral(value),
-            ExpressionTerm::DateTimeLiteral(value) => EncodedTerm::DateTimeLiteral(value),
-            ExpressionTerm::TimeLiteral(value) => EncodedTerm::TimeLiteral(value),
-            ExpressionTerm::DateLiteral(value) => EncodedTerm::DateLiteral(value),
-            ExpressionTerm::GYearMonthLiteral(value) => EncodedTerm::GYearMonthLiteral(value),
-            ExpressionTerm::GYearLiteral(value) => EncodedTerm::GYearLiteral(value),
-            ExpressionTerm::GMonthDayLiteral(value) => EncodedTerm::GMonthDayLiteral(value),
-            ExpressionTerm::GDayLiteral(value) => EncodedTerm::GDayLiteral(value),
-            ExpressionTerm::GMonthLiteral(value) => EncodedTerm::GMonthLiteral(value),
-            ExpressionTerm::DurationLiteral(value) => EncodedTerm::DurationLiteral(value),
-            ExpressionTerm::YearMonthDurationLiteral(value) => {
-                EncodedTerm::YearMonthDurationLiteral(value)
-            }
-            ExpressionTerm::DayTimeDurationLiteral(value) => {
-                EncodedTerm::DayTimeDurationLiteral(value)
-            }
-            #[cfg(feature = "rdf-12")]
-            ExpressionTerm::Triple(t) => EncodedTerm::Triple(Arc::new(EncodedTriple {
-                subject: self.internalize_expression_term(t.subject.into())?,
-                predicate: self.internalize_expression_term(t.predicate.into())?,
-                object: self.internalize_expression_term(t.object)?,
-            })),
-            _ => self.internalize_term(term.into())?, // No fast path
-        })
-    }
-
-    fn internal_term_effective_boolean_value(
-        &self,
-        term: EncodedTerm,
-    ) -> Result<Option<bool>, StorageError> {
-        Ok(match term {
-            EncodedTerm::BooleanLiteral(value) => Some(value.into()),
-            EncodedTerm::SmallStringLiteral(value) => Some(!value.is_empty()),
-            EncodedTerm::BigStringLiteral { .. } => {
-                Some(true) // A big literal can't be empty
-            }
-            EncodedTerm::FloatLiteral(value) => Some(Boolean::from(value).into()),
-            EncodedTerm::DoubleLiteral(value) => Some(Boolean::from(value).into()),
-            EncodedTerm::IntegerLiteral(value) => Some(Boolean::from(value).into()),
-            EncodedTerm::DecimalLiteral(value) => Some(Boolean::from(value).into()),
-            _ => None,
-        })
+fn effective_boolean_value(term: &EncodedTerm) -> Option<bool> {
+    match *term {
+        EncodedTerm::BooleanLiteral(value) => Some(value.into()),
+        EncodedTerm::SmallStringLiteral(value) => Some(!value.is_empty()),
+        EncodedTerm::BigStringLiteral { .. } => {
+            Some(true) // A big literal can't be empty
+        }
+        EncodedTerm::FloatLiteral(value) => Some(Boolean::from(value).into()),
+        EncodedTerm::DoubleLiteral(value) => Some(Boolean::from(value).into()),
+        EncodedTerm::IntegerLiteral(value) => Some(Boolean::from(value).into()),
+        EncodedTerm::DecimalLiteral(value) => Some(Boolean::from(value).into()),
+        _ => None,
     }
 }
 
@@ -269,23 +395,13 @@ impl From<EncodedTriple> for InternalTriple<EncodedTerm> {
     }
 }
 
-impl StrLookup for DatasetView<'_> {
-    fn get_str(&self, key: &StrHash) -> Result<Option<OxString>, StorageError> {
-        Ok(if let Some(value) = self.extra.borrow().get(key) {
-            Some(value.clone())
-        } else {
-            self.reader.get_str(key)?
-        })
-    }
-}
-
 #[cfg(test)]
 #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
 mod tests {
     use super::*;
     use crate::model::vocab::rdf;
     use crate::model::{Literal, Quad};
-    use crate::storage::Storage;
+    use crate::storage::RocksDbStorage;
     use spareval::Precision::{Absent, Exact, Inexact};
 
     #[test]
@@ -303,7 +419,7 @@ mod tests {
             )
         };
         {
-            let storage = Storage::open(dir.path())?;
+            let storage = RocksDbStorage::open(dir.path())?;
             let mut tx = storage.start_transaction()?;
             tx.insert(quad("a"));
             tx.insert(quad("b"));
@@ -319,7 +435,7 @@ mod tests {
                 Inexact(1)
             );
         }
-        let storage = Storage::open_read_only(dir.path())?;
+        let storage = RocksDbStorage::open_read_only(dir.path())?;
         let dataset = DatasetView::new(storage.snapshot());
         assert_eq!(
             dataset.quad_count(None, Some(&p), None, Some(&GraphName::DefaultGraph)),
@@ -344,7 +460,7 @@ mod tests {
             GraphName::DefaultGraph,
         );
         {
-            let storage = Storage::open(dir.path())?;
+            let storage = RocksDbStorage::open(dir.path())?;
             let initial = DatasetView::new(storage.snapshot());
             assert_eq!(initial.named_graph_count(), Absent);
             let mut tx = storage.start_transaction()?;
@@ -400,7 +516,7 @@ mod tests {
             assert_eq!(flushed.distinct_object_count(Some(&p), default), Inexact(1));
         }
         {
-            let storage = Storage::open_read_only(dir.path())?;
+            let storage = RocksDbStorage::open_read_only(dir.path())?;
             let dataset = DatasetView::new(storage.snapshot());
             assert_eq!(dataset.quad_count(None, None, None, default), Inexact(3));
             assert_eq!(dataset.quad_count(None, None, None, None), Inexact(2));
@@ -409,7 +525,7 @@ mod tests {
                 Inexact(1)
             );
         }
-        let storage = Storage::open(dir.path())?;
+        let storage = RocksDbStorage::open(dir.path())?;
         let mut tx = storage.start_transaction()?;
         // Give the deletion an overlapping key range. With a single key
         // RocksDB can move the files without actually merging their contents.
@@ -452,7 +568,7 @@ mod tests {
         let g2 = NamedNode::new_unchecked("urn:g2");
         let default = Some(&GraphName::DefaultGraph);
         {
-            let storage = Storage::open(dir.path())?;
+            let storage = RocksDbStorage::open(dir.path())?;
             let mut writer = storage.start_transaction()?;
             for graph in [
                 GraphName::DefaultGraph,
@@ -477,7 +593,7 @@ mod tests {
             ));
             writer.commit()?;
         }
-        let storage = Storage::open_read_only(dir.path())?;
+        let storage = RocksDbStorage::open_read_only(dir.path())?;
         let dataset = DatasetView::new(storage.snapshot());
         assert_eq!(dataset.named_graph_count(), Inexact(3));
         assert_eq!(dataset.quad_count(None, None, None, default), Inexact(1));
