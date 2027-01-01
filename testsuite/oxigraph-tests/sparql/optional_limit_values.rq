@@ -1,0 +1,7 @@
+PREFIX ex: <http://example.com/>
+
+SELECT ?x ?y ?m WHERE {
+    ?x ex:p ?y
+    OPTIONAL { SELECT ?x ?m { ?x ex:n ?m } ORDER BY ?m LIMIT 1 }
+    VALUES ?x { ex:b }
+}

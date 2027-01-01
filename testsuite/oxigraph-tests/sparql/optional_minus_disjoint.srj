@@ -1,0 +1,11 @@
+{
+  "head": { "vars": ["fruit", "label"] },
+  "results": {
+    "bindings": [
+      {
+        "fruit": { "type": "uri", "value": "http://example.com/apple" },
+        "label": { "type": "literal", "value": "apple" }
+      }
+    ]
+  }
+}

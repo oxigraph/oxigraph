@@ -1,0 +1,12 @@
+PREFIX ex: <http://example.com/>
+
+SELECT ?fruit ?label WHERE {
+    ex:alice ex:favoriteFruit ?fruit .
+    {
+        ?fruit ex:label ?name .
+        OPTIONAL {
+            ?fruit ex:label ?label .
+            MINUS { ?person ex:favoriteFruit ?otherFruit }
+        }
+    }
+}
