@@ -1,18 +1,5 @@
 backend,benchmark,pull_requests,instructions,repeat_instructions,median_us,lower_95_us,upper_95_us
-in memory,nested OPTIONAL,1986,654220,654220,71.31,70.69,71.75
-in memory,LATERAL projection,1986,7213398,7213398,587.35,586.46,587.57
-in memory,bound UNION,2020,386954,386954,38.77,38.7,38.8
 in memory,merged default graph,2041 2058,123496,123496,8.95,8.94,8.96
-in memory,smaller hash build,2069,149261,149261,9.29,9.28,9.31
-in memory,sameTerm join,2113,3221054,3221054,373.78,370.74,376.15
-in memory,lift nested FILTER,2114,5199038,5199038,546.32,545.23,548.04
-in memory,lift nested BIND,2114,5979834,5979834,575.33,574.32,576.65
-in memory,join across OPTIONAL,2118,8364488,8364488,836.31,833.14,838.47
-in memory,projected subquery,2119,208887,208887,17.72,17.71,17.74
-in memory,IRI list,2129,159472,159472,13.99,13.97,14.0
-in memory,filter on BIND,2130,1314443,1314443,113.25,112.93,113.68
-in memory,forward path,2142,233003,233003,19.9,19.88,19.93
-in memory,reverse path including self,2142,127774,127774,9.76,9.74,9.77
 in memory,IF graph lookup,2176,198476,198476,13.13,13.11,13.16
 RocksDB,rare class,2041 2058 2063 2143,1061980,1064339,69.41,69.3,69.5
 RocksDB,indexed join,2094,33888699,33875655,2349.29,2343.36,2353.27
