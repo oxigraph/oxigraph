@@ -214,10 +214,6 @@ impl Db {
                 "rocksdb_block_based_options_create returned null"
             );
             rocksdb_block_based_options_set_format_version(block_based_table_options, 5);
-            rocksdb_block_based_options_set_index_block_restart_interval(
-                block_based_table_options,
-                16,
-            );
             rocksdb_options_set_block_based_table_factory(options, block_based_table_options);
             #[cfg(feature = "rocksdb-debug")]
             {
