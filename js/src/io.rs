@@ -24,7 +24,7 @@ pub fn parse(input: &JsValue, options: &JsValue) -> Result<JsValue, JsValue> {
         None
     };
     let parser = parser_options.into_parser(
-        "The format option should be provided as a second argument of Store.load like parse(my_content, {format: 'nt'})",
+        "The format option should be provided as the second argument of parse like parse(my_content, {format: 'nt'})",
     )?;
     let data_factory = data_factory.unwrap_or_else(default_data_factory);
     if let Some(buffer) = buffer_from_js_value(input) {

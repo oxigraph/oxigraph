@@ -40,7 +40,7 @@ macro_rules! ffi_result {
 pub trait TablePropertyCollector: Default + Send + 'static {
     const NAME: &'static CStr;
 
-    fn add_user_key(&mut self, key: &[u8], is_put: bool);
+    fn add_user_key(&mut self, key: &[u8], is_put: bool, sequence: u64);
     fn finish(&mut self) -> Option<&[u8]>;
 }
 
@@ -58,11 +58,12 @@ impl TablePropertyCollectorFactory {
             key: *const c_char,
             size: usize,
             is_put: u8,
+            sequence: u64,
         ) {
             // RocksDB lends the key only for the duration of AddUserKey.
             let collector = unsafe { &mut *state.cast::<T>() };
             let key = unsafe { slice::from_raw_parts(key.cast(), size) };
-            collector.add_user_key(key, is_put != 0);
+            collector.add_user_key(key, is_put != 0, sequence);
         }
 
         unsafe extern "C" fn finish<T: TablePropertyCollector>(
@@ -694,28 +695,20 @@ impl Db {
         }
     }
 
-    pub fn memtables_are_empty(&self, cf: &ColumnFamily) -> bool {
-        self.int_property(cf, c"rocksdb.num-entries-active-mem-table") == Some(0)
-            && self.int_property(cf, c"rocksdb.num-entries-imm-mem-tables") == Some(0)
-    }
-
-    pub fn for_each_table_property<F: FnMut(Option<&[u8]>, u64) -> Option<()>>(
+    pub fn for_each_table_property<F: FnMut(&[u8]) -> Option<()>>(
         &self,
         cf: &ColumnFamily,
         name: &CStr,
         mut visitor: F,
     ) -> Option<()> {
-        unsafe extern "C" fn visit<F: FnMut(Option<&[u8]>, u64) -> Option<()>>(
+        unsafe extern "C" fn visit<F: FnMut(&[u8]) -> Option<()>>(
             state: *mut c_void,
             data: *const c_char,
             size: usize,
-            num_deletions: u64,
         ) -> u8 {
             // The callback runs synchronously and RocksDB owns the property.
             let visitor = unsafe { &mut *state.cast::<F>() };
-            let value =
-                (!data.is_null()).then(|| unsafe { slice::from_raw_parts(data.cast(), size) });
-            u8::from(visitor(value, num_deletions).is_some())
+            u8::from(visitor(unsafe { slice::from_raw_parts(data.cast(), size) }).is_some())
         }
 
         let complete = unsafe {

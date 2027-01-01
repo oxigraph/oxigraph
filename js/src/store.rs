@@ -260,25 +260,22 @@ impl JsStore {
         let parser = parser_options.into_parser(
             "The format option should be provided as a second argument of Store.load like store.load(my_content, {format: 'nt'})",
         )?;
+        let mut loader = no_transaction.then(|| self.store.bulk_loader());
         if let Some(buffer) = buffer_from_js_value(data) {
-            if no_transaction {
-                let mut loader = self.store.bulk_loader();
+            if let Some(loader) = &mut loader {
                 loader
                     .load_from_slice(parser, &buffer)
                     .map_err(JsError::from)?;
-                loader.commit().map_err(JsError::from)?;
             } else {
                 self.store
                     .load_from_slice(parser, &buffer)
                     .map_err(JsError::from)?;
             }
         } else if let Some(iterator) = try_iter(data)? {
-            if no_transaction {
-                let mut loader = self.store.bulk_loader();
+            if let Some(loader) = &mut loader {
                 loader
                     .load_from_reader(parser, BytesInput::from(iterator))
                     .map_err(JsError::from)?;
-                loader.commit().map_err(JsError::from)?;
             } else {
                 self.store
                     .load_from_reader(parser, BytesInput::from(iterator))
@@ -288,6 +285,9 @@ impl JsStore {
             return Err(format_err!(
                 "The input must be a string, Uint8Array or an iterator of string or Uint8Array"
             ));
+        }
+        if let Some(loader) = loader {
+            loader.commit().map_err(JsError::from)?;
         }
         Ok(())
     }
@@ -305,7 +305,7 @@ impl JsStore {
                 .transpose()?;
         }
         let format = format
-            .ok_or_else(|| format_err!("The format option should be provided as a second argument of Store.load like store.dump({{format: 'nt'}}"))?;
+            .ok_or_else(|| format_err!("The format option should be provided as an argument of Store.dump like store.dump({{format: 'nt'}})"))?;
 
         let buffer = if let Some(from_graph_name) = from_graph_name_rs {
             self.store

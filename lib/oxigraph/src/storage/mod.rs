@@ -168,14 +168,6 @@ impl Storage {
     }
 
     #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
-    pub fn update_statistics(&self) -> Result<(), StorageError> {
-        if let StorageKind::RocksDb(storage) = &self.kind {
-            storage.update_statistics()?;
-        }
-        Ok(())
-    }
-
-    #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]
     pub fn backup(&self, target_directory: &Path) -> Result<(), StorageError> {
         match &self.kind {
             #[cfg(all(not(target_family = "wasm"), feature = "rocksdb"))]

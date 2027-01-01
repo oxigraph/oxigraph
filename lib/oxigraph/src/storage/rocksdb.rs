@@ -17,7 +17,7 @@ use crate::storage::numeric_encoder::{
     insert_term,
 };
 use crate::storage::rocksdb_statistics::{
-    GraphStatistics, RocksDbStatistics, TableCollector, TableStatistics,
+    GraphStatistics, RocksDbStatistics, SpoCollector, SpogCollector, TableStatistics,
 };
 use crate::storage::rocksdb_wrapper::{
     ColumnFamily, ColumnFamilyDefinition, Db, DbOptions, Iter, ReadableTransaction, Reader,
@@ -55,7 +55,6 @@ const DPOS_CF: &str = "dpos";
 const DOSP_CF: &str = "dosp";
 const GRAPHS_CF: &str = "graphs";
 const DEFAULT_CF: &str = "default";
-const STATISTICS_KEY: &[u8] = b"oxstats";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RocksDbStorageOptions {
@@ -93,8 +92,42 @@ pub struct RocksDbStorage {
 
 #[derive(Default)]
 struct StatisticsCache {
-    versions: Option<[u64; 3]>,
-    summary: Option<Arc<RocksDbStatistics>>,
+    default_graph: ColumnFamilyStatistics<Arc<GraphStatistics>>,
+    named_graphs: ColumnFamilyStatistics<Arc<GraphStatistics>>,
+    named_graph_count: ColumnFamilyStatistics<u64>,
+}
+
+#[derive(Default)]
+struct ColumnFamilyStatistics<T> {
+    has_properties: bool,
+    version: Option<u64>,
+    summary: Option<T>,
+}
+
+impl<T: Clone> ColumnFamilyStatistics<T> {
+    fn get(
+        &mut self,
+        db: &Db,
+        cf: &ColumnFamily,
+        summarize: impl FnOnce(TableStatistics) -> T,
+    ) -> Option<T> {
+        // Read the SuperVersion before the properties so a concurrent flush,
+        // compaction or ingestion triggers another refresh on the next lookup.
+        let version = db.super_version(cf);
+        if version.is_none() || self.version != version {
+            let mut statistics = TableStatistics::default();
+            let mut seen = false;
+            self.summary = db
+                .for_each_table_property(cf, SpoCollector::NAME, |value| {
+                    seen = true;
+                    statistics.merge(value)
+                })
+                .map(|()| summarize(statistics));
+            self.has_properties = seen && self.summary.is_some();
+            self.version = version;
+        }
+        self.summary.clone()
+    }
 }
 
 impl RocksDbStorage {
@@ -118,7 +151,7 @@ impl RocksDbStorage {
     }
 
     fn column_families() -> Vec<ColumnFamilyDefinition> {
-        let statistics = Some(TablePropertyCollectorFactory::new::<TableCollector>());
+        let statistics = Some(TablePropertyCollectorFactory::new::<SpoCollector>());
         vec![
             ColumnFamilyDefinition {
                 name: ID2STR_CF,
@@ -132,7 +165,9 @@ impl RocksDbStorage {
                 use_iter: true,
                 min_prefix_size: 17, // named or blank node start
                 unordered_writes: false,
-                table_property_collector: statistics,
+                table_property_collector: Some(
+                    TablePropertyCollectorFactory::new::<SpogCollector>(),
+                ),
             },
             ColumnFamilyDefinition {
                 name: POSG_CF,
@@ -489,109 +524,27 @@ impl RocksDbStorage {
         self.db.flush()
     }
 
-    fn statistics_versions(&self) -> Option<[u64; 3]> {
-        Some([
-            self.db.super_version(&self.dspo_cf)?,
-            self.db.super_version(&self.spog_cf)?,
-            self.db.super_version(&self.graphs_cf)?,
-        ])
-    }
-
-    fn table_statistics(&self) -> Option<(RocksDbStatistics, bool)> {
-        let mut has_deletions = false;
-        let mut collect = |cf| {
-            let mut statistics = TableStatistics::default();
-            self.db
-                .for_each_table_property(cf, TableCollector::NAME, |value, num_deletions| {
-                    has_deletions |= num_deletions != 0;
-                    statistics.merge(value?)
-                })?;
-            Some(statistics)
-        };
-        let summary = RocksDbStatistics {
-            default_graph: collect(&self.dspo_cf)?.into_graph(),
-            named_graphs: collect(&self.spog_cf)?.into_graph(),
-            named_graph_count: collect(&self.graphs_cf)?.distinct_subjects(),
-        };
-        Some((summary, has_deletions))
-    }
-
-    fn statistics(&self) -> Option<Arc<RocksDbStatistics>> {
+    fn statistics(&self) -> Option<RocksDbStatistics> {
         let mut cache = self
             .statistics
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        // SuperVersions change on flush, compaction and ingestion. Read them
-        // before the properties so a concurrent change triggers another refresh.
-        let versions = self.statistics_versions();
-        if versions.is_none() || cache.versions != versions {
-            let tables = self.table_statistics();
-            // If a table predates the collector, or tombstones still hide old
-            // keys, prefer a summary from an explicit refresh. Planning never
-            // scans the indexes and never aggregates a partial set of files.
-            let saved = if matches!(&tables, Some((summary, false)) if !summary.is_empty()) {
-                None
-            } else {
-                self.db
-                    .get(&self.default_cf, STATISTICS_KEY)
-                    .ok()
-                    .flatten()
-                    .and_then(|value| RocksDbStatistics::decode(&value))
-            };
-            let summary = saved.or_else(|| tables.map(|(s, _)| s).filter(|s| !s.is_empty()));
-            cache.summary = summary.map(Arc::new);
-            cache.versions = versions;
-        }
-        cache.summary.clone()
-    }
-
-    pub fn update_statistics(&self) -> Result<(), StorageError> {
-        let flushed = if self.db.is_writable() {
-            self.db.flush()?;
-            true
-        } else {
-            // A read-only store may have recovered writes from the WAL.
-            [&self.dspo_cf, &self.spog_cf, &self.graphs_cf]
-                .into_iter()
-                .all(|cf| self.db.memtables_are_empty(cf))
+        let graph = |tables: TableStatistics| Arc::new(tables.into_graph());
+        let summary = RocksDbStatistics {
+            default_graph: cache.default_graph.get(&self.db, &self.dspo_cf, graph),
+            named_graphs: cache.named_graphs.get(&self.db, &self.spog_cf, graph),
+            named_graph_count: cache
+                .named_graph_count
+                .get(&self.db, &self.graphs_cf, |tables| {
+                    tables.distinct_subjects()
+                }),
         };
-        let versions = self.statistics_versions();
-        let summary = if flushed && let Some((summary, false)) = self.table_statistics() {
-            summary
-        } else {
-            // A tombstone may hide a key in another SST, even after a
-            // compaction that moved the files without rewriting them.
-            let summary = self.scan_statistics()?;
-            if self.db.is_writable() {
-                self.db
-                    .insert(&self.default_cf, STATISTICS_KEY, &summary.encode())?;
-            }
-            summary
-        };
-        *self
-            .statistics
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = StatisticsCache {
-            versions,
-            summary: Some(Arc::new(summary)),
-        };
-        Ok(())
-    }
-
-    fn scan_statistics(&self) -> Result<RocksDbStatistics, StorageError> {
-        let reader = self.snapshot();
-        Ok(RocksDbStatistics {
-            default_graph: GraphStatistics::collect(
-                reader.dspo_quads(&[]),
-                reader.dpos_quads(&[]),
-            )?,
-            named_graphs: GraphStatistics::collect(reader.spog_quads(&[]), reader.posg_quads(&[]))?,
-            named_graph_count: reader
-                .reader
-                .len(&self.graphs_cf)?
-                .try_into()
-                .unwrap_or(u64::MAX),
-        })
+        // An empty store before its first flush has no estimates. A live SST
+        // can also report zero after deletes, which is a usable estimate.
+        (cache.default_graph.has_properties
+            || cache.named_graphs.has_properties
+            || cache.named_graph_count.has_properties)
+            .then_some(summary)
     }
 
     pub fn compact(&self) -> Result<(), StorageError> {
@@ -637,7 +590,7 @@ type StrCache = LruCache<StrHash, OxString, BuildHasherDefault<StrHashHasher>>;
 pub struct RocksDbStorageReader<'a> {
     // Only clones of this reader share its view of the string table.
     str_cache: Arc<Mutex<StrCache>>,
-    statistics: OnceLock<Option<Arc<RocksDbStatistics>>>,
+    statistics: OnceLock<Option<RocksDbStatistics>>,
     reader: Reader<'a>,
     storage: RocksDbStorage,
 }
@@ -652,7 +605,7 @@ impl<'a> RocksDbStorageReader<'a> {
     pub(super) fn statistics(&self) -> Option<&RocksDbStatistics> {
         self.statistics
             .get_or_init(|| self.storage.statistics())
-            .as_deref()
+            .as_ref()
     }
 
     pub fn len(&self) -> Result<usize, StorageError> {
@@ -2034,39 +1987,125 @@ mod tests {
 
     #[test]
     #[expect(clippy::panic_in_result_fn)]
-    fn missing_table_properties_require_a_complete_summary() -> Result<(), StorageError> {
+    fn statistics_reuse_unchanged_column_families() -> Result<(), StorageError> {
         let dir = TempDir::new()?;
-        let s = NamedNode::new_unchecked("urn:s");
-        let quad = Quad::new(s.clone(), s.clone(), s.clone(), GraphName::DefaultGraph);
-        {
-            // Simulate an older store with an SST predating the collector.
-            let mut families = RocksDbStorage::column_families();
-            for cf in &mut families {
-                cf.table_property_collector = None;
-            }
-            let storage = RocksDbStorage::setup(Db::open_read_write(
-                dir.path(),
-                families,
-                DbOptions::default(),
-            )?)?;
-            let mut tx = storage.start_transaction()?;
-            tx.insert(quad);
-            tx.commit()?;
-            storage.flush()?;
-        }
-        {
-            let storage = RocksDbStorage::open(dir.path())?;
-            let mut tx = storage.start_transaction()?;
-            tx.insert(Quad::new(s.clone(), s.clone(), s.clone(), s.clone()));
-            tx.commit()?;
-            storage.flush()?;
-            assert!(storage.snapshot().statistics().is_none());
-            storage.update_statistics()?;
-            assert!(storage.snapshot().statistics().is_some());
-        }
-        let storage = RocksDbStorage::open_read_only(dir.path())?;
+        let storage = RocksDbStorage::open(dir.path())?;
+        let node = NamedNode::new_unchecked("urn:s");
+        let load = |graph| -> Result<(), StorageError> {
+            let mut loader = storage.bulk_loader();
+            loader.load_batch(
+                vec![Quad::new(node.clone(), node.clone(), node.clone(), graph)],
+                1,
+            )?;
+            loader.commit()
+        };
+        load(GraphName::DefaultGraph)?;
+        let first = storage.statistics().unwrap();
+        load(node.clone().into())?;
+        let second = storage.statistics().unwrap();
+        let shared = |a: &Option<Arc<GraphStatistics>>, b: &Option<Arc<GraphStatistics>>| {
+            Arc::ptr_eq(a.as_ref().unwrap(), b.as_ref().unwrap())
+        };
+        assert!(shared(&first.default_graph, &second.default_graph));
+        assert!(!shared(&first.named_graphs, &second.named_graphs));
+        assert_eq!(first.named_graph_count, Some(0));
+        assert_eq!(second.named_graph_count, Some(1));
+
+        let mut tx = storage.start_transaction()?;
+        tx.insert_named_graph(NamedNode::new_unchecked("urn:empty").into());
+        tx.commit()?;
+        storage.flush()?;
+        let third = storage.statistics().unwrap();
+        assert!(shared(&second.default_graph, &third.default_graph));
+        assert!(shared(&second.named_graphs, &third.named_graphs));
+        assert_eq!(third.named_graph_count, Some(2));
+        Ok(())
+    }
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn zero_after_deletes_is_an_estimate() -> Result<(), StorageError> {
+        use crate::storage::Statistic;
+        use spareval::Precision;
+        let dir = TempDir::new()?;
+        let storage = RocksDbStorage::open(dir.path())?;
+        let node = NamedNode::new_unchecked("urn:s");
+        let quad = Quad::new(
+            node.clone(),
+            node.clone(),
+            node.clone(),
+            GraphName::DefaultGraph,
+        );
+        let mut tx = storage.start_transaction()?;
+        tx.insert(quad.clone());
+        tx.commit()?;
+        storage.flush()?;
+        let mut tx = storage.start_transaction()?;
+        tx.remove(&quad);
+        tx.commit()?;
+        storage.flush()?;
         let reader = storage.snapshot();
-        assert_eq!(reader.statistics().map(|s| s.named_graph_count), Some(1));
+        assert_eq!(
+            reader.statistics().map(|stats| stats.estimate(
+                &Statistic::Quads(None, Some(node), None, Some(GraphName::DefaultGraph)),
+                &reader
+            )),
+            Some(Precision::Inexact(0))
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[expect(clippy::panic_in_result_fn)]
+    fn partial_statistics_after_reopen() -> Result<(), StorageError> {
+        use crate::storage::Statistic;
+        use spareval::Precision::{Absent, Inexact};
+
+        let s = NamedNode::new_unchecked("urn:s");
+        for missing in [Some(DSPO_CF), Some(SPOG_CF), Some(GRAPHS_CF), None] {
+            let dir = TempDir::new()?;
+            {
+                // Simulate legacy SSTs in one index or in the entire store.
+                let mut families = RocksDbStorage::column_families();
+                for cf in &mut families {
+                    if missing.is_none_or(|name| cf.name == name) {
+                        cf.table_property_collector = None;
+                    }
+                }
+                let storage = RocksDbStorage::setup(Db::open_read_write(
+                    dir.path(),
+                    families,
+                    DbOptions::default(),
+                )?)?;
+                let mut tx = storage.start_transaction()?;
+                tx.insert(Quad::new(
+                    s.clone(),
+                    s.clone(),
+                    s.clone(),
+                    GraphName::DefaultGraph,
+                ));
+                tx.insert(Quad::new(s.clone(), s.clone(), s.clone(), s.clone()));
+                tx.commit()?;
+                storage.flush()?;
+            }
+            let storage = RocksDbStorage::open_read_only(dir.path())?;
+            let reader = storage.snapshot();
+            let Some(missing) = missing else {
+                assert!(reader.statistics().is_none());
+                continue;
+            };
+            let summary = reader.statistics().unwrap();
+            let estimate = |stat| summary.estimate(&stat, &reader);
+            let expected = |cf| if cf == missing { Absent } else { Inexact(1) };
+            for (cf, graph) in [(DSPO_CF, Some(GraphName::DefaultGraph)), (SPOG_CF, None)] {
+                assert_eq!(
+                    estimate(Statistic::Quads(None, None, None, graph.clone())),
+                    expected(cf)
+                );
+                assert_eq!(estimate(Statistic::DistinctPredicates(graph)), expected(cf));
+            }
+            assert_eq!(estimate(Statistic::NamedGraphs), expected(GRAPHS_CF));
+        }
         Ok(())
     }
 

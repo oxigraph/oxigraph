@@ -290,41 +290,53 @@ mod tests {
 
     #[test]
     #[expect(clippy::panic_in_result_fn)]
-    fn explicit_refresh_sees_deletions_in_a_separate_table() -> Result<(), StorageError> {
+    fn statistics_follow_duplicate_loads_deletes_and_reinserts() -> Result<(), StorageError> {
         let dir = tempfile::tempdir()?;
-        let s = NamedNode::new_unchecked("urn:s");
-        let p = NamedNode::new_unchecked("urn:p");
-        let quad = |value: &'static str| {
+        let storage = Storage::open(dir.path())?;
+        let class = NamedNode::new_unchecked("urn:class");
+        let quad = |s| {
             Quad::new(
-                s.clone(),
-                p.clone(),
-                Literal::from(value),
+                NamedNode::new_unchecked(s),
+                rdf::TYPE,
+                class.clone(),
                 GraphName::DefaultGraph,
             )
         };
-        {
-            let storage = Storage::open(dir.path())?;
-            let mut tx = storage.start_transaction()?;
-            tx.insert(quad("a"));
-            tx.insert(quad("b"));
-            tx.commit()?;
-            storage.flush()?;
-            let mut tx = storage.start_transaction()?;
-            tx.remove(&quad("a"));
-            tx.commit()?;
-            storage.update_statistics()?;
+        let load = || -> Result<(), StorageError> {
+            let mut loader = storage.bulk_loader();
+            loader.load_batch(vec![quad("urn:a"), quad("urn:b")], 1)?;
+            loader.commit()
+        };
+        let check = |count| {
             let dataset = DatasetView::new(storage.snapshot());
+            let default = Some(&GraphName::DefaultGraph);
             assert_eq!(
-                dataset.distinct_object_count(Some(&p), Some(&GraphName::DefaultGraph)),
-                Inexact(1)
+                dataset.quad_count(None, None, None, default),
+                Inexact(count)
             );
-        }
-        let storage = Storage::open_read_only(dir.path())?;
-        let dataset = DatasetView::new(storage.snapshot());
-        assert_eq!(
-            dataset.quad_count(None, Some(&p), None, Some(&GraphName::DefaultGraph)),
-            Inexact(1)
-        );
+            assert_eq!(
+                dataset.quad_count(None, Some(&rdf::TYPE), None, default),
+                Inexact(count)
+            );
+            assert_eq!(
+                dataset.quad_count(None, Some(&rdf::TYPE), Some(&class.clone().into()), default),
+                Inexact(count)
+            );
+        };
+        load()?;
+        load()?;
+        check(2);
+        let mut tx = storage.start_transaction()?;
+        tx.remove(&quad("urn:a"));
+        tx.remove(&quad("urn:absent"));
+        tx.commit()?;
+        storage.flush()?;
+        check(1);
+        let mut tx = storage.start_transaction()?;
+        tx.insert(quad("urn:a"));
+        tx.commit()?;
+        storage.flush()?;
+        check(2);
         Ok(())
     }
 
@@ -424,12 +436,8 @@ mod tests {
         }
         tx.commit()?;
         storage.flush()?;
-        // A tombstone must not be counted as an additional quad.
         let deleted = DatasetView::new(storage.snapshot());
-        assert!(matches!(
-            deleted.quad_count(None, None, None, default),
-            Inexact(4 | 5)
-        ));
+        assert_eq!(deleted.quad_count(None, None, None, default), Inexact(4));
         drop(deleted);
         storage.compact()?;
         let compacted = DatasetView::new(storage.snapshot());
@@ -467,7 +475,7 @@ mod tests {
 
             let before = DatasetView::new(storage.snapshot());
             assert_eq!(before.named_graph_count(), Absent);
-            storage.update_statistics()?;
+            storage.flush()?;
             let mut writer = storage.start_transaction()?;
             writer.insert(Quad::new(
                 s.clone(),
@@ -505,11 +513,6 @@ mod tests {
             dataset.quad_count(Some(&missing), Some(&p), None, default),
             Exact(0)
         );
-
-        storage.update_statistics()?;
-        let updated = DatasetView::new(storage.snapshot());
-        assert_eq!(updated.quad_count(None, None, None, default), Inexact(2));
-        assert_eq!(dataset.quad_count(None, None, None, default), Inexact(1));
         Ok(())
     }
 }

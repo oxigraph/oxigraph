@@ -1,6 +1,7 @@
 //! Mergeable distinct counts. Small sets of hashes are cheaper to store verbatim
 //! and keep low cardinalities stable, even when a value occurs in several SSTs.
 
+use crate::storage::numeric_encoder::StrHash;
 use siphasher::sip::SipHasher13;
 use std::hash::Hasher;
 
@@ -21,8 +22,17 @@ impl Default for Distinct {
 }
 
 impl Distinct {
+    // Named nodes already store a 128-bit hash of the IRI.
+    pub(super) fn iri_hash(id: StrHash) -> u64 {
+        u64::from_be_bytes(*id.to_be_bytes().first_chunk().unwrap())
+    }
+
     // Hash the on-disk bytes with fixed keys. Rust's Hash is not stable across builds.
     pub(super) fn hash(term: &[u8]) -> u64 {
+        let mut input = term;
+        if let Some(id) = super::read_named_node(&mut input) {
+            return Self::iri_hash(id);
+        }
         let mut hasher = SipHasher13::new();
         hasher.write(term);
         hasher.finish()
@@ -97,7 +107,12 @@ impl Distinct {
             }
             Self::HyperLogLog(registers) => {
                 bytes.push(DENSE);
-                bytes.extend_from_slice(registers.as_slice());
+                // Pack two ranks per byte. Keep large ranks verbatim after
+                // the packed array so merging never loses precision.
+                for &[a, b] in registers.as_chunks::<2>().0 {
+                    bytes.push((a.min(15) << 4) | b.min(15));
+                }
+                bytes.extend(registers.iter().copied().filter(|&rank| rank >= 15));
             }
         }
     }
@@ -105,16 +120,20 @@ impl Distinct {
     pub(super) fn merge(&mut self, input: &mut &[u8]) -> Option<()> {
         let size = *input.split_off_first()?;
         if size == DENSE {
-            let values = input.split_off(..REGISTERS)?;
-            for (register, &rank) in self.registers().iter_mut().zip(values) {
-                if u32::from(rank) > 65 - BITS {
-                    return None;
+            let packed = input.split_off(..REGISTERS / 2)?;
+            let ranks = packed.iter().flat_map(|byte| [byte >> 4, byte & 15]);
+            for (register, mut rank) in self.registers().iter_mut().zip(ranks) {
+                if rank == 15 {
+                    rank = *input.split_off_first()?;
+                    if !(15..=65 - BITS).contains(&u32::from(rank)) {
+                        return None;
+                    }
                 }
                 *register = (*register).max(rank);
             }
         } else if usize::from(size) <= SMALL_LIMIT {
             for _ in 0..size {
-                self.insert(super::read_count(input)?);
+                self.insert(super::read_hash(input)?);
             }
         } else {
             return None;
@@ -126,6 +145,24 @@ impl Distinct {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_ranks_round_trip() {
+        let mut registers = Box::new([0; REGISTERS]);
+        registers[..6].copy_from_slice(&[0, 14, 15, 16, 56, 1]);
+        let mut bytes = Vec::new();
+        Distinct::HyperLogLog(registers.clone()).encode(&mut bytes);
+        assert_eq!(bytes.len(), 1 + REGISTERS / 2 + 3);
+        let mut input = bytes.as_slice();
+        let mut merged = Distinct::default();
+        merged.merge(&mut input).unwrap();
+        assert!(input.is_empty());
+        assert!(matches!(merged, Distinct::HyperLogLog(values) if values == registers));
+        bytes.pop();
+        assert!(Distinct::default().merge(&mut bytes.as_slice()).is_none());
+        bytes.push(57);
+        assert!(Distinct::default().merge(&mut bytes.as_slice()).is_none());
+    }
 
     #[test]
     fn overlapping_tables() {

@@ -1,84 +1,77 @@
-//! Estimates from live RocksDB tables and legacy store summaries.
+//! Estimates from live RocksDB tables.
 
 mod distinct;
+mod frequent;
 mod table;
+mod versions;
 
-pub(super) use table::{TableCollector, TableStatistics};
+pub(super) use table::{SpoCollector, SpogCollector, TableStatistics};
 
-use crate::model::vocab::rdf;
 use crate::model::{GraphName, NamedNode, Term};
-use crate::storage::binary_encoder::{TermReader, write_term};
-use crate::storage::numeric_encoder::{EncodedQuad, EncodedTerm, StrHash};
+use crate::storage::Statistic;
+use crate::storage::binary_encoder::{TYPE_NAMED_NODE_ID, encode_term};
+use crate::storage::numeric_encoder::{EncodedTerm, StrHash, StrHashHasher};
 use crate::storage::rocksdb::RocksDbStorageReader;
-use crate::storage::{Statistic, StorageError};
+use distinct::Distinct;
 use rustc_hash::FxHashMap;
 use spareval::Precision;
+use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
+use std::sync::Arc;
 
+type PredicateMap<T> = HashMap<StrHash, T, BuildHasherDefault<StrHashHasher>>;
+
+fn read_named_node(input: &mut &[u8]) -> Option<StrHash> {
+    if *input.split_off_first()? != TYPE_NAMED_NODE_ID {
+        return None;
+    }
+    Some(StrHash::from_be_bytes(read_bytes(input)?))
+}
+
+#[derive(Clone)]
 pub(super) struct RocksDbStatistics {
-    pub default_graph: GraphStatistics,
+    pub default_graph: Option<Arc<GraphStatistics>>,
     /// Counts quads across all named graphs, including repeated triples in different graphs.
-    pub named_graphs: GraphStatistics,
-    pub named_graph_count: u64,
+    pub named_graphs: Option<Arc<GraphStatistics>>,
+    pub named_graph_count: Option<u64>,
 }
 
 #[derive(Default)]
 pub(super) struct GraphStatistics {
     quads: u64,
     distinct_subjects: u64,
-    predicates: FxHashMap<EncodedTerm, PredicateCounts>,
-    classes: FxHashMap<EncodedTerm, u64>,
+    predicates: PredicateMap<PredicateCounts>,
+    complete: bool,
 }
 
-#[derive(Default, Clone, Copy)]
+struct ObjectFrequencies {
+    frequent: FxHashMap<u64, u64>,
+    other: u64,
+}
+
 struct PredicateCounts {
     quads: u64,
-    subjects: u64,
-    objects: u64,
+    subjects: Option<u64>,
+    objects: Option<u64>,
+    frequencies: Option<Box<ObjectFrequencies>>,
+}
+
+impl PredicateCounts {
+    const EMPTY: Self = Self {
+        quads: 0,
+        subjects: Some(0),
+        objects: Some(0),
+        frequencies: None,
+    };
 }
 
 impl GraphStatistics {
-    pub fn collect(
-        by_subject_predicate: impl Iterator<Item = Result<EncodedQuad, StorageError>>,
-        by_predicate_object: impl Iterator<Item = Result<EncodedQuad, StorageError>>,
-    ) -> Result<Self, StorageError> {
-        let mut stats = Self::default();
-        let mut previous = None;
-        for quad in by_subject_predicate {
-            let quad = quad?;
-            stats.quads += 1;
-            let counts = stats.predicates.entry(quad.predicate.clone()).or_default();
-            counts.quads += 1;
-            let pair = (quad.subject, quad.predicate);
-            if previous.as_ref() != Some(&pair) {
-                counts.subjects += 1;
-                if previous.as_ref().is_none_or(|(s, _)| *s != pair.0) {
-                    stats.distinct_subjects += 1;
-                }
-                previous = Some(pair);
-            }
-        }
-
-        let rdf_type = EncodedTerm::from(&rdf::TYPE);
-        let mut previous = None;
-        for quad in by_predicate_object {
-            let quad = quad?;
-            if quad.predicate == rdf_type {
-                *stats.classes.entry(quad.object.clone()).or_default() += 1;
-            }
-            let pair = (quad.predicate, quad.object);
-            if previous.as_ref() != Some(&pair) {
-                stats.predicates.entry(pair.0.clone()).or_default().objects += 1;
-                previous = Some(pair);
-            }
-        }
-        Ok(stats)
-    }
-
-    fn counts(&self, predicate: &NamedNode) -> PredicateCounts {
+    fn counts(&self, predicate: &NamedNode) -> Option<&PredicateCounts> {
+        // Only a complete predicate directory can rule out an unseen IRI.
+        static EMPTY: PredicateCounts = PredicateCounts::EMPTY;
         self.predicates
-            .get(&EncodedTerm::from(predicate))
-            .copied()
-            .unwrap_or_default()
+            .get(&StrHash::new(predicate.as_str()))
+            .or(self.complete.then_some(&EMPTY))
     }
 
     fn quad_count(
@@ -94,75 +87,39 @@ impl GraphStatistics {
                 _ => None,
             };
         };
-        let counts = self.counts(predicate);
+        let counts = self.counts(predicate)?;
+        if let (None, Some(object), Some(frequencies)) = (subject, object, &counts.frequencies) {
+            let hash = if let Term::NamedNode(iri) = object {
+                Distinct::iri_hash(StrHash::new(iri.as_str()))
+            } else {
+                Distinct::hash(&encode_term(&EncodedTerm::from(object)))
+            };
+            return Some(
+                frequencies
+                    .frequent
+                    .get(&hash)
+                    .copied()
+                    .unwrap_or(frequencies.other),
+            );
+        }
         Some(match (subject, object) {
             (None, None) => counts.quads,
-            (Some(_), None) => counts.quads.div_ceil(counts.subjects.max(1)),
-            (None, Some(class)) if *predicate == rdf::TYPE => self
-                .classes
-                .get(&EncodedTerm::from(class))
-                .copied()
-                .unwrap_or(0),
-            (None, Some(_)) => counts.quads.div_ceil(counts.objects.max(1)),
+            (Some(_), None) => counts.quads.div_ceil(counts.subjects?.max(1)),
+            (None, Some(_)) => counts.quads.div_ceil(counts.objects?.max(1)),
             // The same triple can occur in multiple named graphs.
             (Some(_), Some(_)) => counts
                 .quads
-                .div_ceil(counts.subjects.max(1))
-                .div_ceil(counts.objects.max(1)),
+                .div_ceil(counts.subjects?.max(1))
+                .div_ceil(counts.objects?.max(1)),
         })
-    }
-
-    fn encode(&self, sink: &mut Vec<u8>) {
-        sink.extend(self.quads.to_be_bytes());
-        sink.extend(self.distinct_subjects.to_be_bytes());
-        sink.extend((self.predicates.len() as u64).to_be_bytes());
-        for (predicate, counts) in &self.predicates {
-            write_term(sink, predicate);
-            sink.extend(counts.quads.to_be_bytes());
-            sink.extend(counts.subjects.to_be_bytes());
-            sink.extend(counts.objects.to_be_bytes());
-        }
-        sink.extend((self.classes.len() as u64).to_be_bytes());
-        for (class, count) in &self.classes {
-            write_term(sink, class);
-            sink.extend(count.to_be_bytes());
-        }
-    }
-
-    fn decode(input: &mut &[u8]) -> Option<Self> {
-        let mut graph = Self {
-            quads: read_count(input)?,
-            distinct_subjects: read_count(input)?,
-            ..Self::default()
-        };
-        for _ in 0..read_count(input)? {
-            let predicate = input.read_term().ok()?;
-            graph.predicates.insert(
-                predicate,
-                PredicateCounts {
-                    quads: read_count(input)?,
-                    subjects: read_count(input)?,
-                    objects: read_count(input)?,
-                },
-            );
-        }
-        for _ in 0..read_count(input)? {
-            let class = input.read_term().ok()?;
-            graph.classes.insert(class, read_count(input)?);
-        }
-        Some(graph)
     }
 }
 
 impl RocksDbStatistics {
-    pub fn is_empty(&self) -> bool {
-        self.named_graph_count == 0 && self.default_graph.quads == 0 && self.named_graphs.quads == 0
-    }
-
     fn graph(&self, name: Option<&GraphName>) -> Option<&GraphStatistics> {
         match name {
-            Some(GraphName::DefaultGraph) => Some(&self.default_graph),
-            None => Some(&self.named_graphs),
+            Some(GraphName::DefaultGraph) => self.default_graph.as_deref(),
+            None => self.named_graphs.as_deref(),
             Some(_) => None,
         }
     }
@@ -186,43 +143,81 @@ impl RocksDbStatistics {
                     g.quad_count(subject.as_ref(), predicate.as_ref(), object.as_ref())
                 })
             }
-            Statistic::DistinctSubjects(predicate, graph) => self.graph(graph.as_ref()).map(|g| {
-                predicate
-                    .as_ref()
-                    .map_or(g.distinct_subjects, |p| g.counts(p).subjects)
-            }),
+            Statistic::DistinctSubjects(predicate, graph) => {
+                self.graph(graph.as_ref()).and_then(|g| {
+                    if let Some(p) = predicate {
+                        g.counts(p)?.subjects
+                    } else {
+                        Some(g.distinct_subjects)
+                    }
+                })
+            }
             Statistic::DistinctObjects(predicate, graph) => self
                 .graph(graph.as_ref())
-                .and_then(|g| predicate.as_ref().map(|p| g.counts(p).objects)),
+                .and_then(|g| g.counts(predicate.as_ref()?)?.objects),
             Statistic::DistinctPredicates(graph) => self
                 .graph(graph.as_ref())
-                .map(|g| g.predicates.len() as u64),
-            Statistic::NamedGraphs => Some(self.named_graph_count),
+                .and_then(|g| g.complete.then_some(g.predicates.len() as u64)),
+            Statistic::NamedGraphs => self.named_graph_count,
         };
         count.map_or(Precision::Absent, Precision::Inexact)
     }
+}
 
-    pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = vec![1]; // Summary format version, independent of the storage version.
-        bytes.extend(self.named_graph_count.to_be_bytes());
-        self.default_graph.encode(&mut bytes);
-        self.named_graphs.encode(&mut bytes);
-        bytes
+// Counts and sequence numbers are usually small, especially in bulk SSTs.
+fn write_count(bytes: &mut Vec<u8>, mut value: u64) {
+    while value >= 128 {
+        bytes.push(value.to_le_bytes()[0] | 0x80);
+        value >>= 7;
     }
-
-    pub fn decode(mut bytes: &[u8]) -> Option<Self> {
-        if bytes.split_off_first()? != &1 {
-            return None;
-        }
-        let summary = Self {
-            named_graph_count: read_count(&mut bytes)?,
-            default_graph: GraphStatistics::decode(&mut bytes)?,
-            named_graphs: GraphStatistics::decode(&mut bytes)?,
-        };
-        bytes.is_empty().then_some(summary)
-    }
+    bytes.push(value.to_le_bytes()[0]);
 }
 
 fn read_count(input: &mut &[u8]) -> Option<u64> {
-    Some(u64::from_be_bytes(input.split_off(..8)?.try_into().ok()?))
+    let mut value = 0;
+    for shift in (0..63).step_by(7) {
+        let byte = *input.split_off_first()?;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte < 128 {
+            return Some(value);
+        }
+    }
+    let high = *input.split_off_first()?;
+    (high <= 1).then_some(value | (u64::from(high) << 63))
+}
+
+fn read_bytes<const N: usize>(input: &mut &[u8]) -> Option<[u8; N]> {
+    input.split_off(..N)?.try_into().ok()
+}
+
+fn read_hash(input: &mut &[u8]) -> Option<u64> {
+    Some(u64::from_be_bytes(read_bytes(input)?))
+}
+
+// Round sampled estimates to the nearest row so a small sampling error
+// does not turn a single-row lookup into two.
+fn scale(count: u64, numerator: u64, denominator: u64) -> u64 {
+    let scaled = u128::from(count) * u128::from(numerator) + u128::from(denominator / 2);
+    u64::try_from(scaled / u128::from(denominator)).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variable_length_counts() {
+        let values = [0, 1, 127, 128, (1 << 14) - 1, 1 << 14, 1 << 63, u64::MAX];
+        let mut bytes = Vec::new();
+        for value in values {
+            write_count(&mut bytes, value);
+        }
+        let mut input = bytes.as_slice();
+        for value in values {
+            assert_eq!(read_count(&mut input), Some(value));
+        }
+        assert!(input.is_empty());
+        assert_eq!(read_count(&mut &[0x80][..]), None);
+        assert_eq!(read_count(&mut &[0xff; 10][..]), None);
+    }
 }

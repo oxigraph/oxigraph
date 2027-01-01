@@ -128,23 +128,9 @@ pub fn main() -> anyhow::Result<()> {
             #[expect(clippy::cast_precision_loss)]
             if file.is_empty() {
                 // We read from stdin
-                let start = Instant::now();
-                let mut loader = store.bulk_loader().on_progress(move |size| {
-                    let elapsed = start.elapsed();
-                    eprintln!(
-                        "{size} triples loaded in {}s ({} t/s)",
-                        elapsed.as_secs(),
-                        ((size as f64) / elapsed.as_secs_f64()).round()
-                    )
-                });
+                let mut loader = bulk_loader_with_progress(&store, lenient);
                 if non_atomic {
                     loader = loader.without_atomicity();
-                }
-                if lenient {
-                    loader = loader.on_parse_error(move |e| {
-                        eprintln!("Parsing error: {e}");
-                        Ok(())
-                    })
                 }
                 bulk_load_read(
                     &mut loader,
@@ -1928,7 +1914,7 @@ fn web_load(
         if let Some(transaction) = transaction {
             transaction.commit().map_err(internal_server_error)?;
         }
-        let mut loader = web_bulk_loader(store, lenient);
+        let mut loader = bulk_loader_with_progress(store, lenient);
         loader
             .load_from_reader(parser, request.body_mut())
             .map_err(loader_to_http_error)?;
@@ -1945,13 +1931,12 @@ fn web_load(
     }
 }
 
-fn web_bulk_loader(store: &Store, lenient: bool) -> BulkLoader<'_> {
+fn bulk_loader_with_progress(store: &Store, lenient: bool) -> BulkLoader<'_> {
     let start = Instant::now();
     let mut loader = store.bulk_loader().on_progress(move |size| {
         let elapsed = start.elapsed();
         eprintln!(
-            "{} triples loaded in {}s ({} t/s)",
-            size,
+            "{size} triples loaded in {}s ({} t/s)",
             elapsed.as_secs(),
             ((size as f64) / elapsed.as_secs_f64()).round()
         )
