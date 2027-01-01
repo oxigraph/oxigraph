@@ -1,0 +1,15 @@
+{
+  "head": { "vars": ["x", "y", "m"] },
+  "results": {
+    "bindings": [
+      {
+        "x": { "type": "uri", "value": "http://example.com/b" },
+        "y": {
+          "type": "literal",
+          "value": "1",
+          "datatype": "http://www.w3.org/2001/XMLSchema#integer"
+        }
+      }
+    ]
+  }
+}

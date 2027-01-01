@@ -104,6 +104,8 @@
     :duration_scaling
     :duplicate_from_named
     :duplicate_from_named_empty
+    :optional_minus_disjoint
+    :optional_limit_values
     ) .
 
 :iri_in_multiplicity a mf:QueryEvaluationTest ;
@@ -590,3 +592,13 @@
     mf:name "Duration multiplication, division, and subtype ratios" ;
     mf:action [ qt:query <duration_scaling.rq> ] ;
     mf:result <duration_scaling.srx> .
+
+:optional_minus_disjoint rdf:type mf:QueryEvaluationTest ;
+    mf:name "MINUS in an OPTIONAL keeps solutions that share no variable with its right side" ;
+    mf:action [ qt:query <optional_minus_disjoint.rq> ; qt:data <optional_minus_disjoint.ttl> ] ;
+    mf:result <optional_minus_disjoint.srj> .
+
+:optional_limit_values rdf:type mf:QueryEvaluationTest ;
+    mf:name "A binding from outside an OPTIONAL does not enter a subquery with LIMIT inside it" ;
+    mf:action [ qt:query <optional_limit_values.rq> ; qt:data <optional_limit_values.ttl> ] ;
+    mf:result <optional_limit_values.srj> .

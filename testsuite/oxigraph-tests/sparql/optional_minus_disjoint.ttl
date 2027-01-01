@@ -1,0 +1,4 @@
+@prefix ex: <http://example.com/> .
+
+ex:alice ex:favoriteFruit ex:apple .
+ex:apple ex:label "apple" .

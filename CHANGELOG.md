@@ -57,6 +57,7 @@
 - `sparopt`: OPTIONAL patterns nested in other OPTIONAL patterns can be evaluated with for-loop left joins.
 - `sparopt`: when a join becomes a for-loop join, its right side is ordered knowing the variables bound by its left side, as for `LATERAL` and `OPTIONAL`. A `UNION` or a group with a `FILTER` joined with another pattern no longer scans the same pattern again for each row of the left side (#1951).
 - SPARQL XML results: a list of solutions ending before the `</results>` and `</sparql>` closing tags, or followed by text after `</sparql>`, is now a syntax error. The parser returned the solutions read so far as if the document were complete.
+- SPARQL: bindings from outside an `OPTIONAL` no longer enter a `MINUS` or a `LIMIT` subquery inside it, which could return wrong results.
 
 
 # [0.5.7] - 2026-04-19

@@ -1,0 +1,4 @@
+@prefix ex: <http://example.com/> .
+
+ex:a ex:p 1 ; ex:n 1 .
+ex:b ex:p 1 ; ex:n 2 .

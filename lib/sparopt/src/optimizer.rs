@@ -2224,7 +2224,9 @@ fn is_fit_for_for_loop_join(
             expression,
             ..
         } => {
-            if !is_fit_for_for_loop_join(left, global_input_types, entry) {
+            if !is_fit_for_for_loop_join(left, global_input_types, entry)
+                || !is_fit_for_for_loop_join(right, global_input_types, entry)
+            {
                 return false;
             }
 
