@@ -509,7 +509,10 @@ jobs:
           path: lib/oxigraph/benches/data
           key: bench-data-v2-content-
           restore-keys: |
+            bench-data-content-
             bench-data-v2-content-
+      - run: ls -l lib/oxigraph/benches/data/
+      - run: rm lib/oxigraph/benches/data/dataset-1000.nt.bz2
       - uses: taiki-e/install-action@v2.91.8
         with: { tool: cargo-codspeed }
       - run: cargo codspeed build -p oxigraph --features http-client-native-tls
