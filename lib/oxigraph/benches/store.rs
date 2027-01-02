@@ -4,10 +4,13 @@ use bzip2::read::MultiBzDecoder;
 use codspeed_criterion_compat::{Criterion, criterion_group, criterion_main};
 use oxhttp::model::{Request, Uri};
 use oxigraph::io::{JsonLdProfile, JsonLdProfileSet, RdfFormat, RdfParser, RdfSerializer};
+use oxigraph::model::{GraphName, Quad};
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use oxigraph::store::Store;
+use spargebra::update::UpdateOperation;
 use spargebra::{Query, Update};
 use std::cell::{LazyCell, OnceCell};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -134,14 +137,14 @@ fn store_load(c: &mut Criterion) {
 fn bsbm_1000_data() -> &'static [u8] {
     static DATA: OnceLock<Vec<u8>> = OnceLock::new();
     DATA.get_or_init(|| {
-        read_bz2_data("https://zenodo.org/records/12663333/files/dataset-1000.nt.bz2")
+        read_bz2_data("https://zenodo.org/records/25847890/files/dataset-1000.nt.bz2")
     })
 }
 
 fn bsbm_5000_data() -> &'static [u8] {
     static DATA: OnceLock<Vec<u8>> = OnceLock::new();
     DATA.get_or_init(|| {
-        read_bz2_data("https://zenodo.org/records/12663333/files/dataset-5000.nt.bz2")
+        read_bz2_data("https://zenodo.org/records/25847890/files/dataset-5000.nt.bz2")
     })
 }
 
@@ -159,22 +162,71 @@ fn do_bulk_load(store: &Store, data: &[u8]) {
     store.optimize().unwrap();
 }
 
+/// Triples inserted by the INSERT DATA operations of a BSBM exploreAndUpdate workload.
+fn workload_inserted_quads(workload_file: &str) -> HashSet<Quad> {
+    let inserted = bsbm_records(workload_file)
+        .filter(|record| &record[1] == "update")
+        .flat_map(|record| Update::from_str(&record[2]).unwrap().operations)
+        .flat_map(|op| {
+            if let UpdateOperation::InsertData(insert) = op {
+                insert.data
+            } else {
+                Vec::new()
+            }
+        })
+        .map(|q| {
+            assert_eq!(
+                q.graph_name,
+                spargebra::term::GraphName::DefaultGraph,
+                "Expected BSBM triples in the default graph"
+            );
+            assert!(
+                !matches!(q.subject, spargebra::term::NamedOrBlankNode::BlankNode(_))
+                    && !matches!(q.object, spargebra::term::Term::BlankNode(_)),
+                "Expected ground INSERT DATA triples (blank nodes are relabeled on insert)"
+            );
+            Quad::new(q.subject, q.predicate, q.object, GraphName::DefaultGraph)
+        })
+        .collect::<HashSet<_>>();
+    assert!(
+        !inserted.is_empty(),
+        "Expected INSERT DATA operations in {workload_file}"
+    );
+    inserted
+}
+
+/// Remove from the BSBM dataset the triples that will get inserted in an INSERT DATA operation
+fn load_bsbm_without_workload_instances(store: &Store, data: &[u8], inserted: &HashSet<Quad>) {
+    let mut loader = store.bulk_loader();
+    let quads = RdfParser::from_format(RdfFormat::NTriples)
+        .lenient()
+        .for_slice(data)
+        .map(Result::unwrap)
+        .filter(|q| !inserted.contains(q));
+    loader.load_quads(quads).unwrap();
+    loader.commit().unwrap();
+    store.optimize().unwrap();
+}
+
 fn store_bsbm(c: &mut Criterion) {
-    for (data_size, without_opts) in [(1_000, true), (5_000, false)] {
-        do_store_bsbm(c, data_size, without_opts)
+    for (data_size, with_business_intelligence) in [(1_000, false), (5_000, false)] {
+        // TODO: enable BI
+        do_store_bsbm(c, data_size, with_business_intelligence)
     }
 }
 
-fn do_store_bsbm(c: &mut Criterion, data_size: usize, without_opts: bool) {
+fn do_store_bsbm(c: &mut Criterion, data_size: usize, with_business_intelligence: bool) {
     // CodSpeed registers every benchmark in each child process. Build the fixtures
     // inside the selected benchmark's callback, before starting the measurement.
+    let workload_file = format!("exploreAndUpdate-{data_size}.csv.bz2");
     let data = LazyCell::new(|| {
         read_bz2_data(&format!(
-            "https://zenodo.org/records/12663333/files/dataset-{data_size}.nt.bz2"
+            "https://zenodo.org/records/25847890/files/dataset-{data_size}.nt.bz2"
         ))
     });
+    let inserted_quads = LazyCell::new(|| workload_inserted_quads(&workload_file));
     let explore_operations = LazyCell::new(|| {
-        bsbm_sparql_operation("exploreAndUpdate-1000.csv.bz2")
+        bsbm_sparql_operation(&workload_file)
             .into_iter()
             .map(|op| match op {
                 RawOperation::Query(q) => Operation::Query(Query::from_str(&q).unwrap()),
@@ -206,13 +258,22 @@ fn do_store_bsbm(c: &mut Criterion, data_size: usize, without_opts: bool) {
 
     for (location, on_disk) in [("in memory", false), ("on disk", true)] {
         let path = LazyCell::new(|| TempDir::new().unwrap());
-        let store_fixture = LazyCell::new(|| {
-            let store = if on_disk {
-                Store::open(&*path).unwrap()
+        let open_store = |subdir: &str| {
+            if on_disk {
+                Store::open(path.path().join(subdir)).unwrap()
             } else {
                 Store::new().unwrap()
-            };
+            }
+        };
+        let store_fixture = LazyCell::new(|| {
+            let store = open_store("queries");
             do_bulk_load(&store, &data);
+            store.update_statistics().unwrap();
+            store
+        });
+        let update_store_fixture = LazyCell::new(|| {
+            let store = open_store("updates");
+            load_bsbm_without_workload_instances(&store, &data, &inserted_quads);
             store.update_statistics().unwrap();
             store
         });
@@ -222,33 +283,15 @@ fn do_store_bsbm(c: &mut Criterion, data_size: usize, without_opts: bool) {
             let operations = &*explore_query_operations;
             b.iter(|| run_operations(store, operations, true));
         });
-        if without_opts {
-            group.bench_function(
-                format!("BSBM explore {data_size} query {location} without optimizations"),
-                |b| {
-                    let store = &*store_fixture;
-                    let operations = &*explore_query_operations;
-                    b.iter(|| run_operations(store, operations, false));
-                },
-            );
-        }
         group.bench_function(
             format!("BSBM explore {data_size} queryAndUpdate {location}"),
             |b| {
-                let store = &*store_fixture;
+                let store = &*update_store_fixture;
                 let operations = &*explore_operations;
                 b.iter(|| run_operations(store, operations, true));
             },
         );
-        if without_opts {
-            group.bench_function(
-                format!("BSBM explore {data_size} queryAndUpdate {location} without optimizations"),
-                |b| {
-                    let store = &*store_fixture;
-                    let operations = &*explore_operations;
-                    b.iter(|| run_operations(store, operations, false));
-                },
-            );
+        if with_business_intelligence {
             group.bench_function(
                 format!("BSBM business intelligence {data_size} {location}"),
                 |b| {
@@ -453,25 +496,27 @@ fn open_benchmark_data(url: &str) -> File {
     File::open(file_path).unwrap()
 }
 
+fn bsbm_records(file_name: &str) -> impl Iterator<Item = csv::StringRecord> {
+    let file = open_benchmark_data(&format!(
+        "https://zenodo.org/records/25847890/files/{file_name}"
+    ));
+    csv::Reader::from_reader(MultiBzDecoder::new(file))
+        .into_records()
+        .map(Result::unwrap)
+}
+
 fn bsbm_sparql_operation(file_name: &str) -> Vec<RawOperation> {
-    csv::Reader::from_reader(
-        read_bz2_data(&format!(
-            "https://zenodo.org/records/12663333/files/{file_name}"
-        ))
-        .as_slice(),
-    )
-    .records()
-    .collect::<Result<Vec<_>, _>>()
-    .unwrap()
-    .into_iter()
-    .rev()
-    .take(300) // We take only 10 groups
-    .map(|l| match &l[1] {
-        "query" => RawOperation::Query(l[2].into()),
-        "update" => RawOperation::Update(l[2].into()),
-        _ => panic!("Unexpected operation kind {}", &l[1]),
-    })
-    .collect()
+    bsbm_records(file_name)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .take(300) // We take only 10 groups
+        .map(|l| match &l[1] {
+            "query" => RawOperation::Query(l[2].into()),
+            "update" => RawOperation::Update(l[2].into()),
+            _ => panic!("Unexpected operation kind {}", &l[1]),
+        })
+        .collect()
 }
 
 #[derive(Clone)]
