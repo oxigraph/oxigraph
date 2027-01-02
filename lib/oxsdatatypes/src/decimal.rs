@@ -82,30 +82,16 @@ impl Decimal {
     #[inline]
     #[must_use]
     pub fn checked_mul(self, rhs: impl Into<Self>) -> Option<Self> {
-        let mut left = self.value;
-        let mut right = rhs.into().value;
-        if left == 0 || right == 0 {
-            return Some(Self { value: 0 });
-        }
-
-        // Cancel 10^18 as 2^18 * 5^18 before multiplying to avoid intermediate overflow.
-        for factor in [2, 5] {
-            let mut remaining = DECIMAL_PART_DIGITS;
-            while remaining > 0 && left % factor == 0 {
-                left /= factor;
-                remaining -= 1;
-            }
-            while remaining > 0 && right % factor == 0 {
-                right /= factor;
-                remaining -= 1;
-            }
-            if remaining > 0 {
-                return None;
-            }
-        }
-
+        // We split the operands at 10^18 to avoid intermediate overflow.
+        // All the terms have the same sign, so truncating the last one truncates the result.
+        let left = self.value;
+        let right = rhs.into().value;
+        let left_fraction = left % DECIMAL_PART_POW;
         Some(Self {
-            value: left.checked_mul(right)?,
+            value: (left / DECIMAL_PART_POW)
+                .checked_mul(right)?
+                .checked_add(left_fraction * (right / DECIMAL_PART_POW))?
+                .checked_add(left_fraction * (right % DECIMAL_PART_POW) / DECIMAL_PART_POW)?,
         })
     }
 
@@ -787,7 +773,28 @@ mod tests {
             Decimal::from_str("0.000000000000000002")?.checked_mul(Decimal::from_str("0.5")?),
             Some(Decimal::from_str("0.000000000000000001")?)
         );
-        assert_eq!(Decimal::STEP.checked_mul(Decimal::from_str("0.1")?), None);
+        assert_eq!(
+            Decimal::STEP.checked_mul(Decimal::from_str("0.1")?),
+            Some(Decimal::from(0))
+        );
+        assert_eq!(
+            Decimal::from_str("0.333333333333333333")?.checked_mul(Decimal::from_str("1.7")?),
+            Some(Decimal::from_str("0.566666666666666666")?)
+        );
+        assert_eq!(
+            Decimal::from_str("-0.333333333333333333")?.checked_mul(Decimal::from_str("1.5")?),
+            Some(Decimal::from_str("-0.499999999999999999")?)
+        );
+        assert_eq!(
+            Decimal::MAX.checked_mul(Decimal::from_str("0.999999999999999999")?),
+            Some(Decimal::from_str(
+                "170141183460469231561.546120255414873995"
+            )?)
+        );
+        assert_eq!(
+            Decimal::MAX.checked_mul(Decimal::from_str("1.000000000000000001")?),
+            None
+        );
         assert_eq!(Decimal::from(0).checked_mul(1), Some(Decimal::from(0)));
         assert_eq!(Decimal::from(1).checked_mul(0), Some(Decimal::from(0)));
         assert_eq!(Decimal::MAX.checked_mul(1), Some(Decimal::MAX));
