@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import gc
+import json
 import sys
 import unittest
 from io import BytesIO, StringIO, UnsupportedOperation
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
+from unittest.mock import Mock
 
 from pyoxigraph import (
     BlankNode,
@@ -131,6 +133,53 @@ class TestStore(unittest.TestCase):
             set(results),
             {Triple(foo, bar, baz)},
         )
+
+    def test_explain_select(self) -> None:
+        store = Store()
+        query = "SELECT ?x WHERE { VALUES ?x { 1 2 } }"
+        results, explanation = store.explain(query, compute_statistics=True)
+        assert isinstance(results, QuerySolutions)
+        first = next(results)
+        partial = json.loads(explanation.to_json())
+        expected = store.query(query)
+        assert isinstance(expected, QuerySolutions)
+        self.assertEqual([first, *results], list(expected))
+        self.assertEqual(partial["plan"]["number of results"], 1)
+        self.assertEqual(json.loads(explanation.to_json())["plan"]["number of results"], 2)
+
+    def test_explain_ask(self) -> None:
+        store = Store()
+        store.add(Quad(foo, bar, baz, graph))
+        query = "ASK { ?s ?p ?o }"
+        result, explanation = store.explain(query, default_graph=graph)
+        self.assertIsInstance(result, QueryBoolean)
+        self.assertTrue(result)
+        self.assertFalse(store.query(query))
+        self.assertNotIn("number of results", json.loads(explanation.to_json())["plan"])
+
+    def test_explain_construct(self) -> None:
+        store = Store()
+        store.add(Quad(foo, bar, baz))
+        results, explanation = store.explain("CONSTRUCT WHERE { ?s ?p ?o }", compute_statistics=True)
+        assert isinstance(results, QueryTriples)
+        self.assertEqual(list(results), [Triple(foo, bar, baz)])
+        self.assertIn("number of results", json.loads(explanation.to_json())["plan"])
+
+    def test_explain_does_not_replay_query(self) -> None:
+        callback = Mock(return_value=foo)
+        results, explanation = Store().explain(
+            "SELECT (<http://example.com/f>(?x) AS ?out) WHERE { VALUES ?x { 42 } }",
+            custom_functions={NamedNode("http://example.com/f"): callback},
+            compute_statistics=True,
+        )
+        assert isinstance(results, QuerySolutions)
+        self.assertEqual([row["out"] for row in results], [foo])
+        self.assertEqual(json.loads(explanation.to_json())["plan"]["number of results"], 1)
+        callback.assert_called_once_with(Literal(42))
+
+    def test_explain_invalid_query(self) -> None:
+        with self.assertRaises(SyntaxError):
+            Store().explain("SELECT WHERE")
 
     def test_select_query(self) -> None:
         store = Store()
